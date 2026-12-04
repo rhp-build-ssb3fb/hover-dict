@@ -1,9 +1,45 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
+
+class Btn3D : Button
+{
+    bool down, hot;
+    public Btn3D()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+    }
+    static Color Adj(Color c, int n)
+    {
+        return Color.FromArgb(Math.Max(0, Math.Min(255, c.R + n)), Math.Max(0, Math.Min(255, c.G + n)), Math.Max(0, Math.Min(255, c.B + n)));
+    }
+    protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var r = new Rectangle(0, 0, Width - 1, Height - 1);
+        var b = BackColor;
+        Color top = Adj(b, hot ? 26 : 16), bot = Adj(b, -16);
+        if (down) { var t = top; top = bot; bot = t; }
+        using (var br = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)), top, bot, 90f)) g.FillRectangle(br, r);
+        using (var pen = new Pen(Color.FromArgb(90, 0, 0, 0))) g.DrawRectangle(pen, r);
+        if (!down) using (var pen = new Pen(Color.FromArgb(80, 255, 255, 255))) g.DrawLine(pen, 1, 1, Math.Max(1, Width - 3), 1);
+        var rect = ClientRectangle;
+        if (down) rect.Offset(1, 1);
+        var fl = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        if (TextAlign == ContentAlignment.MiddleLeft) { fl |= TextFormatFlags.Left; rect.X += 12; rect.Width -= 12; }
+        else fl |= TextFormatFlags.HorizontalCenter;
+        TextRenderer.DrawText(g, Text, Font, rect, Enabled ? ForeColor : Th.Dim, fl);
+    }
+}
 
 class ResultView : Panel
 {
@@ -17,8 +53,16 @@ class ResultView : Panel
     Result cur;
     int lastW;
     int W { get { return Math.Max(300, Width - 50); } }
-    static readonly Color Bg = Color.FromArgb(30, 33, 40), HeadC = Color.FromArgb(255, 200, 87), PosC = Color.FromArgb(97, 175, 239),
-        TransC = Color.FromArgb(152, 215, 130), Dim = Color.FromArgb(140, 146, 160), TextC = Color.FromArgb(225, 228, 235);
+    static Color Bg { get { return Th.Bg; } }
+    static Color HeadC { get { return Th.Head; } }
+    static Color PosC { get { return Th.Pos; } }
+    static Color TransC { get { return Th.Trans; } }
+    static Color Dim { get { return Th.Dim; } }
+    static Color TextC { get { return Th.ResText; } }
+    Control host;
+    int cw;
+    Color lbg = Th.Bg;
+    public Func<string, bool> IsSaved;
 
     public ResultView()
     {
@@ -30,6 +74,8 @@ class ResultView : Panel
         flow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         flow.BackColor = Bg;
         flow.Location = new Point(14, 10);
+        host = flow;
+        cw = 300;
         Controls.Add(flow);
         MouseWheel += Wheel;
         flow.MouseWheel += Wheel;
@@ -45,9 +91,9 @@ class ResultView : Panel
     {
         bool rtl = Util.IsArabic(t);
         var f = new Font("Segoe UI", (float)(size * Zoom), st);
-        int w = W - indent;
+        int w = cw - indent;
         var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
-        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = Bg };
+        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = lbg };
         if (rtl) l.RightToLeft = RightToLeft.Yes;
         l.MouseWheel += Wheel;
         return l;
@@ -55,7 +101,7 @@ class ResultView : Panel
 
     Label Sep()
     {
-        return new Label { AutoSize = false, Width = W, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
+        return new Label { AutoSize = false, Width = cw, Height = 1, BackColor = Th.Sep, Margin = new Padding(0, 4, 0, 6) };
     }
 
     static string FirstMeaning(string text)
@@ -70,17 +116,55 @@ class ResultView : Panel
         return "";
     }
 
+    static string FirstPos(string text)
+    {
+        foreach (var raw in (text ?? "").Split('\n'))
+        {
+            var ln = raw.Trim();
+            if (ln.Length > 2 && ln[0] == '[')
+            {
+                int c = ln.IndexOf(']');
+                if (c > 1) return ln.Substring(1, c - 1);
+            }
+        }
+        return "";
+    }
+
+    FlowLayoutPanel NewCard()
+    {
+        var p = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Th.Card, Padding = new Padding(14, 10, 14, 8), Margin = new Padding(0, 0, 0, 12) };
+        p.Paint += (o, e) => { using (var pen = new Pen(Th.Sep)) e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1); };
+        p.MouseWheel += Wheel;
+        return p;
+    }
+
     Control HeadRow(string head, string text)
     {
-        var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Bg, Margin = new Padding(0, 0, 0, 2) };
-        var l = new Label { Text = "\u2022 " + head, Font = new Font("Segoe UI", (float)(14f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Margin = new Padding(0, 4, 10, 0), BackColor = Bg };
+        var row = new Panel { Width = cw, Height = (int)(34 * Math.Max(1.0, Zoom)), BackColor = lbg, Margin = new Padding(0, 0, 0, 2) };
+        var l = new Label { Text = head, Font = new Font("Segoe UI", (float)(14f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 4), BackColor = lbg };
         l.MouseWheel += Wheel;
         row.Controls.Add(l);
-        var sp = new Button { Text = "\U0001F50A", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(46, 50, 60), Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(0, 2, 4, 0), TabStop = false };
+        var pos = FirstPos(text);
+        if (pos.Length > 0)
+        {
+            var pf = new Font("Segoe UI", (float)(9f * Zoom), FontStyle.Regular);
+            var psz = TextRenderer.MeasureText(pos, pf);
+            var pl = new Label { Text = pos, Font = pf, ForeColor = Th.UiText, BackColor = PosC, AutoSize = false, Size = new Size(psz.Width + 16, psz.Height + 6), TextAlign = ContentAlignment.MiddleCenter };
+            pl.Location = new Point(Math.Max(0, cw - pl.Width), 6);
+            row.Controls.Add(pl);
+        }
+        return row;
+    }
+
+    Control ActionRow(string head, string text)
+    {
+        var row = new Panel { Width = cw, Height = 38, BackColor = lbg, Margin = new Padding(0, 2, 0, 0) };
+        var sp = new Button { Text = "\U0001F50A", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(40, 170, 200), BackColor = lbg, Font = new Font("Segoe UI Emoji", 11f), Location = new Point(Math.Max(0, cw - 78), 2), TabStop = false };
         sp.FlatAppearance.BorderSize = 0;
         sp.Click += (o, e) => { if (OnSpeakWord != null) OnSpeakWord(head); };
         rtt.SetToolTip(sp, "Pronounce this word");
-        var st = new Button { Text = "\u2606", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(46, 50, 60), Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(0, 2, 0, 0), TabStop = false };
+        bool saved = IsSaved != null && IsSaved(head);
+        var st = new Button { Text = saved ? "\u2605" : "\u2606", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = saved ? Color.FromArgb(255, 200, 87) : Dim, BackColor = lbg, Font = new Font("Segoe UI Emoji", 11f), Location = new Point(Math.Max(0, cw - 40), 2), TabStop = false };
         st.FlatAppearance.BorderSize = 0;
         st.Click += (o, e) => { if (OnSaveWord != null) OnSaveWord(head, FirstMeaning(text)); st.Text = "\u2605"; st.ForeColor = Color.FromArgb(255, 200, 87); };
         rtt.SetToolTip(st, "Save this word to favourites");
@@ -92,7 +176,7 @@ class ResultView : Panel
     void AddTr(string key, int indent)
     {
         string t;
-        if (tr != null && key != null && tr.TryGetValue(key, out t)) flow.Controls.Add(Mk(t, 11.5f, TransC, FontStyle.Regular, indent));
+        if (tr != null && key != null && tr.TryGetValue(key, out t)) host.Controls.Add(Mk(t, 11.5f, TransC, FontStyle.Regular, indent));
     }
 
     void AddLines(string text)
@@ -104,13 +188,13 @@ class ResultView : Panel
             if (ln[0] == '[' && ln.IndexOf(']') > 0)
             {
                 int c = ln.IndexOf(']');
-                flow.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
+                host.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
                 var rest = ln.Substring(c + 1).Trim();
-                if (rest.Length > 0) { flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24)); AddTr(rest, 34); }
+                if (rest.Length > 0) { host.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24)); AddTr(rest, 34); }
             }
-            else if (ln[0] == '=') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
-            else if (ln[0] == '"') { flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
-            else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : TextC, FontStyle.Regular, 14));
+            else if (ln[0] == '=') host.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
+            else if (ln[0] == '"') { host.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
+            else host.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : TextC, FontStyle.Regular, 14));
         }
     }
 
@@ -125,45 +209,51 @@ class ResultView : Panel
         cur = r;
         lastW = Width;
         tr = r.Tr;
+        host = flow; cw = W; lbg = Th.Bg;
+        BackColor = Th.Bg; flow.BackColor = Th.Bg;
         SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
-        if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
+        if (!string.IsNullOrEmpty(r.Phonetic)) host.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
         foreach (var e in r.Offline)
         {
-            flow.Controls.Add(HeadRow(e.Head, e.Text));
+            var card = NewCard();
+            host = card; cw = W - 30; lbg = Th.Card;
+            card.Controls.Add(HeadRow(e.Head, e.Text));
             AddLines(e.Text);
-            if (!string.IsNullOrEmpty(e.Example)) flow.Controls.Add(Mk(e.Example, 11f, Dim, FontStyle.Italic, 14));
-            flow.Controls.Add(Mk("[" + e.Dict + "]", 9f, Dim, FontStyle.Regular, 14));
-            flow.Controls.Add(Sep());
+            if (!string.IsNullOrEmpty(e.Example)) card.Controls.Add(Mk(e.Example, 11f, Dim, FontStyle.Italic, 14));
+            card.Controls.Add(Mk("[" + e.Dict + "]", 9f, Dim, FontStyle.Regular, 14));
+            card.Controls.Add(ActionRow(e.Head, e.Text));
+            host = flow; cw = W; lbg = Th.Bg;
+            flow.Controls.Add(card);
         }
         if (r.Translation != null)
         {
-            flow.Controls.Add(Mk("\u2022 " + r.Word, 14f, HeadC, FontStyle.Bold));
-            flow.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
-            flow.Controls.Add(Sep());
+            host.Controls.Add(Mk("\u2022 " + r.Word, 14f, HeadC, FontStyle.Bold));
+            host.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
+            host.Controls.Add(Sep());
         }
         foreach (var d in r.Defs)
         {
-            flow.Controls.Add(Mk("[" + d.Pos + "]", 11f, PosC, FontStyle.Bold));
-            flow.Controls.Add(Mk(d.Text, 12f, TextC, FontStyle.Regular, 14));
+            host.Controls.Add(Mk("[" + d.Pos + "]", 11f, PosC, FontStyle.Bold));
+            host.Controls.Add(Mk(d.Text, 12f, TextC, FontStyle.Regular, 14));
             AddTr(d.Text, 24);
-            if (!string.IsNullOrEmpty(d.Example)) flow.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 14));
+            if (!string.IsNullOrEmpty(d.Example)) host.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 14));
             AddTr(d.Example, 24);
         }
         if (r.Examples.Count > 0)
         {
-            flow.Controls.Add(Sep());
-            flow.Controls.Add(Mk("Examples", 11f, PosC, FontStyle.Bold));
+            host.Controls.Add(Sep());
+            host.Controls.Add(Mk("Examples", 11f, PosC, FontStyle.Bold));
             foreach (var ex in r.Examples)
             {
-                flow.Controls.Add(Mk(ex[0], 11f, TextC, FontStyle.Regular, 8));
-                flow.Controls.Add(Mk(ex[1], 11.5f, TransC, FontStyle.Regular, 8));
+                host.Controls.Add(Mk(ex[0], 11f, TextC, FontStyle.Regular, 8));
+                host.Controls.Add(Mk(ex[1], 11.5f, TransC, FontStyle.Regular, 8));
             }
         }
         int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
-        if (n == 0 && !r.Loading) flow.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
-        if (r.Loading) flow.Controls.Add(Mk("Looking up...", 11f, Dim));
+        if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
+        if (r.Loading) host.Controls.Add(Mk("Looking up...", 11f, Dim));
         flow.ResumeLayout(true);
         ResumeLayout(true);
         AutoScrollPosition = new Point(0, 0);
@@ -200,6 +290,16 @@ class MainWindow : Form
     readonly CheckBox cbAuto = new CheckBox(), cbCompact = new CheckBox();
     readonly ListBox lbFolders = new ListBox();
     Button btnMode, starBtn;
+    readonly Panel pQuiz = new Panel();
+    readonly Label qWord = new Label(), qInfo = new Label();
+    readonly Button[] qOpt = new Button[4];
+    readonly Random rnd = new Random();
+    string qAnswer, qSpeak, favFilter = "all";
+    int qTotal, qCorrect;
+    readonly ComboBox cbTheme = new ComboBox(), cbVoice = new ComboBox();
+    readonly NumericUpDown nudRate = new NumericUpDown();
+    readonly TextBox tbAudio = new TextBox(), tbTts = new TextBox();
+    static readonly string[][] Themes = { new[] { "dark", "Dark" }, new[] { "light", "Light" }, new[] { "verbace", "Verbace-like (light, blue and khaki)" }, new[] { "custom", "Custom colours" } };
     FlowLayoutPanel tb;
     readonly Panel pSaved = new Panel();
     readonly ListView lvs = new ListView();
@@ -213,7 +313,10 @@ class MainWindow : Form
     Result cur;
     bool loading;
     int gen;
-    static readonly Color Bg = Color.FromArgb(30, 33, 40), Side = Color.FromArgb(24, 26, 32), Field = Color.FromArgb(46, 50, 60), Dim = Color.FromArgb(140, 146, 160);
+    static Color Bg { get { return Th.Bg; } }
+    static Color Side { get { return Th.Side; } }
+    static Color Field { get { return Th.Field; } }
+    static Color Dim { get { return Th.Dim; } }
     static readonly string[][] Trigs = { new[] { "ctrl", "Hold Ctrl" }, new[] { "alt", "Hold Alt" }, new[] { "shift", "Hold Shift" }, new[] { "none", "Hover only (no key)" } };
     static readonly string[][] Panels = { new[] { "auto", "Hide when the mouse moves away" }, new[] { "click", "Stay until I click elsewhere" }, new[] { "pin", "Pinned (close with X or Esc)" } };
     static readonly string[][] Langs = { new[] { "ar", "Arabic" }, new[] { "en", "English" }, new[] { "fr", "French" }, new[] { "es", "Spanish" }, new[] { "de", "German" }, new[] { "tr", "Turkish" }, new[] { "ru", "Russian" } };
@@ -222,13 +325,14 @@ class MainWindow : Form
     {
         S = s; this.changed = changed; this.reload = reload; this.speak = speak; this.save = save; this.zoomChanged = zoomChanged;
         Text = "HoverDict v" + App.Ver;
+        SetStyle(ControlStyles.ResizeRedraw, true);
         FormBorderStyle = FormBorderStyle.None;
         Padding = new Padding(6);
         Size = new Size(980, 680);
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Bg;
-        ForeColor = Color.White;
+        ForeColor = Th.UiText;
         Font = new Font("Segoe UI", 10f);
         BuildNav();
         BuildDict();
@@ -236,9 +340,10 @@ class MainWindow : Form
         BuildSettings();
         BuildHist();
         BuildSaved();
-        Controls.Add(pDict); Controls.Add(pHist); Controls.Add(pDicts); Controls.Add(pSet); Controls.Add(pSaved);
-        foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
-        foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved }) p.BringToFront();
+        BuildQuiz();
+        Controls.Add(pDict); Controls.Add(pHist); Controls.Add(pDicts); Controls.Add(pSet); Controls.Add(pSaved); Controls.Add(pQuiz);
+        foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved, pQuiz }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
+        foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved, pQuiz }) p.BringToFront();
         side.SendToBack();
         tb.SendToBack();
         strip.SendToBack();
@@ -246,6 +351,7 @@ class MainWindow : Form
         liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
         idleT.Tick += (o, e) => { idleT.Stop(); DoSearch(false, false); };
         ApplyMode();
+        Th.Changed += old => { Th.Recolor(this, old, Th.Snapshot()); RebuildTabs(); if (cur != null) view.Render(cur); RefreshStar(); };
         FormClosing += (o, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         Activated += (o, e) => LoadSettings();
         AllowDrop = true;
@@ -257,6 +363,25 @@ class MainWindow : Form
             c.DragEnter += OnDragEnter;
             c.DragDrop += OnDragDrop;
         }
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
+
+    protected override CreateParams CreateParams
+    {
+        get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { int v = 2; DwmSetWindowAttribute(Handle, 33, ref v, 4); } catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using (var p = new Pen(Th.Accent, 2)) e.Graphics.DrawRectangle(p, 1, 1, Width - 3, Height - 3);
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -291,7 +416,7 @@ class MainWindow : Form
         for (int i = 0; i < 3; i++)
         {
             int k = i;
-            var cb = new Button { Text = glyphs[i], Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Side, TabStop = false };
+            var cb = new Button { Text = glyphs[i], Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false };
             cb.FlatAppearance.BorderSize = 0;
             cb.Click += (o, e) =>
             {
@@ -302,7 +427,7 @@ class MainWindow : Form
             tt.SetToolTip(cb, k == 0 ? "Close to the tray (HoverDict keeps running)" : k == 1 ? "Maximize or restore" : "Minimize");
             strip.Controls.Add(cb);
         }
-        btnMode = new Button { Text = "\u25AD", Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Side, TabStop = false };
+        btnMode = new Button { Text = "\u25AD", Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false };
         btnMode.FlatAppearance.BorderSize = 0;
         btnMode.Click += (o, e) => SetCompact(!S.Compact);
         strip.Controls.Add(btnMode);
@@ -311,19 +436,20 @@ class MainWindow : Form
         for (int i = 0; i < 4; i++)
         {
             int k = i;
-            var b = new Button { Text = names[i], Location = new Point(8 + i * 130, 4), Size = new Size(126, 34), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Bg, Font = new Font("Segoe UI", 10.5f) };
+            var b = new Button { Text = names[i], Location = new Point(8 + i * 130, 4), Size = new Size(126, 34), FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Bg, Font = new Font("Segoe UI", 10.5f) };
             b.FlatAppearance.BorderSize = 0;
             b.Click += (o, e) => Select(k);
             nav[i] = b;
             tt.SetToolTip(b, new[] { "Look up words and read definitions (Ctrl+T opens a new tab)", "Words you searched before", "Manage dictionaries and watched folders", "Hover, language and other options" }[i]);
             side.Controls.Add(b);
         }
-        tb = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, BackColor = Color.FromArgb(34, 37, 45), Padding = new Padding(8, 6, 0, 0), WrapContents = false };
+        tb = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, BackColor = Th.Tool, Padding = new Padding(8, 6, 0, 0), WrapContents = false };
         starBtn = Btn("\u2606", 42, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites");
         tb.Controls.Add(Btn("\U0001F50D", 42, (o, e) => Select(0), "Dictionary: search and read definitions"));
         tb.Controls.Add(starBtn);
         tb.Controls.Add(Btn("\U0001F50A", 42, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
         tb.Controls.Add(Btn("\U0001F4D1", 42, (o, e) => Select(4), "Favourites: your saved words"));
+        tb.Controls.Add(Btn("\U0001F3AF", 42, (o, e) => Select(5), "Quiz: test yourself on your favourite words"));
         tb.Controls.Add(Btn("\U0001F552", 42, (o, e) => Select(1), "History of searched words"));
         tb.Controls.Add(Btn("\U0001F4DA", 42, (o, e) => Select(2), "Dictionaries and watched folders"));
         tb.Controls.Add(Btn("\u2699", 42, (o, e) => Select(3), "Settings"));
@@ -336,9 +462,10 @@ class MainWindow : Form
 
     void Select(int i)
     {
-        pDict.Visible = i == 0; pHist.Visible = i == 1; pDicts.Visible = i == 2; pSet.Visible = i == 3; pSaved.Visible = i == 4;
-        for (int k = 0; k < 4; k++) nav[k].BackColor = k == i ? Color.FromArgb(52, 120, 246) : Bg;
+        pDict.Visible = i == 0; pHist.Visible = i == 1; pDicts.Visible = i == 2; pSet.Visible = i == 3; pSaved.Visible = i == 4; pQuiz.Visible = i == 5;
+        for (int k = 0; k < 4; k++) { nav[k].BackColor = k == i ? Color.FromArgb(52, 120, 246) : Bg; nav[k].ForeColor = k == i ? Color.White : Th.UiText; }
         if (i == 4) RefreshSaved();
+        if (i == 5) NewQuestion();
         if (i == 1) RefreshHist();
         if (i == 2) RefreshDicts();
         if (i == 3) LoadSettings();
@@ -364,7 +491,7 @@ class MainWindow : Form
 
     Button Btn(string t, int w, EventHandler click, string tip = null)
     {
-        var b = new Button { Text = t, Size = new Size(w, 34), FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Color.White, Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(4, 0, 0, 0) };
+        var b = new Btn3D { Text = t, Size = new Size(w, 34), FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Th.UiText, Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(4, 0, 0, 0) };
         b.FlatAppearance.BorderSize = 0;
         b.Click += click;
         if (tip != null) tt.SetToolTip(b, tip);
@@ -378,7 +505,7 @@ class MainWindow : Form
         box.Size = new Size(500, 34);
         box.Font = new Font("Segoe UI", 13f);
         box.BackColor = Field;
-        box.ForeColor = Color.White;
+        box.ForeColor = Th.UiText;
         box.BorderStyle = BorderStyle.FixedSingle;
         box.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         box.TextChanged += (o, e) => { if (settingText) return; liveT.Stop(); idleT.Stop(); liveT.Start(); idleT.Start(); };
@@ -398,11 +525,15 @@ class MainWindow : Form
         bar.Controls.Add(Btn("\U0001F50A", 40, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
         bar.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text (Ctrl + mouse wheel)"));
         bar.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text (Ctrl + mouse wheel)"));
+        var clr = Btn("\u2715", 34, (o, e) => { SetBox(""); DoSearch(false, false); box.Focus(); }, "Clear the search box");
+        clr.Location = new Point(400, 16);
+        top.Controls.Add(clr);
         tt.SetToolTip(go, "Search now (Enter). Results also appear while you type");
         tt.SetToolTip(box, "Type a word: results appear as you type. Enter also pronounces it");
-        top.Resize += (o, e) => { go.Left = top.Width - go.Width - 14; box.Width = Math.Max(120, go.Left - 8 - box.Left); bar.Left = top.Width - bar.Width - 10; };
+        top.Resize += (o, e) => { go.Left = top.Width - go.Width - 14; clr.Left = go.Left - clr.Width - 4; box.Width = Math.Max(120, clr.Left - 8 - box.Left); bar.Left = top.Width - bar.Width - 10; };
         view.Dock = DockStyle.Fill;
         view.Zoom = S.Zoom;
+        view.IsSaved = h => IsSaved(h);
         view.OnSpeakWord = h => speak(new Result { Word = h });
         view.OnSaveWord = (h, m) => { save(new Result { Word = h, Translation = string.IsNullOrEmpty(m) ? null : m }); RefreshStar(); };
         view.OnCtrlWheel = d => Zoom(d > 0 ? 0.1 : -0.1);
@@ -437,11 +568,11 @@ class MainWindow : Form
             var t = tabs[i];
             var title = t.Title.Length > 16 ? t.Title.Substring(0, 15) + "\u2026" : t.Title;
             var pn = new Panel { Size = new Size(150, 30), Margin = new Padding(0, 0, 4, 0), BackColor = k == active ? Color.FromArgb(52, 120, 246) : Field };
-            var bt = new Button { Text = title, Location = new Point(0, 0), Size = new Size(118, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = pn.BackColor, TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
+            var bt = new Button { Text = title, Location = new Point(0, 0), Size = new Size(118, 30), FlatStyle = FlatStyle.Flat, ForeColor = k == active ? Color.White : Th.UiText, BackColor = pn.BackColor, TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
             bt.FlatAppearance.BorderSize = 0;
             bt.Click += (o, e) => SwitchTab(k);
             tt.SetToolTip(bt, "Show this tab");
-            var x = new Button { Text = "\u2715", Location = new Point(120, 0), Size = new Size(30, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = pn.BackColor, TabStop = false };
+            var x = new Button { Text = "\u2715", Location = new Point(120, 0), Size = new Size(30, 30), FlatStyle = FlatStyle.Flat, ForeColor = k == active ? Color.White : Th.UiText, BackColor = pn.BackColor, TabStop = false };
             x.FlatAppearance.BorderSize = 0;
             x.Click += (o, e) => CloseTab(k);
             tt.SetToolTip(x, "Close this tab (Ctrl+W)");
@@ -449,7 +580,7 @@ class MainWindow : Form
             pn.Controls.Add(x);
             tabBar.Controls.Add(pn);
         }
-        var plus = new Button { Text = "+", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Field, TabStop = false, Margin = new Padding(0) };
+        var plus = new Button { Text = "+", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Field, TabStop = false, Margin = new Padding(0) };
         plus.FlatAppearance.BorderSize = 0;
         plus.Click += (o, e) => NewTab();
         tt.SetToolTip(plus, "New tab (Ctrl+T)");
@@ -514,6 +645,17 @@ class MainWindow : Form
         S.Save();
         zoomChanged(view.Zoom);
         if (cur != null) view.Render(cur);
+    }
+
+    static Result WithRelated(Result r, string w, int n)
+    {
+        var r2 = new Result { Word = r.Word, Phonetic = r.Phonetic, Lemma = r.Lemma, Translation = r.Translation, Arabic = r.Arabic, Loading = r.Loading, Audio = r.Audio, Tr = r.Tr };
+        r2.Offline.AddRange(r.Offline);
+        r2.Examples.AddRange(r.Examples);
+        r2.Defs.AddRange(r.Defs);
+        foreach (var e in Dicts.PrefixEntries(w, n))
+            if (!r2.Offline.Any(x => x.Head == e.Head && x.Dict == e.Dict)) r2.Offline.Add(e);
+        return r2;
     }
 
     void SetBox(string t)
@@ -592,6 +734,7 @@ class MainWindow : Form
         try { r = await global::Lookup.Run(w, live ? S.Offline() : S, new[] { w }); }
         catch { r = new Result { Word = w }; }
         if (my != gen) return;
+        try { r = WithRelated(r, w, live ? 15 : 8); } catch { }
         cur = r;
         tabs[active].Query = w;
         tabs[active].Title = w;
@@ -616,7 +759,7 @@ class MainWindow : Form
         lv.View = View.Details;
         lv.FullRowSelect = true;
         lv.BackColor = Field;
-        lv.ForeColor = Color.White;
+        lv.ForeColor = Th.UiText;
         lv.BorderStyle = BorderStyle.None;
         lv.Columns.Add("File", 380);
         lv.Columns.Add("Type", 150);
@@ -630,12 +773,12 @@ class MainWindow : Form
         lbFolders.Location = new Point(16, 314);
         lbFolders.Size = new Size(700, 100);
         lbFolders.BackColor = Field;
-        lbFolders.ForeColor = Color.White;
+        lbFolders.ForeColor = Th.UiText;
         lbFolders.BorderStyle = BorderStyle.None;
         lbFolders.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
         pDicts.Controls.Add(lbFolders);
         var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100, Padding = new Padding(12, 8, 0, 0), BackColor = Bg };
-        row.Controls.Add(Btn("Add folder...", 130, (o, e) => AddFolder(), "Pick any folder. HoverDict scans it and its subfolders and reloads when files change"));
+        row.Controls.Add(Btn("Choose folder...", 140, (o, e) => AddFolder(), "Pick your main dictionaries folder, anywhere. HoverDict scans it and all subfolders, loads every dictionary and reloads when files change"));
         row.Controls.Add(Btn("Remove folder", 130, (o, e) => RemoveFolder(), "Stop watching the selected folder (files are not deleted)"));
         row.Controls.Add(Btn("Add dictionary...", 160, (o, e) => AddDict(), "Copy one or more dictionary files into HoverDict's own folder"));
         row.Controls.Add(Btn("Remove selected", 150, (o, e) => RemoveDict(), "Delete the selected file from HoverDict's own folder"));
@@ -712,9 +855,15 @@ class MainWindow : Form
     void RefreshSaved()
     {
         lvs.Items.Clear();
-        foreach (var p in LoadSaved())
+        var all = LoadSaved();
+        for (int ix = 0; ix < all.Count; ix++)
         {
+            var p = all[ix];
+            bool ar = Util.IsArabic(p[0]);
+            if (favFilter == "en" && ar) continue;
+            if (favFilter == "ar" && !ar) continue;
             var li = new ListViewItem(p[0]);
+            li.Tag = ix;
             li.SubItems.Add(p.Length > 1 ? p[1] : "");
             li.SubItems.Add(p.Length > 2 ? p[2] : "");
             lvs.Items.Add(li);
@@ -723,8 +872,8 @@ class MainWindow : Form
 
     void DeleteSaved()
     {
-        if (lvs.SelectedIndices.Count == 0) return;
-        int idx = lvs.SelectedIndices[0];
+        if (lvs.SelectedItems.Count == 0) return;
+        int idx = (int)lvs.SelectedItems[0].Tag;
         var l = LoadSaved();
         if (idx < l.Count)
         {
@@ -745,10 +894,18 @@ class MainWindow : Form
         var b3 = Btn("Export...", 110, (o, e) => ExportSaved(), "Export favourites as Anki TSV or CSV");
         b3.Location = new Point(208, 10);
         top.Controls.Add(b1); top.Controls.Add(b2); top.Controls.Add(b3);
+        string[][] fl = { new[] { "all", "All" }, new[] { "en", "English" }, new[] { "ar", "Arabic" } };
+        for (int q = 0; q < 3; q++)
+        {
+            var code = fl[q][0];
+            var fb = Btn(fl[q][1], 90, (o, e) => { favFilter = code; RefreshSaved(); }, "Show " + fl[q][1] + " words");
+            fb.Location = new Point(340 + q * 96, 10);
+            top.Controls.Add(fb);
+        }
         lvs.View = View.Details;
         lvs.FullRowSelect = true;
         lvs.BackColor = Field;
-        lvs.ForeColor = Color.White;
+        lvs.ForeColor = Th.UiText;
         lvs.BorderStyle = BorderStyle.None;
         lvs.Columns.Add("Word", 220);
         lvs.Columns.Add("Meaning", 480);
@@ -769,7 +926,7 @@ class MainWindow : Form
         boxh.Size = new Size(340, 30);
         boxh.Font = new Font("Segoe UI", 11f);
         boxh.BackColor = Field;
-        boxh.ForeColor = Color.White;
+        boxh.ForeColor = Th.UiText;
         boxh.BorderStyle = BorderStyle.FixedSingle;
         boxh.TextChanged += (o, e) => RefreshHist();
         top.Controls.Add(boxh);
@@ -782,10 +939,13 @@ class MainWindow : Form
         var exp = Btn("Export saved words...", 190, (o, e) => ExportSaved(), "Export saved words as Anki TSV or CSV");
         exp.Location = new Point(504, 12);
         top.Controls.Add(exp);
+        var expH = Btn("Export history (CSV)...", 200, (o, e) => ExportHistory(), "Export your search history as CSV");
+        expH.Location = new Point(704, 12);
+        top.Controls.Add(expH);
         lvh.View = View.Details;
         lvh.FullRowSelect = true;
         lvh.BackColor = Field;
-        lvh.ForeColor = Color.White;
+        lvh.ForeColor = Th.UiText;
         lvh.BorderStyle = BorderStyle.None;
         lvh.Columns.Add("Word", 300);
         lvh.Columns.Add("Times", 80);
@@ -809,6 +969,100 @@ class MainWindow : Form
             li.SubItems.Add(it.Time.ToString("yyyy-MM-dd HH:mm"));
             lvh.Items.Add(li);
         }
+    }
+
+    void ExportHistory()
+    {
+        using (var d = new SaveFileDialog())
+        {
+            d.Filter = "CSV (*.csv)|*.csv";
+            d.FileName = "hoverdict-history";
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                var lines = new List<string> { "word,times,last_searched" };
+                foreach (var it in History.Search("")) lines.Add("\"" + it.Word.Replace("\"", "\"\"") + "\"," + it.Count + "," + it.Time.ToString("yyyy-MM-dd HH:mm"));
+                File.WriteAllLines(d.FileName, lines, new System.Text.UTF8Encoding(true));
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Export failed"); }
+        }
+    }
+
+    void BuildQuiz()
+    {
+        qInfo.Location = new Point(24, 16);
+        qInfo.AutoSize = true;
+        qInfo.ForeColor = Dim;
+        qInfo.Text = "Quiz: pick the right meaning";
+        qWord.Location = new Point(24, 52);
+        qWord.AutoSize = true;
+        qWord.MaximumSize = new Size(800, 0);
+        qWord.Font = new Font("Segoe UI", 24f, FontStyle.Bold);
+        qWord.ForeColor = Th.Head;
+        pQuiz.Controls.Add(qInfo);
+        pQuiz.Controls.Add(qWord);
+        for (int i = 0; i < 4; i++)
+        {
+            int k = i;
+            var b = Btn("", 620, (o, e) => AnswerQ(k), "Choose this meaning");
+            b.Size = new Size(640, 44);
+            b.Location = new Point(24, 140 + i * 54);
+            b.TextAlign = ContentAlignment.MiddleLeft;
+            b.Font = new Font("Segoe UI", 11f);
+            qOpt[i] = b;
+            pQuiz.Controls.Add(b);
+        }
+        var nx = Btn("Next \u25B6", 120, (o, e) => NewQuestion(), "Next question");
+        nx.Location = new Point(24, 366);
+        pQuiz.Controls.Add(nx);
+        var sp = Btn("\U0001F50A", 44, (o, e) => { if (qSpeak != null) speak(new Result { Word = qSpeak }); }, "Pronounce the word");
+        sp.Location = new Point(154, 366);
+        pQuiz.Controls.Add(sp);
+    }
+
+    void NewQuestion()
+    {
+        var l = LoadSaved().Where(p => p.Length > 1 && p[1].Trim().Length > 0).ToList();
+        foreach (var b in qOpt) { b.Visible = l.Count >= 4; b.Enabled = true; b.BackColor = Field; b.ForeColor = Th.UiText; }
+        if (l.Count < 4)
+        {
+            qSpeak = null;
+            qWord.Font = new Font("Segoe UI", 12f);
+            qWord.Text = "Save at least 4 words with the star (with meanings) to start the quiz.";
+            return;
+        }
+        qWord.Font = new Font("Segoe UI", 24f, FontStyle.Bold);
+        qWord.ForeColor = Th.Head;
+        var q = l[rnd.Next(l.Count)];
+        var opts = l.Where(p => p[1] != q[1]).Select(p => p[1]).Distinct().OrderBy(x => rnd.Next()).Take(3).ToList();
+        opts.Add(q[1]);
+        if (opts.Count < 4) { qWord.Font = new Font("Segoe UI", 12f); qWord.Text = "Not enough different meanings yet. Save more words."; foreach (var b in qOpt) b.Visible = false; return; }
+        opts = opts.OrderBy(x => rnd.Next()).ToList();
+        qAnswer = q[1];
+        qSpeak = q[0];
+        qWord.Text = q[0];
+        for (int i = 0; i < 4; i++)
+        {
+            qOpt[i].Tag = opts[i];
+            qOpt[i].Text = opts[i].Length > 80 ? opts[i].Substring(0, 79) + "\u2026" : opts[i];
+        }
+        qInfo.Text = "Score " + qCorrect + "/" + qTotal + "   Pick the right meaning";
+    }
+
+    void AnswerQ(int i)
+    {
+        if (!qOpt[i].Enabled) return;
+        bool ok = (qOpt[i].Tag as string) == qAnswer;
+        qTotal++;
+        if (ok) qCorrect++;
+        foreach (var b in qOpt)
+        {
+            b.Enabled = false;
+            if ((b.Tag as string) == qAnswer) { b.BackColor = Color.FromArgb(46, 160, 90); b.ForeColor = Color.White; }
+        }
+        if (!ok) { qOpt[i].BackColor = Color.FromArgb(200, 70, 70); qOpt[i].ForeColor = Color.White; }
+        qInfo.Text = "Score " + qCorrect + "/" + qTotal + (ok ? "   Correct" : "   Wrong");
+        if (S.AutoSpeak && qSpeak != null) speak(new Result { Word = qSpeak });
     }
 
     void ExportSaved()
@@ -911,7 +1165,7 @@ class MainWindow : Form
 
     Label Lbl(string t, int y)
     {
-        var l = new Label { Text = t, Location = new Point(24, y + 4), AutoSize = true, ForeColor = Color.White };
+        var l = new Label { Text = t, Location = new Point(24, y + 4), AutoSize = true, ForeColor = Th.UiText };
         pSet.Controls.Add(l);
         return l;
     }
@@ -963,6 +1217,42 @@ class MainWindow : Form
         pSet.Controls.Add(note);
         var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
+        pSet.AutoScroll = true;
+        Lbl("Theme", 580);
+        cbTheme.Location = new Point(220, 580); cbTheme.Width = 260; cbTheme.DropDownStyle = ComboBoxStyle.DropDownList;
+        foreach (var t in Themes) cbTheme.Items.Add(t[1]);
+        pSet.Controls.Add(cbTheme);
+        var bcol = Btn("Custom colours...", 170, (o, e) => PickColors(), "Choose background and accent colours for the Custom theme");
+        bcol.Location = new Point(490, 576);
+        pSet.Controls.Add(bcol);
+        Lbl("Voice (Windows)", 626);
+        cbVoice.Location = new Point(220, 626); cbVoice.Width = 360; cbVoice.DropDownStyle = ComboBoxStyle.DropDownList;
+        cbVoice.Items.Add("(Windows default)");
+        foreach (var vn in App.VoiceNames()) cbVoice.Items.Add(vn);
+        pSet.Controls.Add(cbVoice);
+        Lbl("Speech speed", 672);
+        nudRate.Location = new Point(220, 672); nudRate.Width = 80; nudRate.Minimum = -10; nudRate.Maximum = 10;
+        pSet.Controls.Add(nudRate);
+        Lbl("Audio folder", 718);
+        tbAudio.Location = new Point(220, 718); tbAudio.Width = 360;
+        pSet.Controls.Add(tbAudio);
+        var bb = Btn("Browse...", 100, (o, e) => { using (var d = new FolderBrowserDialog()) { if (d.ShowDialog(this) == DialogResult.OK) tbAudio.Text = d.SelectedPath; } }, "Pick a folder with pronunciation files named like the word (hello.mp3). Subfolders are searched");
+        bb.Location = new Point(590, 714);
+        pSet.Controls.Add(bb);
+        Lbl("External TTS command", 764);
+        tbTts.Location = new Point(220, 764); tbTts.Width = 420;
+        pSet.Controls.Add(tbTts);
+        pSet.Controls.Add(new Label { Text = "Order: audio folder, online audio, external command, then the Windows voice. In the command, {word} is replaced by the word, for example: mytts.exe --say {word}", Location = new Point(24, 800), Size = new Size(640, 44), ForeColor = Dim });
+        tt.SetToolTip(cbTheme, "Dark, Light, Verbace-like or your own colours");
+        tt.SetToolTip(cbVoice, "Which installed Windows voice pronounces words");
+        tt.SetToolTip(nudRate, "Windows voice speed, -10 slow to 10 fast");
+        tt.SetToolTip(tbAudio, "Folder with audio files like hello.mp3 (from another program's audio pack, for example)");
+        tt.SetToolTip(tbTts, "Optional program to run for pronunciation. {word} is replaced by the word");
+        cbTheme.SelectedIndexChanged += (o, e) => Apply();
+        cbVoice.SelectedIndexChanged += (o, e) => Apply();
+        nudRate.ValueChanged += (o, e) => Apply();
+        tbAudio.Leave += (o, e) => Apply();
+        tbTts.Leave += (o, e) => Apply();
         cbEnabled.CheckedChanged += (o, e) => Apply();
         cbTrig.SelectedIndexChanged += (o, e) => Apply();
         cbLang.SelectedIndexChanged += (o, e) => Apply();
@@ -983,9 +1273,32 @@ class MainWindow : Form
         tt.SetToolTip(cbCompact, "Small window with search and results only");
     }
 
+    void PickColors()
+    {
+        using (var d = new ColorDialog())
+        {
+            d.FullOpen = true;
+            d.Color = ColorTranslator.FromHtml(S.CustomBg);
+            d.AllowFullOpen = true;
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            S.CustomBg = ColorTranslator.ToHtml(d.Color);
+            d.Color = ColorTranslator.FromHtml(S.CustomAccent);
+            if (d.ShowDialog(this) == DialogResult.OK) S.CustomAccent = ColorTranslator.ToHtml(d.Color);
+        }
+        S.Theme = "custom";
+        S.Save();
+        Th.Apply(S.Theme, S.CustomBg, S.CustomAccent);
+        loading = true; cbTheme.SelectedIndex = 3; loading = false;
+    }
+
     void LoadSettings()
     {
         loading = true;
+        cbTheme.SelectedIndex = Math.Max(0, Array.FindIndex(Themes, t => t[0] == S.Theme));
+        cbVoice.SelectedIndex = Math.Max(0, string.IsNullOrEmpty(S.Voice) ? 0 : cbVoice.Items.IndexOf(S.Voice));
+        nudRate.Value = Math.Max(nudRate.Minimum, Math.Min(nudRate.Maximum, S.SpeechRate));
+        tbAudio.Text = S.AudioFolder ?? "";
+        tbTts.Text = S.TtsCommand ?? "";
         cbEnabled.Checked = S.Enabled;
         cbOcr.Checked = S.Ocr;
         cbOnline.Checked = S.Online;
@@ -1008,6 +1321,12 @@ class MainWindow : Form
         S.Online = cbOnline.Checked;
         S.TranslateSentences = cbTr.Checked;
         S.AutoSpeak = cbAuto.Checked;
+        S.Voice = cbVoice.SelectedIndex > 0 ? cbVoice.Text : "";
+        S.SpeechRate = (int)nudRate.Value;
+        S.AudioFolder = tbAudio.Text.Trim();
+        S.TtsCommand = tbTts.Text.Trim();
+        bool themeChg = false;
+        if (cbTheme.SelectedIndex >= 0 && Themes[cbTheme.SelectedIndex][0] != S.Theme) { S.Theme = Themes[cbTheme.SelectedIndex][0]; themeChg = true; }
         bool modeChg = cbCompact.Checked != S.Compact;
         S.Compact = cbCompact.Checked;
         S.DwellMs = (int)nudDwell.Value;
@@ -1016,6 +1335,7 @@ class MainWindow : Form
         if (cbLang.SelectedIndex >= 0) S.Target = Langs[cbLang.SelectedIndex][0];
         S.Save();
         if (modeChg) ApplyMode();
+        if (themeChg) Th.Apply(S.Theme, S.CustomBg, S.CustomAccent);
         changed();
     }
 }
