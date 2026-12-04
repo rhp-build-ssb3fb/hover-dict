@@ -240,7 +240,32 @@ class App : ApplicationContext
     bool fired;
     int gen;
     object voice;
+    MainWindow win;
     Windows.Media.Playback.MediaPlayer player;
+
+    public static bool StartupOn()
+    {
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                return k != null && k.GetValue("HoverDict") != null;
+        }
+        catch { return false; }
+    }
+
+    public static void SetStartup(bool on)
+    {
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+            {
+                if (k == null) return;
+                if (on) k.SetValue("HoverDict", "\"" + Environment.ProcessPath + "\"");
+                else k.DeleteValue("HoverDict", false);
+            }
+        }
+        catch { }
+    }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern short GetAsyncKeyState(int vk);
@@ -250,8 +275,9 @@ class App : ApplicationContext
         Dicts.Load();
         pop.Zoom = S.Zoom;
         pop.OnZoom = z => { S.Zoom = z; S.Save(); };
-        pop.OnSpeak = Speak;
-        pop.OnSave = SaveWord;
+        pop.OnSpeak = () => Speak(pop.Cur);
+        pop.OnSave = () => SaveWord(pop.Cur);
+        win = new MainWindow(S, () => Rebuild(), () => { Dicts.Load(); Rebuild(); }, Speak, SaveWord, z => pop.Zoom = z);
         pop.OnSearch = async t =>
         {
             var w = (t ?? "").Trim();
@@ -271,11 +297,12 @@ class App : ApplicationContext
         tray.Icon = Icon.FromHandle(bmp.GetHicon());
         tray.Text = "HoverDict v" + Ver;
         tray.Visible = true;
-        tray.DoubleClick += (o, e) => { S.Enabled = !S.Enabled; S.Save(); Rebuild(); };
+        tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) win.ShowMain(); };
         Rebuild();
         tick.Interval = 50;
         tick.Tick += (o, e) => Tick();
         tick.Start();
+        win.ShowMain();
         tray.ShowBalloonTip(4000, "HoverDict v" + Ver, "Hold Ctrl and rest the mouse on a word. Right-click the tray icon for options.", ToolTipIcon.Info);
     }
 
@@ -332,9 +359,8 @@ class App : ApplicationContext
         pop.Present(r, p);
     }
 
-    void Speak()
+    void Speak(Result r)
     {
-        var r = pop.Cur;
         if (r == null) return;
         try
         {
@@ -355,9 +381,8 @@ class App : ApplicationContext
         catch { }
     }
 
-    void SaveWord()
+    void SaveWord(Result r)
     {
-        var r = pop.Cur;
         if (r == null) return;
         try
         {
@@ -381,6 +406,9 @@ class App : ApplicationContext
         var m = new ContextMenuStrip();
         var ver = new ToolStripMenuItem("HoverDict v" + Ver) { Enabled = false };
         m.Items.Add(ver);
+        var openMain = new ToolStripMenuItem("Open HoverDict", null, (o, e) => win.ShowMain());
+        openMain.Font = new Font(openMain.Font, FontStyle.Bold);
+        m.Items.Add(openMain);
         m.Items.Add(Radio("Enabled", S.Enabled, () => S.Enabled = !S.Enabled));
         var trig = new ToolStripMenuItem("Trigger key");
         trig.DropDownItems.Add(Radio("Hold Ctrl", S.Trigger == "ctrl", () => S.Trigger = "ctrl"));
