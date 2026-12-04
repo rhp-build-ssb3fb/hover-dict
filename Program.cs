@@ -230,6 +230,7 @@ class Popup : Form
 
 class App : ApplicationContext
 {
+    public static string Ver { get { var v = typeof(App).Assembly.GetName().Version; return v == null ? "0.0.0" : v.Major + "." + v.Minor + "." + v.Build; } }
     readonly Settings S = Settings.Load();
     readonly NotifyIcon tray = new NotifyIcon();
     readonly Popup pop = new Popup();
@@ -268,14 +269,14 @@ class App : ApplicationContext
             g.DrawString("A", new Font("Segoe UI", 14f, FontStyle.Bold), Brushes.White, 6, 4);
         }
         tray.Icon = Icon.FromHandle(bmp.GetHicon());
-        tray.Text = "HoverDict";
+        tray.Text = "HoverDict v" + Ver;
         tray.Visible = true;
         tray.DoubleClick += (o, e) => { S.Enabled = !S.Enabled; S.Save(); Rebuild(); };
         Rebuild();
         tick.Interval = 50;
         tick.Tick += (o, e) => Tick();
         tick.Start();
-        tray.ShowBalloonTip(4000, "HoverDict", "Hold Ctrl and rest the mouse on a word. Right-click the tray icon for options.", ToolTipIcon.Info);
+        tray.ShowBalloonTip(4000, "HoverDict v" + Ver, "Hold Ctrl and rest the mouse on a word. Right-click the tray icon for options.", ToolTipIcon.Info);
     }
 
     bool TriggerDown()
@@ -378,6 +379,8 @@ class App : ApplicationContext
     void Rebuild()
     {
         var m = new ContextMenuStrip();
+        var ver = new ToolStripMenuItem("HoverDict v" + Ver) { Enabled = false };
+        m.Items.Add(ver);
         m.Items.Add(Radio("Enabled", S.Enabled, () => S.Enabled = !S.Enabled));
         var trig = new ToolStripMenuItem("Trigger key");
         trig.DropDownItems.Add(Radio("Hold Ctrl", S.Trigger == "ctrl", () => S.Trigger = "ctrl"));
@@ -424,6 +427,9 @@ class App : ApplicationContext
             Rebuild();
         };
         m.Items.Add(startup);
+        var about = new ToolStripMenuItem("About");
+        about.Click += (o, e) => MessageBox.Show("HoverDict v" + Ver + "\r\nHover translate dictionary. Hold the trigger key over a word.\r\nData: " + Settings.Dir, "About HoverDict");
+        m.Items.Add(about);
         var exit = new ToolStripMenuItem("Exit");
         exit.Click += (o, e) => { tray.Visible = false; Application.Exit(); };
         m.Items.Add(exit);
