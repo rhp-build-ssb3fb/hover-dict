@@ -7,7 +7,10 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Windows.Globalization;
@@ -167,7 +170,9 @@ public static class Dicts
                                     Add(m, p.Name, p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.ToString(), name);
                         }
                     }
-                    else if (ext == ".dsl" || ext == ".dz") LoadDsl(m, f, name);
+                    else if (ext == ".dsl" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) LoadDsl(m, f, name);
+                    else if (ext == ".ifo") LoadStar(m, f, name);
+                    else if (ext == ".xdxf" || ext == ".xml") LoadXdxf(m, f, name);
                     else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
                     {
                         foreach (var line in File.ReadLines(f))
@@ -186,6 +191,124 @@ public static class Dicts
         catch { }
         map = m;
         Count = m.Values.Sum(v => v.Count);
+    }
+
+    static byte[] ReadAll(string p)
+    {
+        if (p.EndsWith(".dz", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+        {
+            using (var fs = File.OpenRead(p))
+            using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress))
+            using (var ms = new MemoryStream()) { gz.CopyTo(ms); return ms.ToArray(); }
+        }
+        return File.ReadAllBytes(p);
+    }
+
+    static long BE(byte[] b, int p, int n)
+    {
+        long v = 0;
+        for (int i = 0; i < n && p + i < b.Length; i++) v = (v << 8) | b[p + i];
+        return v;
+    }
+
+    static void StarField(StringBuilder sb, char ty, byte[] d, int pos, int len)
+    {
+        if (len <= 0 || pos < 0 || pos + len > d.Length) return;
+        if ("mlgtxhy".IndexOf(ty) < 0) return;
+        var t = Encoding.UTF8.GetString(d, pos, len);
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"<br\s*/?>|</div>|</p>|</li>", "\n");
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"<[^>]+>", "");
+        t = System.Net.WebUtility.HtmlDecode(t).Trim();
+        if (t.Length == 0) return;
+        if (sb.Length > 0) sb.Append('\n');
+        sb.Append(t);
+    }
+
+    static string StarText(byte[] d, int off, int sz, string sts)
+    {
+        var sb = new StringBuilder();
+        int pos = off, end = off + sz;
+        if (!string.IsNullOrEmpty(sts))
+        {
+            for (int t = 0; t < sts.Length && pos < end; t++)
+            {
+                char ty = sts[t];
+                int len;
+                bool last = t == sts.Length - 1;
+                if (last) len = end - pos;
+                else if (char.IsUpper(ty)) { len = (int)BE(d, pos, 4); pos += 4; }
+                else { int z = Array.IndexOf(d, (byte)0, pos, end - pos); len = (z < 0 ? end : z) - pos; }
+                if (len > end - pos) len = end - pos;
+                StarField(sb, ty, d, pos, len);
+                pos += len + ((!last && char.IsLower(ty)) ? 1 : 0);
+            }
+        }
+        else
+        {
+            while (pos < end)
+            {
+                char ty = (char)d[pos++];
+                int len;
+                if (char.IsUpper(ty)) { len = (int)BE(d, pos, 4); pos += 4; }
+                else { int z = Array.IndexOf(d, (byte)0, pos, end - pos); len = (z < 0 ? end : z) - pos; }
+                if (len < 0 || len > end - pos) len = end - pos;
+                StarField(sb, ty, d, pos, len);
+                pos += len + (char.IsLower(ty) ? 1 : 0);
+            }
+        }
+        return sb.ToString();
+    }
+
+    static void LoadStar(Dictionary<string, List<Entry>> m, string ifo, string name)
+    {
+        string bs = ifo.Substring(0, ifo.Length - 4);
+        var info = new Dictionary<string, string>();
+        foreach (var l in File.ReadAllLines(ifo))
+        {
+            int i = l.IndexOf('=');
+            if (i > 0) info[l.Substring(0, i).Trim()] = l.Substring(i + 1).Trim();
+        }
+        string ip = File.Exists(bs + ".idx") ? bs + ".idx" : bs + ".idx.gz";
+        string dp = File.Exists(bs + ".dict") ? bs + ".dict" : bs + ".dict.dz";
+        if (!File.Exists(ip) || !File.Exists(dp)) return;
+        byte[] idx = ReadAll(ip);
+        byte[] dict = ReadAll(dp);
+        info.TryGetValue("sametypesequence", out var sts);
+        string ob;
+        bool o64 = info.TryGetValue("idxoffsetbits", out ob) && ob == "64";
+        string bn;
+        string bname = info.TryGetValue("bookname", out bn) && bn.Length > 0 ? bn : name;
+        int ol = o64 ? 8 : 4;
+        int p = 0;
+        while (p < idx.Length)
+        {
+            int z = Array.IndexOf(idx, (byte)0, p);
+            if (z < 0 || z + 1 + ol + 4 > idx.Length) break;
+            string w = Encoding.UTF8.GetString(idx, p, z - p);
+            p = z + 1;
+            long off = BE(idx, p, ol); p += ol;
+            long sz = BE(idx, p, 4); p += 4;
+            if (off < 0 || sz <= 0 || off + sz > dict.Length) continue;
+            Add(m, w, StarText(dict, (int)off, (int)sz, sts), bname);
+        }
+    }
+
+    static void LoadXdxf(Dictionary<string, List<Entry>> m, string f, string name)
+    {
+        var set = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
+        using (var xr = XmlReader.Create(f, set))
+        {
+            var doc = XDocument.Load(xr);
+            foreach (var ar in doc.Descendants("ar"))
+            {
+                var ks = ar.Elements("k").ToList();
+                if (ks.Count == 0) continue;
+                var copy = new XElement(ar);
+                copy.Elements("k").Remove();
+                string text = System.Text.RegularExpressions.Regex.Replace(copy.Value, @"\s+", " ").Trim();
+                foreach (var k in ks) Add(m, k.Value, text, name);
+            }
+        }
     }
 
     static string Tags(string t)
