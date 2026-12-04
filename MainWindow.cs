@@ -159,6 +159,15 @@ class MainWindow : Form
     readonly ComboBox cbTrig = new ComboBox(), cbLang = new ComboBox();
     readonly NumericUpDown nudDwell = new NumericUpDown();
     Panel side, strip;
+    readonly ToolTip tt = new ToolTip { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 8000 };
+    readonly System.Windows.Forms.Timer liveT = new System.Windows.Forms.Timer { Interval = 220 };
+    readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
+    readonly FlowLayoutPanel sugBar = new FlowLayoutPanel();
+    readonly CheckBox cbAuto = new CheckBox(), cbCompact = new CheckBox();
+    readonly ListBox lbFolders = new ListBox();
+    Button btnMode;
+    string lastSpoken = "";
+    bool settingText, compactApplied;
     class TabState { public string Title = "New tab"; public string Query = ""; public Result R; }
     readonly List<TabState> tabs = new List<TabState> { new TabState() };
     int active;
@@ -195,6 +204,9 @@ class MainWindow : Form
         side.SendToBack();
         strip.SendToBack();
         Select(0);
+        liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
+        idleT.Tick += (o, e) => { idleT.Stop(); DoSearch(false, false); };
+        ApplyMode();
         FormClosing += (o, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         Activated += (o, e) => LoadSettings();
         AllowDrop = true;
@@ -248,8 +260,13 @@ class MainWindow : Form
                 else if (k == 1) WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
                 else WindowState = FormWindowState.Minimized;
             };
+            tt.SetToolTip(cb, k == 0 ? "Close to the tray (HoverDict keeps running)" : k == 1 ? "Maximize or restore" : "Minimize");
             strip.Controls.Add(cb);
         }
+        btnMode = new Button { Text = "\u25AD", Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Side, TabStop = false };
+        btnMode.FlatAppearance.BorderSize = 0;
+        btnMode.Click += (o, e) => SetCompact(!S.Compact);
+        strip.Controls.Add(btnMode);
         side = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = Bg };
         var names = new[] { "Dictionary", "History", "Dictionaries", "Settings" };
         for (int i = 0; i < 4; i++)
@@ -259,6 +276,7 @@ class MainWindow : Form
             b.FlatAppearance.BorderSize = 0;
             b.Click += (o, e) => Select(k);
             nav[i] = b;
+            tt.SetToolTip(b, new[] { "Look up words and read definitions (Ctrl+T opens a new tab)", "Words you searched before", "Manage dictionaries and watched folders", "Hover, language and other options" }[i]);
             side.Controls.Add(b);
         }
         Controls.Add(side);
@@ -288,15 +306,16 @@ class MainWindow : Form
         ShowMain();
         Select(0);
         if (tabs[active].R != null) NewTab();
-        box.Text = text;
-        DoSearch();
+        SetBox(text);
+        DoSearch(false, true);
     }
 
-    Button Btn(string t, int w, EventHandler click)
+    Button Btn(string t, int w, EventHandler click, string tip = null)
     {
         var b = new Button { Text = t, Size = new Size(w, 34), FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Color.White, Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(4, 0, 0, 0) };
         b.FlatAppearance.BorderSize = 0;
         b.Click += click;
+        if (tip != null) tt.SetToolTip(b, tip);
         return b;
     }
 
@@ -309,24 +328,28 @@ class MainWindow : Form
         box.BackColor = Field;
         box.ForeColor = Color.White;
         box.BorderStyle = BorderStyle.FixedSingle;
-        box.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        box.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoSearch(); } };
+        box.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        box.TextChanged += (o, e) => { if (settingText) return; liveT.Stop(); idleT.Stop(); liveT.Start(); idleT.Start(); };
+        box.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoSearch(false, true); } };
         top.Controls.Add(box);
-        var go = Btn("Search", 90, (o, e) => DoSearch());
+        var go = Btn("Search", 90, (o, e) => DoSearch(false, true));
         go.Location = new Point(524, 16);
-        go.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        go.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         top.Controls.Add(go);
         lblCount.Location = new Point(16, 60);
         lblCount.AutoSize = true;
         lblCount.ForeColor = Dim;
         lblCount.Font = new Font("Segoe UI Semibold", 10.5f);
         top.Controls.Add(lblCount);
-        var bar = new FlowLayoutPanel { Location = new Point(300, 54), Size = new Size(320, 36), FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = Bg };
-        bar.Controls.Add(Btn("\u2605", 40, (o, e) => { if (cur != null) save(cur); }));
-        bar.Controls.Add(Btn("\U0001F50A", 40, (o, e) => { if (cur != null) speak(cur); }));
-        bar.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15)));
-        bar.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15)));
+        var bar = new FlowLayoutPanel { Location = new Point(300, 54), Size = new Size(190, 36), FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Top | AnchorStyles.Left, BackColor = Bg };
+        bar.Controls.Add(Btn("\u2605", 40, (o, e) => { if (cur != null) save(cur); }, "Save this word (export later as Anki or CSV)"));
+        bar.Controls.Add(Btn("\U0001F50A", 40, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
+        bar.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text (Ctrl + mouse wheel)"));
+        bar.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text (Ctrl + mouse wheel)"));
         top.Controls.Add(bar);
+        tt.SetToolTip(go, "Search now (Enter). Results also appear while you type");
+        tt.SetToolTip(box, "Type a word: results appear as you type. Enter also pronounces it");
+        top.Resize += (o, e) => { go.Left = top.Width - go.Width - 14; box.Width = Math.Max(120, go.Left - 8 - box.Left); bar.Left = top.Width - bar.Width - 10; };
         view.Dock = DockStyle.Fill;
         view.Zoom = S.Zoom;
         view.OnCtrlWheel = d => Zoom(d > 0 ? 0.1 : -0.1);
@@ -337,7 +360,14 @@ class MainWindow : Form
         tabBar.BackColor = Side;
         tabBar.Padding = new Padding(8, 4, 0, 0);
         pDict.Controls.Add(tabBar);
-        tabBar.SendToBack();
+        sugBar.Dock = DockStyle.Top;
+        sugBar.Height = 36;
+        sugBar.BackColor = Bg;
+        sugBar.WrapContents = false;
+        sugBar.Padding = new Padding(12, 2, 0, 0);
+        sugBar.Visible = false;
+        pDict.Controls.Add(sugBar);
+        sugBar.SendToBack();
         top.SendToBack();
         tabBar.SendToBack();
         view.BringToFront();
@@ -357,9 +387,11 @@ class MainWindow : Form
             var bt = new Button { Text = title, Location = new Point(0, 0), Size = new Size(118, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = pn.BackColor, TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
             bt.FlatAppearance.BorderSize = 0;
             bt.Click += (o, e) => SwitchTab(k);
+            tt.SetToolTip(bt, "Show this tab");
             var x = new Button { Text = "\u2715", Location = new Point(120, 0), Size = new Size(30, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = pn.BackColor, TabStop = false };
             x.FlatAppearance.BorderSize = 0;
             x.Click += (o, e) => CloseTab(k);
+            tt.SetToolTip(x, "Close this tab (Ctrl+W)");
             pn.Controls.Add(bt);
             pn.Controls.Add(x);
             tabBar.Controls.Add(pn);
@@ -367,6 +399,7 @@ class MainWindow : Form
         var plus = new Button { Text = "+", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Field, TabStop = false, Margin = new Padding(0) };
         plus.FlatAppearance.BorderSize = 0;
         plus.Click += (o, e) => NewTab();
+        tt.SetToolTip(plus, "New tab (Ctrl+T)");
         tabBar.Controls.Add(plus);
         tabBar.ResumeLayout(true);
     }
@@ -377,7 +410,7 @@ class MainWindow : Form
         tabs[active].Query = box.Text;
         active = i;
         var t = tabs[i];
-        box.Text = t.Query;
+        SetBox(t.Query);
         cur = t.R;
         view.Zoom = S.Zoom;
         if (t.R != null)
@@ -406,7 +439,7 @@ class MainWindow : Form
         var keep = active;
         active = Math.Min(keep, tabs.Count - 1);
         var t = tabs[active];
-        box.Text = t.Query;
+        SetBox(t.Query);
         cur = t.R;
         if (t.R != null) { int n = view.Render(t.R); lblCount.Text = n + (n == 1 ? " match" : " matches"); }
         else { view.Clear(); lblCount.Text = ""; }
@@ -416,6 +449,7 @@ class MainWindow : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.T)) { Select(0); NewTab(); return true; }
+        if (keyData == (Keys.Control | Keys.M)) { SetCompact(!S.Compact); return true; }
         if (keyData == (Keys.Control | Keys.W)) { CloseTab(active); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
@@ -429,16 +463,80 @@ class MainWindow : Form
         if (cur != null) view.Render(cur);
     }
 
-    async void DoSearch()
+    void SetBox(string t)
     {
+        settingText = true;
+        box.Text = t;
+        settingText = false;
+        liveT.Stop();
+        idleT.Stop();
+    }
+
+    void UpdateSug(string w)
+    {
+        sugBar.SuspendLayout();
+        foreach (Control c in sugBar.Controls.Cast<Control>().ToList()) { sugBar.Controls.Remove(c); c.Dispose(); }
+        var list = w.Length == 0 ? new List<string>() : Dicts.Prefix(w, 8);
+        foreach (var s in list)
+        {
+            var word = s;
+            var b = new Button { Text = word, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Color.FromArgb(97, 175, 239), Margin = new Padding(4, 2, 0, 2), Height = 28, TabStop = false };
+            b.FlatAppearance.BorderSize = 0;
+            b.Click += (o, e) => { SetBox(word); DoSearch(false, true); };
+            tt.SetToolTip(b, "Search for " + word);
+            sugBar.Controls.Add(b);
+        }
+        sugBar.Visible = list.Count > 0;
+        sugBar.ResumeLayout(true);
+    }
+
+    void ApplyMode()
+    {
+        bool c = S.Compact;
+        side.Visible = !c;
+        tabBar.Visible = !c;
+        if (c && !compactApplied) { MinimumSize = new Size(330, 300); Size = new Size(400, 480); Select(0); }
+        else if (!c && compactApplied) { MinimumSize = new Size(720, 480); Size = new Size(980, 680); }
+        compactApplied = c;
+        if (btnMode != null)
+        {
+            btnMode.Text = c ? "\u25A3" : "\u25AD";
+            tt.SetToolTip(btnMode, c ? "Switch to full mode (tabs, history, settings). Ctrl+M" : "Switch to compact mode (small window). Ctrl+M");
+        }
+    }
+
+    void SetCompact(bool c)
+    {
+        S.Compact = c;
+        S.Save();
+        ApplyMode();
+        loading = true; cbCompact.Checked = c; loading = false;
+        changed();
+    }
+
+    public void RefreshMode() { ApplyMode(); }
+
+    async void DoSearch(bool live = false, bool enter = false)
+    {
+        liveT.Stop();
+        if (!live) idleT.Stop();
         var w = (box.Text ?? "").Trim();
-        if (w.Length == 0) return;
+        if (w.Length == 0)
+        {
+            gen++;
+            view.Clear();
+            lblCount.Text = "";
+            cur = null;
+            tabs[active].R = null;
+            UpdateSug("");
+            return;
+        }
         int my = ++gen;
-        lblCount.Text = "...";
+        UpdateSug(w);
         view.Zoom = S.Zoom;
-        view.Render(new Result { Word = w, Loading = true });
+        if (!live && (S.Online || enter)) { lblCount.Text = "..."; view.Render(new Result { Word = w, Loading = true }); }
         Result r;
-        try { r = await global::Lookup.Run(w, S, new[] { w }); }
+        try { r = await global::Lookup.Run(w, live ? S.Offline() : S, new[] { w }); }
         catch { r = new Result { Word = w }; }
         if (my != gen) return;
         cur = r;
@@ -447,13 +545,18 @@ class MainWindow : Form
         tabs[active].R = r;
         RebuildTabs();
         int n = view.Render(r);
-        if (n > 0) History.Add(w);
         lblCount.Text = n + (n == 1 ? " match" : " matches");
+        if (live) return;
+        if (n > 0)
+        {
+            History.Add(w);
+            if (S.AutoSpeak && (enter || w != lastSpoken)) { lastSpoken = w; speak(r); }
+        }
     }
 
     void BuildDicts()
     {
-        var hint = new Label { Text = "Dictionary files in your dictionaries folder. Supported: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict/.dict.dz), XDXF (.xdxf). You can also drop files or a folder on this window. Babylon .bgl, MDict and SQLite are not supported yet.", Location = new Point(16, 14), Size = new Size(700, 40), ForeColor = Dim };
+        var hint = new Label { Text = "Dictionary files in your dictionaries folder. Supported: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict/.dict.dz), XDXF (.xdxf). You can also drop files or a folder on this window. Babylon .bgl, MDict and SQLite are not supported yet. Add a folder below and HoverDict scans it, including subfolders, and reloads when files change.", Location = new Point(16, 8), Size = new Size(700, 50), ForeColor = Dim };
         hint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         pDicts.Controls.Add(hint);
         lv.View = View.Details;
@@ -463,16 +566,27 @@ class MainWindow : Form
         lv.BorderStyle = BorderStyle.None;
         lv.Columns.Add("File", 380);
         lv.Columns.Add("Type", 150);
-        lv.Columns.Add("Size", 100);
+        lv.Columns.Add("Size", 80);
+        lv.Columns.Add("Folder", 300);
         lv.Location = new Point(16, 60);
-        lv.Size = new Size(700, 380);
-        lv.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        lv.Size = new Size(700, 220);
+        lv.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         pDicts.Controls.Add(lv);
-        var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 90, Padding = new Padding(12, 10, 0, 0), BackColor = Bg };
-        row.Controls.Add(Btn("Add dictionary...", 160, (o, e) => AddDict()));
-        row.Controls.Add(Btn("Remove selected", 150, (o, e) => RemoveDict()));
-        row.Controls.Add(Btn("Open folder", 120, (o, e) => { Directory.CreateDirectory(Dicts.DirPath); System.Diagnostics.Process.Start("explorer.exe", Dicts.DirPath); }));
-        row.Controls.Add(Btn("Reload", 100, (o, e) => { reload(); RefreshDicts(); }));
+        pDicts.Controls.Add(new Label { Text = "Watched folders (any location, scanned recursively):", Location = new Point(16, 290), AutoSize = true, ForeColor = Dim });
+        lbFolders.Location = new Point(16, 314);
+        lbFolders.Size = new Size(700, 100);
+        lbFolders.BackColor = Field;
+        lbFolders.ForeColor = Color.White;
+        lbFolders.BorderStyle = BorderStyle.None;
+        lbFolders.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+        pDicts.Controls.Add(lbFolders);
+        var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100, Padding = new Padding(12, 8, 0, 0), BackColor = Bg };
+        row.Controls.Add(Btn("Add folder...", 130, (o, e) => AddFolder(), "Pick any folder. HoverDict scans it and its subfolders and reloads when files change"));
+        row.Controls.Add(Btn("Remove folder", 130, (o, e) => RemoveFolder(), "Stop watching the selected folder (files are not deleted)"));
+        row.Controls.Add(Btn("Add dictionary...", 160, (o, e) => AddDict(), "Copy one or more dictionary files into HoverDict's own folder"));
+        row.Controls.Add(Btn("Remove selected", 150, (o, e) => RemoveDict(), "Delete the selected file from HoverDict's own folder"));
+        row.Controls.Add(Btn("Open folder", 120, (o, e) => { Directory.CreateDirectory(Dicts.DirPath); System.Diagnostics.Process.Start("explorer.exe", Dicts.DirPath); }, "Open HoverDict's own dictionaries folder in Explorer"));
+        row.Controls.Add(Btn("Reload", 100, (o, e) => { reload(); RefreshDicts(); }, "Rescan all folders now"));
         lblDicts.AutoSize = true;
         lblDicts.ForeColor = Dim;
         lblDicts.Margin = new Padding(14, 10, 0, 0);
@@ -501,7 +615,12 @@ class MainWindow : Form
         var files = e.Data.GetData(DataFormats.FileDrop) as string[];
         if (files == null) return;
         Directory.CreateDirectory(Dicts.DirPath);
-        foreach (var f in files) CopyInto(f);
+        foreach (var f in files)
+        {
+            if (Directory.Exists(f)) { if (!S.DictFolders.Contains(f)) S.DictFolders.Add(f); }
+            else CopyInto(f);
+        }
+        S.Save();
         reload();
         Select(2);
     }
@@ -520,10 +639,10 @@ class MainWindow : Form
         var clear = Btn("Clear history", 130, (o, e) =>
         {
             if (MessageBox.Show(this, "Delete all search history?", "Clear history", MessageBoxButtons.YesNo) == DialogResult.Yes) { History.Clear(); RefreshHist(); }
-        });
+        }, "Delete all search history");
         clear.Location = new Point(366, 12);
         top.Controls.Add(clear);
-        var exp = Btn("Export saved words...", 190, (o, e) => ExportSaved());
+        var exp = Btn("Export saved words...", 190, (o, e) => ExportSaved(), "Export saved words as Anki TSV or CSV");
         exp.Location = new Point(504, 12);
         top.Controls.Add(exp);
         lvh.View = View.Details;
@@ -581,7 +700,7 @@ class MainWindow : Form
         try
         {
             Directory.CreateDirectory(Dicts.DirPath);
-            foreach (var f in Directory.GetFiles(Dicts.DirPath).OrderBy(x => x))
+            foreach (var f in Dicts.Files())
             {
                 var name = Path.GetFileName(f);
                 if (name == "README.txt") continue;
@@ -590,11 +709,14 @@ class MainWindow : Form
                 var it = new ListViewItem(name);
                 it.SubItems.Add(type);
                 it.SubItems.Add((new FileInfo(f).Length / 1024) + " KB");
+                it.SubItems.Add(Path.GetDirectoryName(f));
                 it.Tag = f;
                 lv.Items.Add(it);
             }
         }
         catch { }
+        lbFolders.Items.Clear();
+        foreach (var r in S.DictFolders) lbFolders.Items.Add(r);
         lblDicts.Text = Dicts.Count + " entries loaded";
     }
 
@@ -615,11 +737,35 @@ class MainWindow : Form
         RefreshDicts();
     }
 
+    void AddFolder()
+    {
+        using (var d = new FolderBrowserDialog())
+        {
+            d.Description = "Choose a folder with dictionaries. Subfolders are included.";
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            if (!S.DictFolders.Contains(d.SelectedPath)) S.DictFolders.Add(d.SelectedPath);
+            S.Save();
+        }
+        reload();
+        RefreshDicts();
+    }
+
+    void RemoveFolder()
+    {
+        var it = lbFolders.SelectedItem as string;
+        if (it == null) return;
+        S.DictFolders.Remove(it);
+        S.Save();
+        reload();
+        RefreshDicts();
+    }
+
     void RemoveDict()
     {
         if (lv.SelectedItems.Count == 0) return;
         var f = lv.SelectedItems[0].Tag as string;
         if (f == null) return;
+        if (!f.StartsWith(Dicts.DirPath, StringComparison.OrdinalIgnoreCase)) { MessageBox.Show(this, "This file is in a watched folder. Remove the folder from the list, or delete the file yourself. HoverDict never deletes files outside its own folder.", "Remove dictionary"); return; }
         if (MessageBox.Show(this, "Remove " + Path.GetFileName(f) + " from HoverDict?", "Remove dictionary", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
         try { File.Delete(f); } catch { }
         reload();
@@ -656,6 +802,14 @@ class MainWindow : Form
         pSet.Controls.Add(cbPanel);
         cbPanel.SelectedIndexChanged += (o, e) => Apply();
         cbTr.Text = "Online: also translate definitions and example sentences into the target language";
+        cbAuto.Text = "Pronounce the word automatically when I search";
+        cbAuto.Location = new Point(24, 352); cbAuto.AutoSize = true;
+        pSet.Controls.Add(cbAuto);
+        cbAuto.CheckedChanged += (o, e) => Apply();
+        cbCompact.Text = "Compact window (small, like Verbace). Ctrl+M toggles";
+        cbCompact.Location = new Point(24, 436); cbCompact.AutoSize = true;
+        pSet.Controls.Add(cbCompact);
+        cbCompact.CheckedChanged += (o, e) => Apply();
         cbTr.Location = new Point(24, 396); cbTr.AutoSize = true;
         pSet.Controls.Add(cbTr);
         cbTr.CheckedChanged += (o, e) => Apply();
@@ -668,9 +822,9 @@ class MainWindow : Form
         cbStart.Text = "Start with Windows";
         cbStart.Location = new Point(24, 240); cbStart.AutoSize = true;
         pSet.Controls.Add(cbStart);
-        var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 436), AutoSize = true, ForeColor = Dim };
+        var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 476), AutoSize = true, ForeColor = Dim };
         pSet.Controls.Add(note);
-        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 466), Size = new Size(700, 50), ForeColor = Dim };
+        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
         cbEnabled.CheckedChanged += (o, e) => Apply();
         cbTrig.SelectedIndexChanged += (o, e) => Apply();
@@ -679,6 +833,17 @@ class MainWindow : Form
         cbOcr.CheckedChanged += (o, e) => Apply();
         cbOnline.CheckedChanged += (o, e) => Apply();
         cbStart.CheckedChanged += (o, e) => { if (!loading) App.SetStartup(cbStart.Checked); };
+        tt.SetToolTip(cbEnabled, "Turn hover lookup on or off");
+        tt.SetToolTip(cbTrig, "Which key you hold while the mouse rests on a word");
+        tt.SetToolTip(cbLang, "Language for translations");
+        tt.SetToolTip(nudDwell, "How long the mouse must rest before lookup");
+        tt.SetToolTip(cbPanel, "How the hover panel closes");
+        tt.SetToolTip(cbOcr, "Read words from any window by screen recognition");
+        tt.SetToolTip(cbStart, "Start HoverDict when Windows starts");
+        tt.SetToolTip(cbOnline, "Optional extra sources. Off keeps everything offline");
+        tt.SetToolTip(cbTr, "Needs online sources on. Sends text to MyMemory");
+        tt.SetToolTip(cbAuto, "Speak the word after you press Enter or stop typing");
+        tt.SetToolTip(cbCompact, "Small window with search and results only");
     }
 
     void LoadSettings()
@@ -688,6 +853,8 @@ class MainWindow : Form
         cbOcr.Checked = S.Ocr;
         cbOnline.Checked = S.Online;
         cbTr.Checked = S.TranslateSentences;
+        cbAuto.Checked = S.AutoSpeak;
+        cbCompact.Checked = S.Compact;
         cbStart.Checked = App.StartupOn();
         nudDwell.Value = Math.Max(nudDwell.Minimum, Math.Min(nudDwell.Maximum, S.DwellMs));
         cbTrig.SelectedIndex = Math.Max(0, Array.FindIndex(Trigs, t => t[0] == S.Trigger));
@@ -703,11 +870,15 @@ class MainWindow : Form
         S.Ocr = cbOcr.Checked;
         S.Online = cbOnline.Checked;
         S.TranslateSentences = cbTr.Checked;
+        S.AutoSpeak = cbAuto.Checked;
+        bool modeChg = cbCompact.Checked != S.Compact;
+        S.Compact = cbCompact.Checked;
         S.DwellMs = (int)nudDwell.Value;
         if (cbTrig.SelectedIndex >= 0) S.Trigger = Trigs[cbTrig.SelectedIndex][0];
         if (cbPanel.SelectedIndex >= 0) S.PanelMode = Panels[cbPanel.SelectedIndex][0];
         if (cbLang.SelectedIndex >= 0) S.Target = Langs[cbLang.SelectedIndex][0];
         S.Save();
+        if (modeChg) ApplyMode();
         changed();
     }
 }
