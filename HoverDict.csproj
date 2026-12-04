@@ -9,4 +9,7 @@
     <LangVersion>latest</LangVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="data\*.gz" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
