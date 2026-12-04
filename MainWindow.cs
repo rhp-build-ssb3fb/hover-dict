@@ -10,6 +10,9 @@ class ResultView : Panel
     Dictionary<string, string> tr;
     public double Zoom = 1.0;
     public Action<int> OnCtrlWheel;
+    public Action<string> OnSpeakWord;
+    public Action<string, string> OnSaveWord;
+    readonly ToolTip rtt = new ToolTip { InitialDelay = 250, AutoPopDelay = 8000 };
     readonly FlowLayoutPanel flow = new FlowLayoutPanel();
     Result cur;
     int lastW;
@@ -55,6 +58,37 @@ class ResultView : Panel
         return new Label { AutoSize = false, Width = W, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
     }
 
+    static string FirstMeaning(string text)
+    {
+        foreach (var raw in (text ?? "").Split('\n'))
+        {
+            var ln = raw.Trim();
+            if (ln.Length == 0 || ln[0] == '=' || ln[0] == '"') continue;
+            if (ln[0] == '[' && ln.IndexOf(']') > 0) { ln = ln.Substring(ln.IndexOf(']') + 1).Trim(); if (ln.Length == 0) continue; }
+            return ln;
+        }
+        return "";
+    }
+
+    Control HeadRow(string head, string text)
+    {
+        var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Bg, Margin = new Padding(0, 0, 0, 2) };
+        var l = new Label { Text = "\u2022 " + head, Font = new Font("Segoe UI", (float)(14f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Margin = new Padding(0, 4, 10, 0), BackColor = Bg };
+        l.MouseWheel += Wheel;
+        row.Controls.Add(l);
+        var sp = new Button { Text = "\U0001F50A", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(46, 50, 60), Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(0, 2, 4, 0), TabStop = false };
+        sp.FlatAppearance.BorderSize = 0;
+        sp.Click += (o, e) => { if (OnSpeakWord != null) OnSpeakWord(head); };
+        rtt.SetToolTip(sp, "Pronounce this word");
+        var st = new Button { Text = "\u2606", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(46, 50, 60), Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(0, 2, 0, 0), TabStop = false };
+        st.FlatAppearance.BorderSize = 0;
+        st.Click += (o, e) => { if (OnSaveWord != null) OnSaveWord(head, FirstMeaning(text)); st.Text = "\u2605"; st.ForeColor = Color.FromArgb(255, 200, 87); };
+        rtt.SetToolTip(st, "Save this word to favourites");
+        row.Controls.Add(sp);
+        row.Controls.Add(st);
+        return row;
+    }
+
     void AddTr(string key, int indent)
     {
         string t;
@@ -97,7 +131,7 @@ class ResultView : Panel
         if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
         foreach (var e in r.Offline)
         {
-            flow.Controls.Add(Mk("\u2022 " + e.Head, 14f, HeadC, FontStyle.Bold));
+            flow.Controls.Add(HeadRow(e.Head, e.Text));
             AddLines(e.Text);
             if (!string.IsNullOrEmpty(e.Example)) flow.Controls.Add(Mk(e.Example, 11f, Dim, FontStyle.Italic, 14));
             flow.Controls.Add(Mk("[" + e.Dict + "]", 9f, Dim, FontStyle.Regular, 14));
@@ -165,7 +199,10 @@ class MainWindow : Form
     readonly FlowLayoutPanel sugBar = new FlowLayoutPanel();
     readonly CheckBox cbAuto = new CheckBox(), cbCompact = new CheckBox();
     readonly ListBox lbFolders = new ListBox();
-    Button btnMode;
+    Button btnMode, starBtn;
+    FlowLayoutPanel tb;
+    readonly Panel pSaved = new Panel();
+    readonly ListView lvs = new ListView();
     string lastSpoken = "";
     bool settingText, compactApplied;
     class TabState { public string Title = "New tab"; public string Query = ""; public Result R; }
@@ -198,10 +235,12 @@ class MainWindow : Form
         BuildDicts();
         BuildSettings();
         BuildHist();
-        Controls.Add(pDict); Controls.Add(pHist); Controls.Add(pDicts); Controls.Add(pSet);
-        foreach (var p in new[] { pDict, pHist, pDicts, pSet }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
-        foreach (var p in new[] { pDict, pHist, pDicts, pSet }) p.BringToFront();
+        BuildSaved();
+        Controls.Add(pDict); Controls.Add(pHist); Controls.Add(pDicts); Controls.Add(pSet); Controls.Add(pSaved);
+        foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
+        foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved }) p.BringToFront();
         side.SendToBack();
+        tb.SendToBack();
         strip.SendToBack();
         Select(0);
         liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
@@ -279,14 +318,27 @@ class MainWindow : Form
             tt.SetToolTip(b, new[] { "Look up words and read definitions (Ctrl+T opens a new tab)", "Words you searched before", "Manage dictionaries and watched folders", "Hover, language and other options" }[i]);
             side.Controls.Add(b);
         }
+        tb = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, BackColor = Color.FromArgb(34, 37, 45), Padding = new Padding(8, 6, 0, 0), WrapContents = false };
+        starBtn = Btn("\u2606", 42, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites");
+        tb.Controls.Add(Btn("\U0001F50D", 42, (o, e) => Select(0), "Dictionary: search and read definitions"));
+        tb.Controls.Add(starBtn);
+        tb.Controls.Add(Btn("\U0001F50A", 42, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
+        tb.Controls.Add(Btn("\U0001F4D1", 42, (o, e) => Select(4), "Favourites: your saved words"));
+        tb.Controls.Add(Btn("\U0001F552", 42, (o, e) => Select(1), "History of searched words"));
+        tb.Controls.Add(Btn("\U0001F4DA", 42, (o, e) => Select(2), "Dictionaries and watched folders"));
+        tb.Controls.Add(Btn("\u2699", 42, (o, e) => Select(3), "Settings"));
+        tb.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text"));
+        tb.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text"));
         Controls.Add(side);
+        Controls.Add(tb);
         Controls.Add(strip);
     }
 
     void Select(int i)
     {
-        pDict.Visible = i == 0; pHist.Visible = i == 1; pDicts.Visible = i == 2; pSet.Visible = i == 3;
+        pDict.Visible = i == 0; pHist.Visible = i == 1; pDicts.Visible = i == 2; pSet.Visible = i == 3; pSaved.Visible = i == 4;
         for (int k = 0; k < 4; k++) nav[k].BackColor = k == i ? Color.FromArgb(52, 120, 246) : Bg;
+        if (i == 4) RefreshSaved();
         if (i == 1) RefreshHist();
         if (i == 2) RefreshDicts();
         if (i == 3) LoadSettings();
@@ -346,12 +398,13 @@ class MainWindow : Form
         bar.Controls.Add(Btn("\U0001F50A", 40, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
         bar.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text (Ctrl + mouse wheel)"));
         bar.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text (Ctrl + mouse wheel)"));
-        top.Controls.Add(bar);
         tt.SetToolTip(go, "Search now (Enter). Results also appear while you type");
         tt.SetToolTip(box, "Type a word: results appear as you type. Enter also pronounces it");
         top.Resize += (o, e) => { go.Left = top.Width - go.Width - 14; box.Width = Math.Max(120, go.Left - 8 - box.Left); bar.Left = top.Width - bar.Width - 10; };
         view.Dock = DockStyle.Fill;
         view.Zoom = S.Zoom;
+        view.OnSpeakWord = h => speak(new Result { Word = h });
+        view.OnSaveWord = (h, m) => { save(new Result { Word = h, Translation = string.IsNullOrEmpty(m) ? null : m }); RefreshStar(); };
         view.OnCtrlWheel = d => Zoom(d > 0 ? 0.1 : -0.1);
         pDict.Controls.Add(view);
         pDict.Controls.Add(top);
@@ -411,7 +464,7 @@ class MainWindow : Form
         active = i;
         var t = tabs[i];
         SetBox(t.Query);
-        cur = t.R;
+        cur = t.R; RefreshStar();
         view.Zoom = S.Zoom;
         if (t.R != null)
         {
@@ -440,7 +493,7 @@ class MainWindow : Form
         active = Math.Min(keep, tabs.Count - 1);
         var t = tabs[active];
         SetBox(t.Query);
-        cur = t.R;
+        cur = t.R; RefreshStar();
         if (t.R != null) { int n = view.Render(t.R); lblCount.Text = n + (n == 1 ? " match" : " matches"); }
         else { view.Clear(); lblCount.Text = ""; }
         RebuildTabs();
@@ -495,7 +548,7 @@ class MainWindow : Form
         bool c = S.Compact;
         side.Visible = !c;
         tabBar.Visible = !c;
-        if (c && !compactApplied) { MinimumSize = new Size(330, 300); Size = new Size(400, 480); Select(0); }
+        if (c && !compactApplied) { MinimumSize = new Size(440, 300); Size = new Size(460, 500); Select(0); }
         else if (!c && compactApplied) { MinimumSize = new Size(720, 480); Size = new Size(980, 680); }
         compactApplied = c;
         if (btnMode != null)
@@ -546,6 +599,7 @@ class MainWindow : Form
         RebuildTabs();
         int n = view.Render(r);
         lblCount.Text = n + (n == 1 ? " match" : " matches");
+        RefreshStar();
         if (live) return;
         if (n > 0)
         {
@@ -623,6 +677,89 @@ class MainWindow : Form
         S.Save();
         reload();
         Select(2);
+    }
+
+    List<string[]> LoadSaved()
+    {
+        var l = new List<string[]>();
+        var f = Path.Combine(Settings.Dir, "saved.tsv");
+        try
+        {
+            if (File.Exists(f))
+                foreach (var line in File.ReadAllLines(f))
+                {
+                    var p = line.TrimStart('\uFEFF').Split('\t');
+                    if (p.Length >= 1 && p[0].Length > 0) l.Add(p);
+                }
+        }
+        catch { }
+        return l;
+    }
+
+    bool IsSaved(string w)
+    {
+        return w != null && LoadSaved().Any(p => string.Equals(p[0], w, StringComparison.OrdinalIgnoreCase));
+    }
+
+    void RefreshStar()
+    {
+        if (starBtn == null) return;
+        bool s = cur != null && IsSaved(cur.Word);
+        starBtn.Text = s ? "\u2605" : "\u2606";
+        starBtn.ForeColor = s ? Color.FromArgb(255, 200, 87) : Color.White;
+    }
+
+    void RefreshSaved()
+    {
+        lvs.Items.Clear();
+        foreach (var p in LoadSaved())
+        {
+            var li = new ListViewItem(p[0]);
+            li.SubItems.Add(p.Length > 1 ? p[1] : "");
+            li.SubItems.Add(p.Length > 2 ? p[2] : "");
+            lvs.Items.Add(li);
+        }
+    }
+
+    void DeleteSaved()
+    {
+        if (lvs.SelectedIndices.Count == 0) return;
+        int idx = lvs.SelectedIndices[0];
+        var l = LoadSaved();
+        if (idx < l.Count)
+        {
+            l.RemoveAt(idx);
+            try { File.WriteAllLines(Path.Combine(Settings.Dir, "saved.tsv"), l.Select(p => string.Join("\t", p)), new System.Text.UTF8Encoding(true)); } catch { }
+        }
+        RefreshSaved();
+        RefreshStar();
+    }
+
+    void BuildSaved()
+    {
+        var top = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = Bg };
+        var b1 = Btn("Open", 90, (o, e) => { if (lvs.SelectedItems.Count > 0) Lookup(lvs.SelectedItems[0].Text); }, "Look up the selected word");
+        b1.Location = new Point(12, 10);
+        var b2 = Btn("Delete", 90, (o, e) => DeleteSaved(), "Remove the selected word from favourites");
+        b2.Location = new Point(110, 10);
+        var b3 = Btn("Export...", 110, (o, e) => ExportSaved(), "Export favourites as Anki TSV or CSV");
+        b3.Location = new Point(208, 10);
+        top.Controls.Add(b1); top.Controls.Add(b2); top.Controls.Add(b3);
+        lvs.View = View.Details;
+        lvs.FullRowSelect = true;
+        lvs.BackColor = Field;
+        lvs.ForeColor = Color.White;
+        lvs.BorderStyle = BorderStyle.None;
+        lvs.Columns.Add("Word", 220);
+        lvs.Columns.Add("Meaning", 480);
+        lvs.Columns.Add("Saved", 110);
+        lvs.Dock = DockStyle.Fill;
+        lvs.Font = new Font("Segoe UI", 11f);
+        lvs.DoubleClick += (o, e) => { if (lvs.SelectedItems.Count > 0) Lookup(lvs.SelectedItems[0].Text); };
+        pSaved.Controls.Add(lvs);
+        pSaved.Controls.Add(top);
+        top.SendToBack();
+        lvs.BringToFront();
     }
 
     void BuildHist()
