@@ -9,6 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -19,6 +20,10 @@ jobs:
         run: |
           curl -sL https://wordnetcode.princeton.edu/3.0/WNdb-3.0.tar.gz -o wn.tgz
           curl -sL https://kaikki.org/dictionary/Arabic/kaikki.org-dictionary-Arabic.jsonl | python scripts/build_data.py data wn.tgz
+          curl -L --retry 3 -o enwikt.jsonl.gz https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz
+          mkdir tat
+          for p in eng/eng_sentences.tsv.bz2 eng/eng-ara_links.tsv.bz2 ara/ara_sentences.tsv.bz2; do curl -L --retry 3 -o tat/$(basename $p) https://downloads.tatoeba.org/exports/per_language/$p; done
+          python scripts/build_pack.py data enwikt.jsonl.gz tat
           ls -la data
       - name: Read version
         shell: pwsh
@@ -37,6 +42,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+          $notes = "HoverDict v$env:VER. Own code.`n`nOffline pack (bundled in the exe):`n" + (Get-Content pack-stats.txt -Raw) + "`nData files: " + ((Get-ChildItem data/*.gz | ForEach-Object { $_.Name + " " + $_.Length }) -join ", ")
           Copy-Item out1/HoverDict.exe "dist/HoverDict-v$env:VER.exe"
           Copy-Item out2/HoverDict.exe "dist/HoverDict-v$env:VER-needs-dotnet8.exe"
-          gh release create "v$env:VER" "dist/HoverDict-v$env:VER.exe" "dist/HoverDict-v$env:VER-needs-dotnet8.exe" --title "HoverDict v$env:VER" --notes "HoverDict v$env:VER. Own code."
+          gh release create "v$env:VER" "dist/HoverDict-v$env:VER.exe" "dist/HoverDict-v$env:VER-needs-dotnet8.exe" --title "HoverDict v$env:VER" --notes "$notes"
