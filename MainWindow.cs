@@ -73,6 +73,12 @@ class ResultView : Panel
         }
     }
 
+    public void Clear()
+    {
+        cur = null;
+        foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
+    }
+
     public int Render(Result r)
     {
         cur = r;
@@ -141,18 +147,26 @@ class MainWindow : Form
     readonly CheckBox cbEnabled = new CheckBox(), cbOcr = new CheckBox(), cbStart = new CheckBox();
     readonly ComboBox cbTrig = new ComboBox(), cbLang = new ComboBox();
     readonly NumericUpDown nudDwell = new NumericUpDown();
-    Panel side;
+    Panel side, strip;
+    class TabState { public string Title = "New tab"; public string Query = ""; public Result R; }
+    readonly List<TabState> tabs = new List<TabState> { new TabState() };
+    int active;
+    readonly FlowLayoutPanel tabBar = new FlowLayoutPanel();
+    readonly ComboBox cbPanel = new ComboBox();
     Result cur;
     bool loading;
     int gen;
     static readonly Color Bg = Color.FromArgb(30, 33, 40), Side = Color.FromArgb(24, 26, 32), Field = Color.FromArgb(46, 50, 60), Dim = Color.FromArgb(140, 146, 160);
     static readonly string[][] Trigs = { new[] { "ctrl", "Hold Ctrl" }, new[] { "alt", "Hold Alt" }, new[] { "shift", "Hold Shift" }, new[] { "none", "Hover only (no key)" } };
+    static readonly string[][] Panels = { new[] { "auto", "Hide when the mouse moves away" }, new[] { "click", "Stay until I click elsewhere" }, new[] { "pin", "Pinned (close with X or Esc)" } };
     static readonly string[][] Langs = { new[] { "ar", "Arabic" }, new[] { "en", "English" }, new[] { "fr", "French" }, new[] { "es", "Spanish" }, new[] { "de", "German" }, new[] { "tr", "Turkish" }, new[] { "ru", "Russian" } };
 
     public MainWindow(Settings s, Action changed, Action reload, Action<Result> speak, Action<Result> save, Action<double> zoomChanged)
     {
         S = s; this.changed = changed; this.reload = reload; this.speak = speak; this.save = save; this.zoomChanged = zoomChanged;
         Text = "HoverDict v" + App.Ver;
+        FormBorderStyle = FormBorderStyle.None;
+        Padding = new Padding(6);
         Size = new Size(980, 680);
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
@@ -168,6 +182,7 @@ class MainWindow : Form
         foreach (var p in new[] { pDict, pHist, pDicts, pSet }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
         foreach (var p in new[] { pDict, pHist, pDicts, pSet }) p.BringToFront();
         side.SendToBack();
+        strip.SendToBack();
         Select(0);
         FormClosing += (o, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         Activated += (o, e) => LoadSettings();
@@ -182,29 +197,67 @@ class MainWindow : Form
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, int w, int l);
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x84 && WindowState == FormWindowState.Normal)
+        {
+            long lp = m.LParam.ToInt64();
+            var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+            int g = 7;
+            bool l = p.X < g, r = p.X >= ClientSize.Width - g, t = p.Y < g, b = p.Y >= ClientSize.Height - g;
+            int hit = 0;
+            if (t && l) hit = 13; else if (t && r) hit = 14; else if (b && l) hit = 16; else if (b && r) hit = 17;
+            else if (l) hit = 10; else if (r) hit = 11; else if (t) hit = 12; else if (b) hit = 15;
+            if (hit != 0) { m.Result = (IntPtr)hit; return; }
+        }
+        base.WndProc(ref m);
+    }
+
     void BuildNav()
     {
-        side = new Panel { Dock = DockStyle.Left, Width = 170, BackColor = Side };
-        var title = new Label { Text = "HoverDict", ForeColor = Color.White, Font = new Font("Segoe UI Semibold", 16f), Location = new Point(16, 14), AutoSize = true };
-        side.Controls.Add(title);
+        strip = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Side, Cursor = Cursors.SizeAll };
+        var title = new Label { Text = "\u2261  HoverDict v" + App.Ver, ForeColor = Dim, Location = new Point(10, 6), AutoSize = true, Font = new Font("Segoe UI", 9.5f) };
+        strip.Controls.Add(title);
+        MouseEventHandler drag = (o, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 2, 0); } };
+        strip.MouseDown += drag;
+        title.MouseDown += drag;
+        strip.DoubleClick += (o, e) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+        string[] glyphs = { "\u2715", "\u25A1", "\u2013" };
+        for (int i = 0; i < 3; i++)
+        {
+            int k = i;
+            var cb = new Button { Text = glyphs[i], Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Side, TabStop = false };
+            cb.FlatAppearance.BorderSize = 0;
+            cb.Click += (o, e) =>
+            {
+                if (k == 0) Hide();
+                else if (k == 1) WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                else WindowState = FormWindowState.Minimized;
+            };
+            strip.Controls.Add(cb);
+        }
+        side = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = Bg };
         var names = new[] { "Dictionary", "History", "Dictionaries", "Settings" };
         for (int i = 0; i < 4; i++)
         {
             int k = i;
-            var b = new Button { Text = names[i], Location = new Point(0, 70 + i * 46), Size = new Size(170, 42), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Side, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(14, 0, 0, 0), Font = new Font("Segoe UI", 11f) };
+            var b = new Button { Text = names[i], Location = new Point(8 + i * 130, 4), Size = new Size(126, 34), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Bg, Font = new Font("Segoe UI", 10.5f) };
             b.FlatAppearance.BorderSize = 0;
             b.Click += (o, e) => Select(k);
             nav[i] = b;
             side.Controls.Add(b);
         }
-        side.Controls.Add(new Label { Text = "v" + App.Ver, ForeColor = Dim, Dock = DockStyle.Bottom, Height = 30, TextAlign = ContentAlignment.MiddleCenter });
         Controls.Add(side);
+        Controls.Add(strip);
     }
 
     void Select(int i)
     {
         pDict.Visible = i == 0; pHist.Visible = i == 1; pDicts.Visible = i == 2; pSet.Visible = i == 3;
-        for (int k = 0; k < 4; k++) nav[k].BackColor = k == i ? Color.FromArgb(52, 120, 246) : Side;
+        for (int k = 0; k < 4; k++) nav[k].BackColor = k == i ? Color.FromArgb(52, 120, 246) : Bg;
         if (i == 1) RefreshHist();
         if (i == 2) RefreshDicts();
         if (i == 3) LoadSettings();
@@ -223,6 +276,7 @@ class MainWindow : Form
     {
         ShowMain();
         Select(0);
+        if (tabs[active].R != null) NewTab();
         box.Text = text;
         DoSearch();
     }
@@ -267,8 +321,92 @@ class MainWindow : Form
         view.OnCtrlWheel = d => Zoom(d > 0 ? 0.1 : -0.1);
         pDict.Controls.Add(view);
         pDict.Controls.Add(top);
+        tabBar.Dock = DockStyle.Top;
+        tabBar.Height = 38;
+        tabBar.BackColor = Side;
+        tabBar.Padding = new Padding(8, 4, 0, 0);
+        pDict.Controls.Add(tabBar);
+        tabBar.SendToBack();
         top.SendToBack();
+        tabBar.SendToBack();
         view.BringToFront();
+        RebuildTabs();
+    }
+
+    void RebuildTabs()
+    {
+        tabBar.SuspendLayout();
+        foreach (Control c in tabBar.Controls.Cast<Control>().ToList()) { tabBar.Controls.Remove(c); c.Dispose(); }
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            int k = i;
+            var t = tabs[i];
+            var title = t.Title.Length > 16 ? t.Title.Substring(0, 15) + "\u2026" : t.Title;
+            var pn = new Panel { Size = new Size(150, 30), Margin = new Padding(0, 0, 4, 0), BackColor = k == active ? Color.FromArgb(52, 120, 246) : Field };
+            var bt = new Button { Text = title, Location = new Point(0, 0), Size = new Size(118, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = pn.BackColor, TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
+            bt.FlatAppearance.BorderSize = 0;
+            bt.Click += (o, e) => SwitchTab(k);
+            var x = new Button { Text = "\u2715", Location = new Point(120, 0), Size = new Size(30, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = pn.BackColor, TabStop = false };
+            x.FlatAppearance.BorderSize = 0;
+            x.Click += (o, e) => CloseTab(k);
+            pn.Controls.Add(bt);
+            pn.Controls.Add(x);
+            tabBar.Controls.Add(pn);
+        }
+        var plus = new Button { Text = "+", Size = new Size(34, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Field, TabStop = false, Margin = new Padding(0) };
+        plus.FlatAppearance.BorderSize = 0;
+        plus.Click += (o, e) => NewTab();
+        tabBar.Controls.Add(plus);
+        tabBar.ResumeLayout(true);
+    }
+
+    void SwitchTab(int i)
+    {
+        if (i < 0 || i >= tabs.Count) return;
+        tabs[active].Query = box.Text;
+        active = i;
+        var t = tabs[i];
+        box.Text = t.Query;
+        cur = t.R;
+        view.Zoom = S.Zoom;
+        if (t.R != null)
+        {
+            int n = view.Render(t.R);
+            lblCount.Text = n + (n == 1 ? " match" : " matches");
+        }
+        else { view.Clear(); lblCount.Text = ""; }
+        RebuildTabs();
+        box.Focus();
+    }
+
+    void NewTab()
+    {
+        tabs[active].Query = box.Text;
+        tabs.Add(new TabState());
+        SwitchTab(tabs.Count - 1);
+    }
+
+    void CloseTab(int i)
+    {
+        if (tabs.Count == 1) { tabs[0] = new TabState(); active = 0; SwitchTab(0); return; }
+        tabs.RemoveAt(i);
+        if (active >= tabs.Count) active = tabs.Count - 1;
+        else if (i < active) active--;
+        var keep = active;
+        active = Math.Min(keep, tabs.Count - 1);
+        var t = tabs[active];
+        box.Text = t.Query;
+        cur = t.R;
+        if (t.R != null) { int n = view.Render(t.R); lblCount.Text = n + (n == 1 ? " match" : " matches"); }
+        else { view.Clear(); lblCount.Text = ""; }
+        RebuildTabs();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.T)) { Select(0); NewTab(); return true; }
+        if (keyData == (Keys.Control | Keys.W)) { CloseTab(active); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     void Zoom(double d)
@@ -293,6 +431,10 @@ class MainWindow : Form
         catch { r = new Result { Word = w }; }
         if (my != gen) return;
         cur = r;
+        tabs[active].Query = w;
+        tabs[active].Title = w;
+        tabs[active].R = r;
+        RebuildTabs();
         int n = view.Render(r);
         if (n > 0) History.Add(w);
         lblCount.Text = n + (n == 1 ? " match" : " matches");
@@ -497,6 +639,11 @@ class MainWindow : Form
         Lbl("Hover delay (ms)", 156);
         nudDwell.Location = new Point(220, 156); nudDwell.Width = 100; nudDwell.Minimum = 100; nudDwell.Maximum = 3000; nudDwell.Increment = 50;
         pSet.Controls.Add(nudDwell);
+        Lbl("Hover panel", 312);
+        cbPanel.Location = new Point(220, 312); cbPanel.Width = 320; cbPanel.DropDownStyle = ComboBoxStyle.DropDownList;
+        foreach (var t in Panels) cbPanel.Items.Add(t[1]);
+        pSet.Controls.Add(cbPanel);
+        cbPanel.SelectedIndexChanged += (o, e) => Apply();
         cbOnline.Text = "Use online sources too (optional extras, needs internet)";
         cbOnline.Location = new Point(24, 276); cbOnline.AutoSize = true;
         pSet.Controls.Add(cbOnline);
@@ -506,9 +653,9 @@ class MainWindow : Form
         cbStart.Text = "Start with Windows";
         cbStart.Location = new Point(24, 240); cbStart.AutoSize = true;
         pSet.Controls.Add(cbStart);
-        var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 320), AutoSize = true, ForeColor = Dim };
+        var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 366), AutoSize = true, ForeColor = Dim };
         pSet.Controls.Add(note);
-        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 350), Size = new Size(700, 50), ForeColor = Dim };
+        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 396), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
         cbEnabled.CheckedChanged += (o, e) => Apply();
         cbTrig.SelectedIndexChanged += (o, e) => Apply();
@@ -529,6 +676,7 @@ class MainWindow : Form
         nudDwell.Value = Math.Max(nudDwell.Minimum, Math.Min(nudDwell.Maximum, S.DwellMs));
         cbTrig.SelectedIndex = Math.Max(0, Array.FindIndex(Trigs, t => t[0] == S.Trigger));
         cbLang.SelectedIndex = Math.Max(0, Array.FindIndex(Langs, t => t[0] == S.Target));
+        cbPanel.SelectedIndex = Math.Max(0, Array.FindIndex(Panels, t => t[0] == S.PanelMode));
         loading = false;
     }
 
@@ -540,6 +688,7 @@ class MainWindow : Form
         S.Online = cbOnline.Checked;
         S.DwellMs = (int)nudDwell.Value;
         if (cbTrig.SelectedIndex >= 0) S.Trigger = Trigs[cbTrig.SelectedIndex][0];
+        if (cbPanel.SelectedIndex >= 0) S.PanelMode = Panels[cbPanel.SelectedIndex][0];
         if (cbLang.SelectedIndex >= 0) S.Target = Langs[cbLang.SelectedIndex][0];
         S.Save();
         changed();
