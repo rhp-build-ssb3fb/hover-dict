@@ -1,0 +1,468 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Windows.Globalization;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+using Windows.Storage.Streams;
+
+public class Settings
+{
+    public bool Enabled { get; set; } = true;
+    public string Trigger { get; set; } = "ctrl";
+    public int DwellMs { get; set; } = 450;
+    public string Target { get; set; } = "ar";
+    public bool Ocr { get; set; } = true;
+    public double Zoom { get; set; } = 1.0;
+
+    public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
+
+    public static Settings Load()
+    {
+        try
+        {
+            var p = Path.Combine(Dir, "settings.json");
+            if (File.Exists(p)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(p)) ?? new Settings();
+        }
+        catch { }
+        return new Settings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            File.WriteAllText(Path.Combine(Dir, "settings.json"), JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+}
+
+public class Entry { public string Dict; public string Head; public string Text; public string Example; }
+public class Ctx { public string Word; public List<string> Line = new List<string>(); public int Idx; }
+public class DefItem { public string Pos; public string Text; public string Example; }
+
+public class Result
+{
+    public string Word;
+    public string Phonetic;
+    public string Lemma;
+    public string Translation;
+    public bool Arabic;
+    public bool Loading;
+    public string Audio;
+    public List<Entry> Offline = new List<Entry>();
+    public List<string[]> Examples = new List<string[]>();
+    public List<DefItem> Defs = new List<DefItem>();
+}
+
+public static class Util
+{
+    public static bool IsArabic(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        foreach (var c in s) if (c >= 0x0600 && c <= 0x06FF) return true;
+        return false;
+    }
+
+    public static bool IsLatin(string s)
+    {
+        foreach (var c in s) if (char.IsLetter(c)) return c <= 0x24F;
+        return false;
+    }
+
+    public static string Norm(string s)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in s.Trim())
+        {
+            if ((c >= 0x064B && c <= 0x065F) || c == 0x0670 || c == 0x0640) continue;
+            sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.ToString();
+    }
+
+    public static string Clean(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in raw.Trim())
+        {
+            if (char.IsLetter(c) || (c >= 0x064B && c <= 0x065F) || c == '\'' || c == '\u2019' || c == '-') sb.Append(c);
+            else if (sb.Length > 0) break;
+        }
+        var w = sb.ToString().Trim('\'', '\u2019', '-');
+        return w.Length >= 2 && w.Length <= 40 ? w : null;
+    }
+
+    public static IEnumerable<string> Stems(string word)
+    {
+        var w = word.ToLowerInvariant();
+        yield return w;
+        if (w.EndsWith("ies") && w.Length > 4) yield return w.Substring(0, w.Length - 3) + "y";
+        if (w.EndsWith("es") && w.Length > 3) yield return w.Substring(0, w.Length - 2);
+        if (w.EndsWith("s") && w.Length > 3) yield return w.Substring(0, w.Length - 1);
+        if (w.EndsWith("ing") && w.Length > 5)
+        {
+            yield return w.Substring(0, w.Length - 3);
+            yield return w.Substring(0, w.Length - 3) + "e";
+        }
+        if (w.EndsWith("ed") && w.Length > 4)
+        {
+            yield return w.Substring(0, w.Length - 2);
+            yield return w.Substring(0, w.Length - 1);
+        }
+        if (w.EndsWith("ly") && w.Length > 4) yield return w.Substring(0, w.Length - 2);
+    }
+}
+
+public static class Dicts
+{
+    static Dictionary<string, List<Entry>> map = new Dictionary<string, List<Entry>>();
+    public static int Count;
+    public static string DirPath => Path.Combine(Settings.Dir, "dicts");
+
+    static void Add(Dictionary<string, List<Entry>> m, string k, string text, string dict, string example = null)
+    {
+        var key = Util.Norm(k);
+        if (key.Length == 0 || string.IsNullOrWhiteSpace(text)) return;
+        if (!m.TryGetValue(key, out var l)) m[key] = l = new List<Entry>();
+        l.Add(new Entry { Dict = dict, Head = k.Trim(), Text = text, Example = example });
+    }
+
+    public static void Load()
+    {
+        var m = new Dictionary<string, List<Entry>>();
+        try
+        {
+            Directory.CreateDirectory(DirPath);
+            var readme = Path.Combine(DirPath, "README.txt");
+            if (!File.Exists(readme))
+            {
+                File.WriteAllText(readme, "Put dictionary files here, then use the tray menu: Reload dictionaries.\r\n\r\n.tsv / .txt / .csv : one entry per line, word TAB meaning (csv: word,meaning). Use \\n for a line break.\r\n.json : {\"word\": \"meaning\", ...}\r\nLines starting with # are ignored. Any number of files, Arabic supported.\r\n");
+                File.WriteAllText(Path.Combine(DirPath, "sample.tsv"), "hello\tمرحبا\r\nserendipity\tمصادفة سعيدة\r\nكتاب\tbook\r\n", new System.Text.UTF8Encoding(true));
+            }
+            foreach (var f in Directory.GetFiles(DirPath))
+            {
+                var ext = Path.GetExtension(f).ToLowerInvariant();
+                var name = Path.GetFileNameWithoutExtension(f);
+                try
+                {
+                    if (ext == ".json")
+                    {
+                        using (var d = JsonDocument.Parse(File.ReadAllText(f)))
+                        {
+                            if (d.RootElement.ValueKind == JsonValueKind.Object)
+                                foreach (var p in d.RootElement.EnumerateObject())
+                                    Add(m, p.Name, p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.ToString(), name);
+                        }
+                    }
+                    else if (ext == ".dsl" || ext == ".dz") LoadDsl(m, f, name);
+                    else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
+                    {
+                        foreach (var line in File.ReadLines(f))
+                        {
+                            if (line.Length == 0 || line[0] == '#') continue;
+                            int i = line.IndexOf('\t');
+                            if (i < 0 && ext == ".csv") i = line.IndexOf(',');
+                            if (i <= 0) continue;
+                            Add(m, line.Substring(0, i), line.Substring(i + 1).Trim().Replace("\\n", "\n"), name);
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        map = m;
+        Count = m.Values.Sum(v => v.Count);
+    }
+
+    static string Tags(string t)
+    {
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"\{\{.*?\}\}", "");
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"(?<!\\)\[/?[a-zA-Z0-9\*]+[^\]]*\]", "");
+        t = t.Replace("\\[", "[").Replace("\\]", "]").Replace("{", "").Replace("}", "");
+        return t.Trim();
+    }
+
+    static void LoadDsl(Dictionary<string, List<Entry>> m, string f, string name)
+    {
+        string text;
+        if (f.EndsWith(".dz", StringComparison.OrdinalIgnoreCase))
+        {
+            using (var fs = File.OpenRead(f))
+            using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress))
+            using (var sr = new StreamReader(gz, System.Text.Encoding.Unicode, true)) text = sr.ReadToEnd();
+            name = Path.GetFileNameWithoutExtension(name);
+        }
+        else
+        {
+            using (var sr = new StreamReader(f, System.Text.Encoding.UTF8, true)) text = sr.ReadToEnd();
+        }
+        var heads = new List<string>();
+        var body = new List<string>();
+        var ex = new List<string>();
+        Action flush = () =>
+        {
+            if (heads.Count > 0 && body.Count > 0)
+            {
+                var t = string.Join("\n", body);
+                var e = ex.Count > 0 ? string.Join("\n", ex) : null;
+                foreach (var h in heads) Add(m, Tags(h), t, name, e);
+            }
+            heads.Clear(); body.Clear(); ex.Clear();
+        };
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0 || line[0] == '#') continue;
+            if (line[0] == ' ' || line[0] == '\t')
+            {
+                if (heads.Count == 0) continue;
+                var mm = System.Text.RegularExpressions.Regex.Match(line, @"\[ex\](.*?)\[/ex\]");
+                if (mm.Success) { ex.Add(Tags(mm.Groups[1].Value)); continue; }
+                var tl = Tags(line);
+                if (tl.Length > 0) body.Add(tl);
+            }
+            else
+            {
+                if (body.Count > 0) flush();
+                heads.Add(line);
+            }
+        }
+        flush();
+    }
+
+    public static List<Entry> Prefix(string w, int max)
+    {
+        var n = Util.Norm(w);
+        var res = new List<Entry>();
+        if (n.Length < 2) return res;
+        foreach (var kv in map)
+        {
+            if (kv.Key.StartsWith(n) && kv.Key != n) { res.Add(kv.Value[0]); if (res.Count >= max) break; }
+        }
+        return res;
+    }
+
+    public static List<Entry> Find(string w)
+    {
+        return map.TryGetValue(Util.Norm(w), out var l) ? l : new List<Entry>();
+    }
+}
+
+public static class Lookup
+{
+    static readonly HttpClient http = CreateClient();
+    static readonly Dictionary<string, Result> cache = new Dictionary<string, Result>();
+
+    static HttpClient CreateClient()
+    {
+        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(7) };
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("HoverDict/1.0");
+        return c;
+    }
+
+    public static async Task<Result> Run(string word, Settings s, string[] phrases)
+    {
+        var key = word.ToLowerInvariant() + "|" + s.Target;
+        lock (cache) { if (cache.TryGetValue(key, out var c)) return c; }
+        var r = new Result { Word = word, Arabic = Util.IsArabic(word) };
+        if (phrases != null) foreach (var ph in phrases) r.Offline.AddRange(Dicts.Find(ph));
+        int pc = r.Offline.Count;
+        foreach (var st in Util.Stems(word))
+        {
+            r.Offline.AddRange(Dicts.Find(st));
+            if (r.Offline.Count > pc) break;
+        }
+        bool latin = Util.IsLatin(word);
+        string src = r.Arabic ? "ar" : (latin ? "en" : "autodetect");
+        string tgt = r.Arabic ? (s.Target == "ar" ? "en" : s.Target) : s.Target;
+        var tTr = Translate(word, src, tgt);
+        Task tDef = latin ? Define(word, r) : Task.CompletedTask;
+        try { r.Translation = await tTr; } catch { }
+        try { await tDef; } catch { }
+        if (latin) { try { await Examples(word, r); } catch { } }
+        if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Prefix(word, 8));
+        if (r.Offline.Count > 0 || r.Translation != null || r.Defs.Count > 0)
+            lock (cache) { cache[key] = r; }
+        return r;
+    }
+
+    static async Task<string> Translate(string q, string src, string tgt)
+    {
+        if (src == tgt) return null;
+        var url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(q) + "&langpair=" + Uri.EscapeDataString(src + "|" + tgt);
+        var js = await http.GetStringAsync(url);
+        using (var d = JsonDocument.Parse(js))
+        {
+            var t = d.RootElement.GetProperty("responseData").GetProperty("translatedText").GetString();
+            if (string.IsNullOrWhiteSpace(t)) return null;
+            if (t.StartsWith("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) || t.StartsWith("PLEASE SELECT", StringComparison.OrdinalIgnoreCase)) return null;
+            t = WebUtility.HtmlDecode(t);
+            if (string.Equals(t, q, StringComparison.OrdinalIgnoreCase)) return null;
+            return t;
+        }
+    }
+
+    static async Task Examples(string word, Result r)
+    {
+        var url = "https://tatoeba.org/en/api_v0/search?from=eng&to=ara&query=" + Uri.EscapeDataString(word) + "&orphans=no&unapproved=no&sort=relevance";
+        var js = await http.GetStringAsync(url);
+        using (var d = JsonDocument.Parse(js))
+        {
+            foreach (var it in d.RootElement.GetProperty("results").EnumerateArray())
+            {
+                if (r.Examples.Count >= 3) break;
+                var en = it.GetProperty("text").GetString();
+                string ar = null;
+                foreach (var grp in it.GetProperty("translations").EnumerateArray())
+                {
+                    if (grp.ValueKind != JsonValueKind.Array) continue;
+                    foreach (var tr in grp.EnumerateArray())
+                        if (tr.TryGetProperty("lang", out var lg) && lg.GetString() == "ara") { ar = tr.GetProperty("text").GetString(); break; }
+                    if (ar != null) break;
+                }
+                if (ar != null && en.Length < 140) r.Examples.Add(new[] { en, ar });
+            }
+        }
+    }
+
+    static async Task Define(string word, Result r)
+    {
+        foreach (var st in Util.Stems(word))
+        {
+            try
+            {
+                var resp = await http.GetAsync("https://api.dictionaryapi.dev/v2/entries/en/" + Uri.EscapeDataString(st));
+                if (!resp.IsSuccessStatusCode) continue;
+                using (var d = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()))
+                {
+                    var root = d.RootElement[0];
+                    if (root.TryGetProperty("phonetic", out var ph) && ph.ValueKind == JsonValueKind.String) r.Phonetic = ph.GetString();
+                    if (string.IsNullOrEmpty(r.Phonetic) && root.TryGetProperty("phonetics", out var phs))
+                    {
+                        foreach (var x in phs.EnumerateArray())
+                        {
+                            if (x.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String) { r.Phonetic = tx.GetString(); break; }
+                        }
+                    }
+                    if (root.TryGetProperty("phonetics", out var phl))
+                        foreach (var x in phl.EnumerateArray())
+                            if (x.TryGetProperty("audio", out var au) && au.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(au.GetString())) { r.Audio = au.GetString(); break; }
+                    foreach (var m in root.GetProperty("meanings").EnumerateArray())
+                    {
+                        string pos = m.GetProperty("partOfSpeech").GetString();
+                        int n = 0;
+                        foreach (var df in m.GetProperty("definitions").EnumerateArray())
+                        {
+                            if (n++ >= 2 || r.Defs.Count >= 6) break;
+                            string ex = df.TryGetProperty("example", out var exv) && exv.ValueKind == JsonValueKind.String ? exv.GetString() : null;
+                            r.Defs.Add(new DefItem { Pos = pos, Text = df.GetProperty("definition").GetString(), Example = ex });
+                        }
+                    }
+                }
+                if (st != word.ToLowerInvariant()) r.Lemma = st;
+                return;
+            }
+            catch { }
+        }
+    }
+}
+
+public static class Grab
+{
+    static List<OcrEngine> engines;
+
+    static void InitEngines()
+    {
+        engines = new List<OcrEngine>();
+        var prof = OcrEngine.TryCreateFromUserProfileLanguages();
+        if (prof != null) engines.Add(prof);
+        foreach (var tag in new[] { "en-US", "ar" })
+        {
+            try
+            {
+                var l = new Language(tag);
+                if (!OcrEngine.IsLanguageSupported(l)) continue;
+                var e = OcrEngine.TryCreateFromLanguage(l);
+                if (e != null && !engines.Any(x => x.RecognizerLanguage.LanguageTag == e.RecognizerLanguage.LanguageTag)) engines.Add(e);
+            }
+            catch { }
+        }
+    }
+
+    public static async Task<Ctx> WordAt(Point p)
+    {
+        if (engines == null) InitEngines();
+        if (engines.Count == 0) return null;
+        const int W = 520, H = 110, S = 2;
+        var rect = new Rectangle(p.X - W / 2, p.Y - H / 2, W, H);
+        rect.Intersect(SystemInformation.VirtualScreen);
+        if (rect.Width < 20 || rect.Height < 20) return null;
+        byte[] png;
+        using (var small = new Bitmap(rect.Width, rect.Height, PixelFormat.Format32bppArgb))
+        {
+            using (var g2 = Graphics.FromImage(small)) g2.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
+            using (var big = new Bitmap(rect.Width * S, rect.Height * S, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(big))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(small, 0, 0, big.Width, big.Height);
+                }
+                using (var ms = new MemoryStream()) { big.Save(ms, ImageFormat.Png); png = ms.ToArray(); }
+            }
+        }
+        double cx = (p.X - rect.X) * S, cy = (p.Y - rect.Y) * S;
+        var hits = new List<Ctx>();
+        using (var ras = new InMemoryRandomAccessStream())
+        {
+            var dw = new DataWriter(ras);
+            dw.WriteBytes(png);
+            await dw.StoreAsync();
+            dw.DetachStream();
+            ras.Seek(0);
+            var dec = await BitmapDecoder.CreateAsync(ras);
+            using (var sb = await dec.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied))
+            {
+                foreach (var eng in engines)
+                {
+                    try
+                    {
+                        var res = await eng.RecognizeAsync(sb);
+                        foreach (var line in res.Lines)
+                        {
+                            int i = 0;
+                            foreach (var w in line.Words)
+                            {
+                                var b = w.BoundingRect;
+                                if (cx >= b.X - 4 && cx <= b.X + b.Width + 4 && cy >= b.Y - 4 && cy <= b.Y + b.Height + 4)
+                                {
+                                    var c = new Ctx { Word = w.Text, Idx = i };
+                                    foreach (var ww in line.Words) c.Line.Add(ww.Text);
+                                    hits.Add(c);
+                                }
+                                i++;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        var ar = hits.FirstOrDefault(h => Util.IsArabic(h.Word));
+        return ar ?? hits.FirstOrDefault();
+    }
+}
