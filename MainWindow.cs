@@ -7,6 +7,7 @@ using System.Windows.Forms;
 
 class ResultView : Panel
 {
+    Dictionary<string, string> tr;
     public double Zoom = 1.0;
     public Action<int> OnCtrlWheel;
     readonly FlowLayoutPanel flow = new FlowLayoutPanel();
@@ -54,6 +55,12 @@ class ResultView : Panel
         return new Label { AutoSize = false, Width = W, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
     }
 
+    void AddTr(string key, int indent)
+    {
+        string t;
+        if (tr != null && key != null && tr.TryGetValue(key, out t)) flow.Controls.Add(Mk(t, 11.5f, TransC, FontStyle.Regular, indent));
+    }
+
     void AddLines(string text)
     {
         foreach (var raw in text.Split('\n'))
@@ -65,10 +72,10 @@ class ResultView : Panel
                 int c = ln.IndexOf(']');
                 flow.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
                 var rest = ln.Substring(c + 1).Trim();
-                if (rest.Length > 0) flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24));
+                if (rest.Length > 0) { flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24)); AddTr(rest, 34); }
             }
             else if (ln[0] == '=') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
-            else if (ln[0] == '"') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24));
+            else if (ln[0] == '"') { flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
             else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : TextC, FontStyle.Regular, 14));
         }
     }
@@ -83,6 +90,7 @@ class ResultView : Panel
     {
         cur = r;
         lastW = Width;
+        tr = r.Tr;
         SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
@@ -105,7 +113,9 @@ class ResultView : Panel
         {
             flow.Controls.Add(Mk("[" + d.Pos + "]", 11f, PosC, FontStyle.Bold));
             flow.Controls.Add(Mk(d.Text, 12f, TextC, FontStyle.Regular, 14));
+            AddTr(d.Text, 24);
             if (!string.IsNullOrEmpty(d.Example)) flow.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 14));
+            AddTr(d.Example, 24);
         }
         if (r.Examples.Count > 0)
         {
@@ -139,6 +149,7 @@ class MainWindow : Form
     readonly ListView lvh = new ListView();
     readonly TextBox boxh = new TextBox();
     readonly CheckBox cbOnline = new CheckBox();
+    readonly CheckBox cbTr = new CheckBox();
     readonly TextBox box = new TextBox();
     readonly Label lblCount = new Label();
     readonly ResultView view = new ResultView();
@@ -644,6 +655,10 @@ class MainWindow : Form
         foreach (var t in Panels) cbPanel.Items.Add(t[1]);
         pSet.Controls.Add(cbPanel);
         cbPanel.SelectedIndexChanged += (o, e) => Apply();
+        cbTr.Text = "Online: also translate definitions and example sentences into the target language";
+        cbTr.Location = new Point(24, 396); cbTr.AutoSize = true;
+        pSet.Controls.Add(cbTr);
+        cbTr.CheckedChanged += (o, e) => Apply();
         cbOnline.Text = "Use online sources too (optional extras, needs internet)";
         cbOnline.Location = new Point(24, 276); cbOnline.AutoSize = true;
         pSet.Controls.Add(cbOnline);
@@ -653,9 +668,9 @@ class MainWindow : Form
         cbStart.Text = "Start with Windows";
         cbStart.Location = new Point(24, 240); cbStart.AutoSize = true;
         pSet.Controls.Add(cbStart);
-        var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 366), AutoSize = true, ForeColor = Dim };
+        var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 436), AutoSize = true, ForeColor = Dim };
         pSet.Controls.Add(note);
-        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 396), Size = new Size(700, 50), ForeColor = Dim };
+        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 466), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
         cbEnabled.CheckedChanged += (o, e) => Apply();
         cbTrig.SelectedIndexChanged += (o, e) => Apply();
@@ -672,6 +687,7 @@ class MainWindow : Form
         cbEnabled.Checked = S.Enabled;
         cbOcr.Checked = S.Ocr;
         cbOnline.Checked = S.Online;
+        cbTr.Checked = S.TranslateSentences;
         cbStart.Checked = App.StartupOn();
         nudDwell.Value = Math.Max(nudDwell.Minimum, Math.Min(nudDwell.Maximum, S.DwellMs));
         cbTrig.SelectedIndex = Math.Max(0, Array.FindIndex(Trigs, t => t[0] == S.Trigger));
@@ -686,6 +702,7 @@ class MainWindow : Form
         S.Enabled = cbEnabled.Checked;
         S.Ocr = cbOcr.Checked;
         S.Online = cbOnline.Checked;
+        S.TranslateSentences = cbTr.Checked;
         S.DwellMs = (int)nudDwell.Value;
         if (cbTrig.SelectedIndex >= 0) S.Trigger = Trigs[cbTrig.SelectedIndex][0];
         if (cbPanel.SelectedIndex >= 0) S.PanelMode = Panels[cbPanel.SelectedIndex][0];
