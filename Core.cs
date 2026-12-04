@@ -25,6 +25,7 @@ public class Settings
     public int DwellMs { get; set; } = 450;
     public string Target { get; set; } = "ar";
     public bool Ocr { get; set; } = true;
+    public bool Online { get; set; } = false;
     public double Zoom { get; set; } = 1.0;
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
@@ -112,6 +113,13 @@ public static class Util
     {
         var w = word.ToLowerInvariant();
         yield return w;
+        if (IsArabic(w))
+        {
+            var n = Norm(w);
+            foreach (var pre in new[] { "\u0648\u0627\u0644", "\u0628\u0627\u0644", "\u0643\u0627\u0644", "\u0641\u0627\u0644", "\u0644\u0644", "\u0627\u0644", "\u0648", "\u0628", "\u0644" })
+                if (n.StartsWith(pre) && n.Length > pre.Length + 1) yield return n.Substring(pre.Length);
+            yield break;
+        }
         if (w.EndsWith("ies") && w.Length > 4) yield return w.Substring(0, w.Length - 3) + "y";
         if (w.EndsWith("es") && w.Length > 3) yield return w.Substring(0, w.Length - 2);
         if (w.EndsWith("s") && w.Length > 3) yield return w.Substring(0, w.Length - 1);
@@ -149,6 +157,7 @@ public static class Dicts
         try
         {
             Directory.CreateDirectory(DirPath);
+            EnsureBuiltin();
             var readme = Path.Combine(DirPath, "README.txt");
             if (!File.Exists(readme))
             {
@@ -159,6 +168,8 @@ public static class Dicts
             {
                 var ext = Path.GetExtension(f).ToLowerInvariant();
                 var name = Path.GetFileNameWithoutExtension(f);
+                if (name.StartsWith("builtin-wordnet")) name = "WordNet 3.0";
+                else if (name.StartsWith("builtin-wiktionary")) name = "Wiktionary (CC BY-SA)";
                 try
                 {
                     if (ext == ".json")
@@ -191,6 +202,26 @@ public static class Dicts
         catch { }
         map = m;
         Count = m.Values.Sum(v => v.Count);
+    }
+
+    static void EnsureBuiltin()
+    {
+        try
+        {
+            var asm = typeof(Dicts).Assembly;
+            var marker = Path.Combine(DirPath, "builtin.version");
+            string ver = App.Ver;
+            if (File.Exists(marker) && File.ReadAllText(marker) == ver) return;
+            foreach (var rn in asm.GetManifestResourceNames().Where(n => n.EndsWith(".tsv.gz")))
+            {
+                using (var rs = asm.GetManifestResourceStream(rn))
+                using (var gz = new System.IO.Compression.GZipStream(rs, System.IO.Compression.CompressionMode.Decompress))
+                using (var fo = File.Create(Path.Combine(DirPath, "builtin-" + rn.Substring(0, rn.Length - 3))))
+                    gz.CopyTo(fo);
+            }
+            File.WriteAllText(marker, ver);
+        }
+        catch { }
     }
 
     static byte[] ReadAll(string p)
@@ -412,11 +443,14 @@ public static class Lookup
         bool latin = Util.IsLatin(word);
         string src = r.Arabic ? "ar" : (latin ? "en" : "autodetect");
         string tgt = r.Arabic ? (s.Target == "ar" ? "en" : s.Target) : s.Target;
-        var tTr = Translate(word, src, tgt);
-        Task tDef = latin ? Define(word, r) : Task.CompletedTask;
-        try { r.Translation = await tTr; } catch { }
-        try { await tDef; } catch { }
-        if (latin) { try { await Examples(word, r); } catch { } }
+        if (s.Online)
+        {
+            var tTr = Translate(word, src, tgt);
+            Task tDef = latin ? Define(word, r) : Task.CompletedTask;
+            try { r.Translation = await tTr; } catch { }
+            try { await tDef; } catch { }
+            if (latin) { try { await Examples(word, r); } catch { } }
+        }
         if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Prefix(word, 8));
         if (r.Offline.Count > 0 || r.Translation != null || r.Defs.Count > 0)
             lock (cache) { cache[key] = r; }
@@ -587,5 +621,65 @@ public static class Grab
         }
         var ar = hits.FirstOrDefault(h => Util.IsArabic(h.Word));
         return ar ?? hits.FirstOrDefault();
+    }
+}
+
+
+public static class History
+{
+    public class Item { public string Word; public DateTime Time; public int Count; }
+    static readonly List<Item> items = new List<Item>();
+    static string FilePath { get { return Path.Combine(Settings.Dir, "history.tsv"); } }
+
+    public static void Load()
+    {
+        items.Clear();
+        try
+        {
+            if (!File.Exists(FilePath)) return;
+            foreach (var l in File.ReadLines(FilePath))
+            {
+                var p = l.Split('\t');
+                if (p.Length < 2) continue;
+                DateTime t;
+                DateTime.TryParse(p[1], out t);
+                Touch(p[0].TrimStart('\uFEFF'), t, false);
+            }
+        }
+        catch { }
+    }
+
+    static void Touch(string w, DateTime t, bool persist)
+    {
+        var it = items.FirstOrDefault(x => string.Equals(x.Word, w, StringComparison.OrdinalIgnoreCase));
+        if (it == null) { it = new Item { Word = w }; items.Add(it); }
+        it.Count++;
+        it.Time = t;
+        if (persist)
+        {
+            try
+            {
+                Directory.CreateDirectory(Settings.Dir);
+                File.AppendAllText(FilePath, w + "\t" + t.ToString("s") + "\r\n", new UTF8Encoding(false));
+            }
+            catch { }
+        }
+    }
+
+    public static void Add(string w)
+    {
+        if (string.IsNullOrWhiteSpace(w)) return;
+        Touch(w.Trim(), DateTime.Now, true);
+    }
+
+    public static List<Item> Search(string q)
+    {
+        return items.Where(x => string.IsNullOrEmpty(q) || x.Word.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).OrderByDescending(x => x.Time).ToList();
+    }
+
+    public static void Clear()
+    {
+        items.Clear();
+        try { File.Delete(FilePath); } catch { }
     }
 }
