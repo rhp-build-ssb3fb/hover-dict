@@ -1215,7 +1215,7 @@ class MainWindow : Form
         pSet.Controls.Add(cbStart);
         var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 476), AutoSize = true, ForeColor = Dim };
         pSet.Controls.Add(note);
-        var attr = new Label { Text = "Offline data: Wiktionary via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
+        var attr = new Label { Text = "Offline data: Wiktionary (Arabic and English editions) via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton), Tatoeba EN-AR sentence pairs (CC BY 2.0 FR). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
         pSet.AutoScroll = true;
         Lbl("Theme", 580);
