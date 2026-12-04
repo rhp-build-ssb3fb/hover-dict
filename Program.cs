@@ -27,6 +27,7 @@ static class Program
 class Popup : Form
 {
     const int W = 440;
+    Dictionary<string, string> tr;
     public Point Anchor;
     public bool Pinned;
     public bool UserPinned;
@@ -155,6 +156,12 @@ class Popup : Form
         return new Label { AutoSize = false, Width = w, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
     }
 
+    void AddTr(string key, int indent)
+    {
+        string t;
+        if (tr != null && key != null && tr.TryGetValue(key, out t)) flow.Controls.Add(Mk(t, 11.5f, TransC, FontStyle.Regular, indent));
+    }
+
     void AddLines(string text)
     {
         foreach (var raw in text.Split('\n'))
@@ -166,10 +173,10 @@ class Popup : Form
                 int c = ln.IndexOf(']');
                 flow.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
                 var rest = ln.Substring(c + 1).Trim();
-                if (rest.Length > 0) flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24));
+                if (rest.Length > 0) { flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24)); AddTr(rest, 34); }
             }
             else if (ln[0] == '=') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
-            else if (ln[0] == '"') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24));
+            else if (ln[0] == '"') { flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
             else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : TextC, FontStyle.Regular, 14));
         }
     }
@@ -178,6 +185,7 @@ class Popup : Form
     {
         Cur = r;
         Anchor = anchor;
+        tr = r.Tr;
         if (!box.Focused) box.Text = r.Word;
         bSave.Text = "\u2605";
         int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
@@ -204,7 +212,9 @@ class Popup : Form
         {
             flow.Controls.Add(Mk("[" + d.Pos + "]", 10.5f, PosC, FontStyle.Bold));
             flow.Controls.Add(Mk(d.Text, 11.5f, TextC, FontStyle.Regular, 14));
+            AddTr(d.Text, 24);
             if (!string.IsNullOrEmpty(d.Example)) flow.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 10.5f, Dim, FontStyle.Italic, 14));
+            AddTr(d.Example, 24);
         }
         if (r.Examples.Count > 0)
         {
