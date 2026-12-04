@@ -260,6 +260,7 @@ public static class Dicts
     {
         var key = Util.Norm(k);
         if (key.Length == 0 || string.IsNullOrWhiteSpace(text)) return;
+        addedN++;
         if (!m.TryGetValue(key, out var l)) m[key] = l = new List<Entry>();
         l.Add(new Entry { Dict = dict, Head = k.Trim(), Text = text, Example = example });
     }
@@ -288,7 +289,7 @@ public static class Dicts
                 foreach (var f in Directory.EnumerateFiles(r, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }))
                 {
                     var e = Path.GetExtension(f).ToLowerInvariant();
-                    if (e == ".dsl" || e == ".ifo" || e == ".xdxf" || e == ".tsv" || e == ".csv" || e == ".sqlite" || e == ".sqlite3" || e == ".dictdb" || e == ".json" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) list.Add(f);
+                    if (e == ".dict" || e == ".dz" || e == ".dct" || e == ".dic" || e == ".bgl" || e == ".mdx" || e == ".lsd" || e == ".ld2" || e == ".ldx" || e == ".dsl" || e == ".ifo" || e == ".xdxf" || e == ".tsv" || e == ".csv" || e == ".sqlite" || e == ".sqlite3" || e == ".dictdb" || e == ".json" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) list.Add(f);
                 }
             }
             catch { }
@@ -366,6 +367,7 @@ public static class Dicts
 
     static void LoadCore()
     {
+        lock (report) report.Clear();
         var m = new Dictionary<string, List<Entry>>();
         try
         {
@@ -382,7 +384,9 @@ public static class Dicts
                 var ext = Path.GetExtension(f).ToLowerInvariant();
                 var name = Path.GetFileNameWithoutExtension(f);
                 if (name.StartsWith("builtin-wordnet")) name = "WordNet 3.0";
+                else if (name.StartsWith("builtin-wiktionary-enwikt")) name = "English Wiktionary translations (CC BY-SA)";
                 else if (name.StartsWith("builtin-wiktionary")) name = "Wiktionary (CC BY-SA)";
+                else if (name.StartsWith("builtin-tatoeba")) name = "Tatoeba EN-AR (CC BY 2.0 FR)";
                 try
                 {
                     if (ext == ".json")
@@ -398,6 +402,7 @@ public static class Dicts
                     else if (ext == ".ifo") LoadStar(m, f, name);
                     else if (ext == ".sqlite" || ext == ".sqlite3" || ext == ".db" || ext == ".dictdb") LoadSqlite(m, f, name);
                     else if (ext == ".xdxf" || ext == ".xml") LoadXdxf(m, f, name);
+                    else if (ext == ".dict" || ext == ".dz" || ext == ".dct" || ext == ".dic" || ext == ".bgl" || ext == ".mdx" || ext == ".lsd" || ext == ".ld2" || ext == ".ldx") LoadOther(m, f, name);
                     else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
                     {
                         foreach (var line in File.ReadLines(f))
@@ -414,11 +419,247 @@ public static class Dicts
             }
         }
         catch { }
+        try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
         var keys = m.Keys.ToArray();
         Array.Sort(keys, StringComparer.Ordinal);
         sortedKeys = keys;
         map = m;
         Count = m.Values.Sum(v => v.Count);
+    }
+
+    static readonly List<string> report = new List<string>();
+    static int addedN;
+
+    static void Rep(string f, string kind, string status)
+    {
+        lock (report) report.Add(Path.GetFileName(f) + " | " + kind + " | " + status);
+    }
+
+    static string Sniff(string f)
+    {
+        byte[] h = new byte[512];
+        int n;
+        using (var fs = File.OpenRead(f)) n = fs.Read(h, 0, 512);
+        if (n >= 4 && h[0] == (byte)'s' && h[1] == (byte)'d' && h[2] == (byte)'c' && h[3] == (byte)'t') return "sdict";
+        if (n >= 15 && Encoding.ASCII.GetString(h, 0, 15) == "SQLite format 3") return "sqlite";
+        if (n >= 2 && h[0] == 0x1f && h[1] == 0x8b) return "gzip";
+        if (n >= 4 && h[0] == 0x50 && h[1] == 0x4b && (h[2] == 3 || h[2] == 5)) return "zip";
+        if (n >= 4 && h[0] == 0x12 && h[1] == 0x34 && h[2] == 0 && h[3] <= 2) return "bgl";
+        if (n >= 12 && h[4] == (byte)'<' && h[5] == 0 && (h[6] == (byte)'D' || h[6] == (byte)'L') && h[7] == 0) return "mdict";
+        if (n >= 2 && ((h[0] == 0xFF && h[1] == 0xFE) || (h[0] == 0xFE && h[1] == 0xFF))) return "dsl";
+        if (n >= 3 && h[0] == (byte)'L' && h[1] == (byte)'i' && h[2] == (byte)'n') return "lingvo-binary";
+        for (int i = 0; i < n; i++) if (h[i] == 0) return "binary";
+        string s = Encoding.UTF8.GetString(h, 0, n).TrimStart('\uFEFF', ' ', '\r', '\n');
+        if (s.StartsWith("<?xml") || s.StartsWith("<xdxf")) return "xdxf";
+        if (s.StartsWith("{")) return "json";
+        if (s.StartsWith("#NAME") || s.StartsWith("#INDEX_LANGUAGE")) return "dsl";
+        if (s.StartsWith("StarDict's")) return "ifo";
+        if (s.IndexOf('\t') > 0) return "tsv";
+        return "text";
+    }
+
+    static string StripExt(string f, string[] exts)
+    {
+        foreach (var e in exts) if (f.EndsWith(e, StringComparison.OrdinalIgnoreCase)) return f.Substring(0, f.Length - e.Length);
+        return f;
+    }
+
+    static void LoadOther(Dictionary<string, List<Entry>> m, string f, string name)
+    {
+        string lower = f.ToLowerInvariant();
+        int before = addedN;
+        string kind = "";
+        try
+        {
+            if (lower.EndsWith(".dict") || lower.EndsWith(".dict.dz"))
+            {
+                string bs = StripExt(f, new[] { ".dict.dz", ".dict" });
+                if (File.Exists(bs + ".ifo")) return;
+                string ix = File.Exists(bs + ".index") ? bs + ".index" : (File.Exists(bs + ".idx") ? bs + ".idx" : null);
+                if (ix != null && ix.EndsWith(".index"))
+                {
+                    kind = "dictd";
+                    LoadDictd(m, f, ix, Path.GetFileName(bs));
+                    Rep(f, kind, "OK, " + (addedN - before) + " entries");
+                    return;
+                }
+                Rep(f, "dict (no .index/.ifo next to it)", "SKIPPED: needs matching .index file");
+                return;
+            }
+            if (lower.EndsWith(".dsl.dz")) return;
+            kind = Sniff(f);
+            switch (kind)
+            {
+                case "sdict":
+                    LoadSdict(m, f, Path.GetFileNameWithoutExtension(f));
+                    break;
+                case "sqlite": LoadSqlite(m, f, name); break;
+                case "xdxf": LoadXdxf(m, f, name); break;
+                case "dsl":
+                    if (lower.EndsWith(".dz")) LoadDsl(m, f, name); else LoadDsl(m, f, name);
+                    break;
+                case "json":
+                    using (var d = JsonDocument.Parse(File.ReadAllText(f)))
+                        if (d.RootElement.ValueKind == JsonValueKind.Object)
+                            foreach (var p in d.RootElement.EnumerateObject())
+                                Add(m, p.Name, p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.ToString(), name);
+                    break;
+                case "tsv":
+                    foreach (var line in File.ReadLines(f))
+                    {
+                        if (line.Length == 0 || line[0] == '#') continue;
+                        int i = line.IndexOf('\t');
+                        if (i <= 0) continue;
+                        Add(m, line.Substring(0, i), line.Substring(i + 1).Trim().Replace("\\n", "\n"), name);
+                    }
+                    break;
+                case "gzip":
+                    if (lower.EndsWith(".dz") && StartsWithDsl(f)) { LoadDsl(m, f, name); kind = "dsl.dz"; }
+                    else { Rep(f, "gzip/dictzip data", "SKIPPED: needs a matching .index (dictd) or .ifo (StarDict) file"); return; }
+                    break;
+                case "bgl": Rep(f, "Babylon BGL", "NOT READABLE: proprietary format, send a sample file to add a reader"); return;
+                case "mdict": Rep(f, "MDict (mdx/mdd)", "NOT READABLE yet: needs extra decompression code, send a sample file"); return;
+                case "zip": Rep(f, "zip container", "NOT READABLE: unknown dictionary package, send a sample file"); return;
+                default: Rep(f, kind, "NOT READABLE: unknown or proprietary/encrypted format, send a sample file"); return;
+            }
+            Rep(f, kind, addedN > before ? "OK, " + (addedN - before) + " entries" : "no entries found");
+        }
+        catch (Exception ex) { Rep(f, kind, "ERROR: " + ex.Message); }
+    }
+
+    static bool StartsWithDsl(string f)
+    {
+        try
+        {
+            using (var fs = File.OpenRead(f))
+            using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress))
+            {
+                var b = new byte[64]; int n = gz.Read(b, 0, 64);
+                var s = Encoding.Unicode.GetString(b, 0, n & ~1).TrimStart('\uFEFF');
+                var s2 = Encoding.UTF8.GetString(b, 0, n);
+                return s.StartsWith("#NAME") || s2.TrimStart('\uFEFF').StartsWith("#NAME");
+            }
+        }
+        catch { return false; }
+    }
+
+    static int B64(string s)
+    {
+        long v = 0;
+        foreach (char c in s)
+        {
+            int d = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+            if (d < 0) break;
+            v = v * 64 + d;
+        }
+        return (int)Math.Min(v, int.MaxValue);
+    }
+
+    static string DecodeText(byte[] d, int off, int sz)
+    {
+        try { return new UTF8Encoding(false, true).GetString(d, off, sz); }
+        catch { return Encoding.GetEncoding(28591).GetString(d, off, sz); }
+    }
+
+    static string PlainHtml(string t)
+    {
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"<br\s*/?>|</div>|</p>|</li>", "\n");
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"<[^>]+>", "");
+        return System.Net.WebUtility.HtmlDecode(t).Trim();
+    }
+
+    static void LoadDictd(Dictionary<string, List<Entry>> m, string dataPath, string indexPath, string name)
+    {
+        byte[] dict = ReadAll(dataPath);
+        var list = new List<Tuple<string, int, int>>();
+        string bname = name;
+        foreach (var line in File.ReadLines(indexPath, Encoding.UTF8))
+        {
+            var p = line.Split('\t');
+            if (p.Length < 3) continue;
+            int off = B64(p[1]), sz = B64(p[2]);
+            if (off < 0 || sz <= 0 || (long)off + sz > dict.Length) continue;
+            if (p[0].StartsWith("00-database-", StringComparison.Ordinal) || p[0].StartsWith("00database", StringComparison.Ordinal))
+            {
+                if (p[0] == "00-database-short")
+                {
+                    var t = DecodeText(dict, off, sz);
+                    t = t.Replace("00-database-short", "").Trim();
+                    if (t.Length > 0 && t.Length < 120) bname = t.Split('\n')[0].Trim();
+                }
+                continue;
+            }
+            list.Add(Tuple.Create(p[0], off, sz));
+        }
+        foreach (var t in list) Add(m, t.Item1, PlainHtml(DecodeText(dict, t.Item2, t.Item3)), bname);
+    }
+
+    static void LoadSdict(Dictionary<string, List<Entry>> m, string f, string name)
+    {
+        byte[] b = File.ReadAllBytes(f);
+        if (b.Length < 43) throw new Exception("file too short");
+        Func<int, long> U32 = q => BitConverter.ToUInt32(b, q);
+        int comp = b[10] & 0x0F;
+        long words = U32(11), tOff = U32(19), cOff = U32(23), fOff = U32(35), aOff = U32(39);
+        if (comp == 2) { Rep(f, "SDict (.dct), bzip2", "NOT READABLE yet: bzip2-compressed variant, send a sample file"); return; }
+        if (comp > 2) { Rep(f, "SDict (.dct), compression " + comp, "NOT READABLE: unknown compression"); return; }
+        if (tOff < 43 || cOff <= tOff || cOff > b.Length || fOff >= b.Length || aOff >= b.Length) throw new Exception("bad header");
+        string title = name;
+        try
+        {
+            long ts = tOff;
+            long L = U32((int)tOff);
+            if (L > 0 && L <= cOff - tOff) ts += 4;
+            var t = new string(Encoding.UTF8.GetString(b, (int)ts, (int)(cOff - ts)).Where(c => c >= ' ').ToArray()).Trim();
+            if (t.Length > 0 && t.Length < 200) title = t;
+        }
+        catch { }
+        int before = addedN;
+        long p = fOff;
+        for (long i = 0; i < words && p + 6 <= b.Length; i++)
+        {
+            int rl = BitConverter.ToUInt16(b, (int)p);
+            if (rl < 6 || p + rl > b.Length) break;
+            long ptr = U32((int)p + 2);
+            string key = Encoding.UTF8.GetString(b, (int)p + 6, rl - 6);
+            p += rl;
+            long ap = aOff + ptr;
+            if (ap + 4 > b.Length) continue;
+            long L = U32((int)ap);
+            long avail = b.Length - ap - 4;
+            string text;
+            try
+            {
+                if (comp == 0) text = Encoding.UTF8.GetString(b, (int)ap + 4, (int)Math.Min(L, avail));
+                else text = Inflate(b, (int)ap + 4, (int)Math.Min(L + 8, avail));
+            }
+            catch { continue; }
+            Add(m, key, PlainHtml(text), title);
+        }
+        Rep(f, "SDict (.dct)", addedN > before ? "OK, " + (addedN - before) + " entries (UNTESTED on real files)" : "no entries found");
+    }
+
+    static string Inflate(byte[] b, int off, int len)
+    {
+        var ms = new MemoryStream();
+        try
+        {
+            using (var z = new System.IO.Compression.ZLibStream(new MemoryStream(b, off, len), System.IO.Compression.CompressionMode.Decompress))
+                z.CopyTo(ms);
+        }
+        catch
+        {
+            if (ms.Length == 0)
+            {
+                try
+                {
+                    using (var z = new System.IO.Compression.DeflateStream(new MemoryStream(b, off + 2, len - 2), System.IO.Compression.CompressionMode.Decompress))
+                        z.CopyTo(ms);
+                }
+                catch { }
+            }
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     static void LoadSqlite(Dictionary<string, List<Entry>> m, string f, string name)
