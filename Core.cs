@@ -29,6 +29,10 @@ public class Settings
     public string PanelMode { get; set; } = "auto";
     public bool TranslateSentences { get; set; } = false;
     public double Zoom { get; set; } = 1.0;
+    public List<string> DictFolders { get; set; } = new List<string>();
+    public bool Compact { get; set; } = false;
+    public bool AutoSpeak { get; set; } = true;
+    public Settings Offline() { var s = (Settings)MemberwiseClone(); s.Online = false; s.TranslateSentences = false; return s; }
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
 
@@ -154,7 +158,83 @@ public static class Dicts
         l.Add(new Entry { Dict = dict, Head = k.Trim(), Text = text, Example = example });
     }
 
+    public static List<string> Roots = new List<string>();
+    public static volatile bool Dirty;
+    static readonly object lk = new object();
+    static readonly List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
+    static System.Threading.Timer deb;
+    static string watchKey = "";
+
     public static void Load()
+    {
+        lock (lk) { LoadCore(); Watch(); }
+    }
+
+    public static List<string> Files()
+    {
+        var list = new List<string>();
+        try { Directory.CreateDirectory(DirPath); list.AddRange(Directory.GetFiles(DirPath)); } catch { }
+        foreach (var r in Roots.ToList())
+        {
+            try
+            {
+                if (!Directory.Exists(r)) continue;
+                foreach (var f in Directory.EnumerateFiles(r, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }))
+                {
+                    var e = Path.GetExtension(f).ToLowerInvariant();
+                    if (e == ".dsl" || e == ".ifo" || e == ".xdxf" || e == ".tsv" || e == ".csv" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) list.Add(f);
+                }
+            }
+            catch { }
+        }
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    static void Watch()
+    {
+        var roots = new List<string> { DirPath };
+        roots.AddRange(Roots);
+        var key = string.Join("|", roots);
+        if (key == watchKey) return;
+        watchKey = key;
+        foreach (var w in watchers) { try { w.Dispose(); } catch { } }
+        watchers.Clear();
+        foreach (var r in roots)
+        {
+            try
+            {
+                if (!Directory.Exists(r)) continue;
+                var w = new FileSystemWatcher(r);
+                w.IncludeSubdirectories = true;
+                w.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.DirectoryName | NotifyFilters.Size;
+                FileSystemEventHandler h = (o, e) => Kick();
+                w.Created += h; w.Changed += h; w.Deleted += h;
+                w.Renamed += (o, e) => Kick();
+                w.EnableRaisingEvents = true;
+                watchers.Add(w);
+            }
+            catch { }
+        }
+    }
+
+    static void Kick()
+    {
+        lock (lk)
+        {
+            if (deb == null) deb = new System.Threading.Timer(st => { try { Load(); Dirty = true; } catch { } }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            deb.Change(2500, System.Threading.Timeout.Infinite);
+        }
+    }
+
+    public static List<string> Prefix(string q, int n)
+    {
+        var k = Util.Norm(q);
+        var m = map;
+        if (k.Length == 0) return new List<string>();
+        return m.Keys.Where(x => x.StartsWith(k, StringComparison.Ordinal) && x != k).OrderBy(x => x.Length).ThenBy(x => x, StringComparer.Ordinal).Take(n).Select(x => m[x][0].Head).ToList();
+    }
+
+    static void LoadCore()
     {
         var m = new Dictionary<string, List<Entry>>();
         try
@@ -167,7 +247,7 @@ public static class Dicts
                 File.WriteAllText(readme, "Put dictionary files here, then use the tray menu: Reload dictionaries.\r\n\r\n.tsv / .txt / .csv : one entry per line, word TAB meaning (csv: word,meaning). Use \\n for a line break.\r\n.json : {\"word\": \"meaning\", ...}\r\nLines starting with # are ignored. Any number of files, Arabic supported.\r\n");
                 File.WriteAllText(Path.Combine(DirPath, "sample.tsv"), "hello\tمرحبا\r\nserendipity\tمصادفة سعيدة\r\nكتاب\tbook\r\n", new System.Text.UTF8Encoding(true));
             }
-            foreach (var f in Directory.GetFiles(DirPath))
+            foreach (var f in Files())
             {
                 var ext = Path.GetExtension(f).ToLowerInvariant();
                 var name = Path.GetFileNameWithoutExtension(f);
