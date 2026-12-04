@@ -43,6 +43,7 @@ class Popup : Form
     readonly Label lblCount = new Label();
     readonly Button bSave = new Button();
     readonly Panel scroll = new Panel();
+    readonly ToolTip tt = new ToolTip { InitialDelay = 250, AutoPopDelay = 8000 };
     readonly FlowLayoutPanel flow = new FlowLayoutPanel();
     static readonly Color Bg = Color.FromArgb(30, 33, 40), HeadC = Color.FromArgb(255, 200, 87), PosC = Color.FromArgb(97, 175, 239),
         TransC = Color.FromArgb(152, 215, 130), Dim = Color.FromArgb(140, 146, 160), TextC = Color.FromArgb(225, 228, 235);
@@ -86,6 +87,13 @@ class Popup : Form
         head.Controls.Add(Btn("\u2922", W - 200, 36, (o, e) => { if (OnOpenMain != null) OnOpenMain(); }));
         head.Controls.Add(Btn("A+", W - 98, 36, (o, e) => SetZoom(Zoom + 0.15)));
         head.Controls.Add(Btn("A\u2212", W - 132, 36, (o, e) => SetZoom(Zoom - 0.15)));
+        foreach (Control hc in head.Controls)
+        {
+            var hb = hc as Button;
+            if (hb == null) continue;
+            string tip = hb.Text == "\u2715" ? "Close (Esc)" : hb.Text == "\u2605" ? "Save this word" : hb.Text == "\U0001F50A" ? "Pronounce the word" : hb.Text == "\U0001F4CC" ? "Pin: keep this panel open" : hb.Text == "\u2922" ? "Open in the main window" : hb.Text == "A+" ? "Bigger text (Ctrl +)" : hb.Text == "A\u2212" ? "Smaller text (Ctrl -)" : null;
+            if (tip != null) tt.SetToolTip(hb, tip);
+        }
         flow.FlowDirection = FlowDirection.TopDown;
         flow.WrapContents = false;
         flow.AutoSize = true;
@@ -305,6 +313,8 @@ class App : ApplicationContext
 
     public App()
     {
+        if (S.DictFolders == null) S.DictFolders = new List<string>();
+        Dicts.Roots = S.DictFolders;
         Dicts.Load();
         History.Load();
         pop.Zoom = S.Zoom;
@@ -362,6 +372,7 @@ class App : ApplicationContext
         bool lmb = (GetAsyncKeyState(0x01) & 0x8000) != 0;
         bool click = lmb && !lastLmb;
         lastLmb = lmb;
+        if (Dicts.Dirty) { Dicts.Dirty = false; Rebuild(); }
         if (!pop.Visible) { pop.Pinned = false; pop.UserPinned = false; }
         else if (!pop.UserPinned)
         {
@@ -425,7 +436,7 @@ class App : ApplicationContext
         try
         {
             if (voice == null) voice = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice"));
-            ((dynamic)voice).Speak(r.Word, 1);
+            ((dynamic)voice).Speak(r.Word, 3);
         }
         catch { }
     }
@@ -476,6 +487,7 @@ class App : ApplicationContext
         foreach (var ms in new[] { 250, 450, 700, 1000 }) { var v = ms; dw.DropDownItems.Add(Radio(v + " ms", S.DwellMs == v, () => S.DwellMs = v)); }
         m.Items.Add(dw);
         m.Items.Add(Radio("Use online sources (optional)", S.Online, () => S.Online = !S.Online));
+        m.Items.Add(Radio("Compact window", S.Compact, () => { S.Compact = !S.Compact; win.RefreshMode(); }));
         m.Items.Add(new ToolStripSeparator());
         var open = new ToolStripMenuItem("Open dictionaries folder");
         open.Click += (o, e) => { Dicts.Load(); Directory.CreateDirectory(Dicts.DirPath); System.Diagnostics.Process.Start("explorer.exe", Dicts.DirPath); };
