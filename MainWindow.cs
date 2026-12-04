@@ -476,7 +476,7 @@ class MainWindow : Form
     {
         sugBar.SuspendLayout();
         foreach (Control c in sugBar.Controls.Cast<Control>().ToList()) { sugBar.Controls.Remove(c); c.Dispose(); }
-        var list = w.Length == 0 ? new List<string>() : Dicts.Prefix(w, 8);
+        var list = w.Length == 0 ? new List<string>() : Dicts.PrefixWords(w, 8);
         foreach (var s in list)
         {
             var word = s;
