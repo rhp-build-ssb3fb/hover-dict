@@ -448,7 +448,9 @@ class App : ApplicationContext
         {
             Directory.CreateDirectory(Settings.Dir);
             string meaning = r.Translation ?? (r.Offline.Count > 0 ? r.Offline[0].Text : (r.Defs.Count > 0 ? r.Defs[0].Text : ""));
-            File.AppendAllText(Path.Combine(Settings.Dir, "saved.tsv"), r.Word + "\t" + meaning.Replace("\n", " ") + "\t" + DateTime.Now.ToString("yyyy-MM-dd") + "\r\n", new System.Text.UTF8Encoding(true));
+            var sf = Path.Combine(Settings.Dir, "saved.tsv");
+            bool have = File.Exists(sf) && File.ReadLines(sf).Any(l => l.TrimStart('\uFEFF').Split('\t')[0].Equals(r.Word, StringComparison.OrdinalIgnoreCase));
+            if (!have) File.AppendAllText(sf, r.Word + "\t" + meaning.Replace("\n", " ") + "\t" + DateTime.Now.ToString("yyyy-MM-dd") + "\r\n", new System.Text.UTF8Encoding(true));
             pop.MarkSaved();
         }
         catch { }
