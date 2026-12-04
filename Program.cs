@@ -1,0 +1,432 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        bool created;
+        using (var mtx = new Mutex(true, "HoverDictSingleInstance", out created))
+        {
+            if (!created) return;
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.Run(new App());
+        }
+    }
+}
+
+class Popup : Form
+{
+    const int W = 440;
+    public Point Anchor;
+    public bool Pinned;
+    public Result Cur;
+    public Func<string, Task> OnSearch;
+    public Action<double> OnZoom;
+    public Action OnSpeak;
+    public Action OnSave;
+    public double Zoom = 1.0;
+    readonly Panel head = new Panel();
+    readonly TextBox box = new TextBox();
+    readonly Label lblCount = new Label();
+    readonly Button bSave = new Button();
+    readonly Panel scroll = new Panel();
+    readonly FlowLayoutPanel flow = new FlowLayoutPanel();
+    static readonly Color Bg = Color.FromArgb(30, 33, 40), HeadC = Color.FromArgb(255, 200, 87), PosC = Color.FromArgb(97, 175, 239),
+        TransC = Color.FromArgb(152, 215, 130), Dim = Color.FromArgb(140, 146, 160), TextC = Color.FromArgb(225, 228, 235);
+
+    protected override bool ShowWithoutActivation => true;
+    protected override CreateParams CreateParams
+    {
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x80 | 0x8; return cp; }
+    }
+
+    public Popup()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Bg;
+        Padding = new Padding(12);
+        head.Size = new Size(W, 70);
+        box.Location = new Point(0, 0);
+        box.Size = new Size(W - 36, 30);
+        box.Font = new Font("Segoe UI", 12f);
+        box.BackColor = Color.FromArgb(46, 50, 60);
+        box.ForeColor = Color.White;
+        box.BorderStyle = BorderStyle.FixedSingle;
+        box.KeyDown += (o, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Pinned = true; if (OnSearch != null) OnSearch(box.Text); }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; Hide(); }
+        };
+        head.Controls.Add(box);
+        head.Controls.Add(Btn("\u2715", W - 30, 0, (o, e) => Hide()));
+        lblCount.AutoSize = true;
+        lblCount.Location = new Point(0, 42);
+        lblCount.ForeColor = Dim;
+        lblCount.Font = new Font("Segoe UI Semibold", 10f);
+        head.Controls.Add(lblCount);
+        head.Controls.Add(Btn("\u2605", W - 30, 36, (o, e) => { if (OnSave != null) OnSave(); }, bSave));
+        head.Controls.Add(Btn("\U0001F50A", W - 64, 36, (o, e) => { if (OnSpeak != null) OnSpeak(); }));
+        head.Controls.Add(Btn("A+", W - 98, 36, (o, e) => SetZoom(Zoom + 0.15)));
+        head.Controls.Add(Btn("A\u2212", W - 132, 36, (o, e) => SetZoom(Zoom - 0.15)));
+        flow.FlowDirection = FlowDirection.TopDown;
+        flow.WrapContents = false;
+        flow.AutoSize = true;
+        flow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        flow.BackColor = Bg;
+        scroll.AutoScroll = true;
+        scroll.BackColor = Bg;
+        scroll.Controls.Add(flow);
+        Controls.Add(scroll);
+        Controls.Add(head);
+        head.Dock = DockStyle.Top;
+        scroll.Dock = DockStyle.Fill;
+        scroll.BringToFront();
+        MouseWheel += OnWheel;
+        scroll.MouseWheel += OnWheel;
+        flow.MouseWheel += OnWheel;
+        KeyPreview = true;
+        KeyDown += (o, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) Hide();
+            else if (e.Control && (e.KeyCode == Keys.Oemplus || e.KeyCode == Keys.Add)) SetZoom(Zoom + 0.15);
+            else if (e.Control && (e.KeyCode == Keys.OemMinus || e.KeyCode == Keys.Subtract)) SetZoom(Zoom - 0.15);
+        };
+    }
+
+    void OnWheel(object o, MouseEventArgs e)
+    {
+        if ((ModifierKeys & Keys.Control) != 0) SetZoom(Zoom + (e.Delta > 0 ? 0.1 : -0.1));
+    }
+
+    void SetZoom(double z)
+    {
+        Zoom = Math.Max(0.7, Math.Min(2.4, z));
+        if (OnZoom != null) OnZoom(Zoom);
+        if (Cur != null) Present(Cur, Anchor, false);
+    }
+
+    Button Btn(string t, int x, int y, EventHandler click, Button reuse = null)
+    {
+        var b = reuse ?? new Button();
+        b.Text = t;
+        b.Location = new Point(x, y);
+        b.Size = new Size(30, 28);
+        b.FlatStyle = FlatStyle.Flat;
+        b.FlatAppearance.BorderSize = 0;
+        b.BackColor = Color.FromArgb(46, 50, 60);
+        b.ForeColor = Color.White;
+        b.Font = new Font("Segoe UI Emoji", 9f);
+        b.TabStop = false;
+        b.Click += click;
+        return b;
+    }
+
+    Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
+    {
+        bool rtl = Util.IsArabic(t);
+        var f = new Font("Segoe UI", (float)(size * Zoom), st);
+        int w = W - indent;
+        var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
+        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = Bg };
+        if (rtl) l.RightToLeft = RightToLeft.Yes;
+        l.MouseWheel += OnWheel;
+        return l;
+    }
+
+    static Label Sep(int w)
+    {
+        return new Label { AutoSize = false, Width = w, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
+    }
+
+    public void Present(Result r, Point anchor, bool reposition = true)
+    {
+        Cur = r;
+        Anchor = anchor;
+        if (!box.Focused) box.Text = r.Word;
+        bSave.Text = "\u2605";
+        int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
+        lblCount.Text = r.Loading ? "..." : n + (n == 1 ? " match" : " matches");
+        scroll.SuspendLayout();
+        flow.SuspendLayout();
+        foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
+        if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 10.5f, Dim));
+        foreach (var e in r.Offline)
+        {
+            flow.Controls.Add(Mk("\u2022 " + e.Head, 13f, HeadC, FontStyle.Bold));
+            flow.Controls.Add(Mk(e.Text, 12f, Util.IsArabic(e.Text) ? TransC : TextC, FontStyle.Regular, 14));
+            if (!string.IsNullOrEmpty(e.Example)) flow.Controls.Add(Mk(e.Example, 10.5f, Dim, FontStyle.Italic, 14));
+            flow.Controls.Add(Mk("[" + e.Dict + "]", 8.5f, Dim, FontStyle.Regular, 14));
+            flow.Controls.Add(Sep(W));
+        }
+        if (r.Translation != null)
+        {
+            flow.Controls.Add(Mk("\u2022 " + r.Word, 13f, HeadC, FontStyle.Bold));
+            flow.Controls.Add(Mk(r.Translation, 14f, TransC, FontStyle.Regular, 14));
+            flow.Controls.Add(Sep(W));
+        }
+        foreach (var d in r.Defs)
+        {
+            flow.Controls.Add(Mk("[" + d.Pos + "]", 10.5f, PosC, FontStyle.Bold));
+            flow.Controls.Add(Mk(d.Text, 11.5f, TextC, FontStyle.Regular, 14));
+            if (!string.IsNullOrEmpty(d.Example)) flow.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 10.5f, Dim, FontStyle.Italic, 14));
+        }
+        if (r.Examples.Count > 0)
+        {
+            flow.Controls.Add(Sep(W));
+            flow.Controls.Add(Mk("Examples", 10.5f, PosC, FontStyle.Bold));
+            foreach (var ex in r.Examples)
+            {
+                flow.Controls.Add(Mk(ex[0], 10.5f, TextC, FontStyle.Regular, 8));
+                flow.Controls.Add(Mk(ex[1], 11f, TransC, FontStyle.Regular, 8));
+            }
+        }
+        if (n == 0 && !r.Loading) flow.Controls.Add(Mk("No result (offline). Check the connection or add a dictionary.", 10.5f, Dim));
+        flow.ResumeLayout(true);
+        var pref = flow.GetPreferredSize(Size.Empty);
+        int sh = Math.Min(pref.Height + 4, 460);
+        scroll.ResumeLayout(true);
+        ClientSize = new Size(W + 24 + (pref.Height + 4 > 460 ? 20 : 0), 70 + sh + 24);
+        Region = new Region(Round(new Rectangle(0, 0, Width, Height), 12));
+        if (reposition)
+        {
+            var wa = Screen.FromPoint(anchor).WorkingArea;
+            int x = anchor.X + 16, y = anchor.Y + 22;
+            if (x + Width > wa.Right) x = anchor.X - Width - 16;
+            if (y + Height > wa.Bottom) y = anchor.Y - Height - 16;
+            x = Math.Max(wa.Left, x);
+            y = Math.Max(wa.Top, y);
+            Location = new Point(x, y);
+        }
+        if (!Visible) Show();
+    }
+
+    static GraphicsPath Round(Rectangle r, int rad)
+    {
+        var p = new GraphicsPath();
+        int d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public void MarkSaved() { bSave.Text = "\u2714"; }
+}
+
+class App : ApplicationContext
+{
+    readonly Settings S = Settings.Load();
+    readonly NotifyIcon tray = new NotifyIcon();
+    readonly Popup pop = new Popup();
+    readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
+    Point last;
+    DateTime since = DateTime.UtcNow;
+    bool fired;
+    int gen;
+    object voice;
+    Windows.Media.Playback.MediaPlayer player;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern short GetAsyncKeyState(int vk);
+
+    public App()
+    {
+        Dicts.Load();
+        pop.Zoom = S.Zoom;
+        pop.OnZoom = z => { S.Zoom = z; S.Save(); };
+        pop.OnSpeak = Speak;
+        pop.OnSave = SaveWord;
+        pop.OnSearch = async t =>
+        {
+            var w = (t ?? "").Trim();
+            if (w.Length == 0) return;
+            int my = ++gen;
+            pop.Present(new Result { Word = w, Loading = true }, pop.Anchor, false);
+            var r = await Lookup.Run(w, S, new[] { w });
+            if (my == gen) pop.Present(r, pop.Anchor, false);
+        };
+        var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.FillEllipse(new SolidBrush(Color.FromArgb(52, 120, 246)), 1, 1, 30, 30);
+            g.DrawString("A", new Font("Segoe UI", 14f, FontStyle.Bold), Brushes.White, 6, 4);
+        }
+        tray.Icon = Icon.FromHandle(bmp.GetHicon());
+        tray.Text = "HoverDict";
+        tray.Visible = true;
+        tray.DoubleClick += (o, e) => { S.Enabled = !S.Enabled; S.Save(); Rebuild(); };
+        Rebuild();
+        tick.Interval = 50;
+        tick.Tick += (o, e) => Tick();
+        tick.Start();
+        tray.ShowBalloonTip(4000, "HoverDict", "Hold Ctrl and rest the mouse on a word. Right-click the tray icon for options.", ToolTipIcon.Info);
+    }
+
+    bool TriggerDown()
+    {
+        switch (S.Trigger)
+        {
+            case "ctrl": return (GetAsyncKeyState(0x11) & 0x8000) != 0;
+            case "alt": return (GetAsyncKeyState(0x12) & 0x8000) != 0;
+            case "shift": return (GetAsyncKeyState(0x10) & 0x8000) != 0;
+            default: return true;
+        }
+    }
+
+    static double Dist(Point a, Point b) { return Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y)); }
+
+    void Tick()
+    {
+        var p = Cursor.Position;
+        if (pop.Visible && !pop.Pinned && !pop.Bounds.Contains(p) && Dist(p, pop.Anchor) > 60) pop.Hide();
+        if (!pop.Visible) pop.Pinned = false;
+        if (pop.Visible && pop.ContainsFocus) pop.Pinned = true;
+        if (!S.Enabled) return;
+        if (Dist(p, last) > 3) { last = p; since = DateTime.UtcNow; fired = false; return; }
+        if (fired) return;
+        if (pop.Visible && pop.Bounds.Contains(p)) return;
+        if (!TriggerDown()) return;
+        if ((DateTime.UtcNow - since).TotalMilliseconds < S.DwellMs) return;
+        fired = true;
+        var _ = DoLookup(p);
+    }
+
+    async Task DoLookup(Point p)
+    {
+        int my = ++gen;
+        Ctx c = null;
+        try { if (S.Ocr) c = await Grab.WordAt(p); } catch { }
+        if (c == null) return;
+        var word = Util.Clean(c.Word);
+        if (word == null || my != gen) return;
+        var phrases = new List<string>();
+        var toks = c.Line.Select(x => Util.Clean(x) ?? "").ToList();
+        for (int n = 3; n >= 2; n--)
+            for (int st = Math.Max(0, c.Idx - n + 1); st <= c.Idx && st + n <= toks.Count; st++)
+            {
+                var seg = toks.Skip(st).Take(n).ToList();
+                if (seg.Any(x => x.Length == 0)) continue;
+                phrases.Add(string.Join(" ", seg));
+            }
+        pop.Pinned = false;
+        pop.Present(new Result { Word = word, Loading = true }, p);
+        var r = await Lookup.Run(word, S, phrases.ToArray());
+        if (my != gen) return;
+        pop.Present(r, p);
+    }
+
+    void Speak()
+    {
+        var r = pop.Cur;
+        if (r == null) return;
+        try
+        {
+            if (!string.IsNullOrEmpty(r.Audio))
+            {
+                if (player == null) player = new Windows.Media.Playback.MediaPlayer();
+                player.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(r.Audio));
+                player.Play();
+                return;
+            }
+        }
+        catch { }
+        try
+        {
+            if (voice == null) voice = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice"));
+            ((dynamic)voice).Speak(r.Word, 1);
+        }
+        catch { }
+    }
+
+    void SaveWord()
+    {
+        var r = pop.Cur;
+        if (r == null) return;
+        try
+        {
+            Directory.CreateDirectory(Settings.Dir);
+            string meaning = r.Translation ?? (r.Offline.Count > 0 ? r.Offline[0].Text : (r.Defs.Count > 0 ? r.Defs[0].Text : ""));
+            File.AppendAllText(Path.Combine(Settings.Dir, "saved.tsv"), r.Word + "\t" + meaning.Replace("\n", " ") + "\t" + DateTime.Now.ToString("yyyy-MM-dd") + "\r\n", new System.Text.UTF8Encoding(true));
+            pop.MarkSaved();
+        }
+        catch { }
+    }
+
+    ToolStripMenuItem Radio(string text, bool on, Action act)
+    {
+        var it = new ToolStripMenuItem(text) { Checked = on };
+        it.Click += (o, e) => { act(); S.Save(); Rebuild(); };
+        return it;
+    }
+
+    void Rebuild()
+    {
+        var m = new ContextMenuStrip();
+        m.Items.Add(Radio("Enabled", S.Enabled, () => S.Enabled = !S.Enabled));
+        var trig = new ToolStripMenuItem("Trigger key");
+        trig.DropDownItems.Add(Radio("Hold Ctrl", S.Trigger == "ctrl", () => S.Trigger = "ctrl"));
+        trig.DropDownItems.Add(Radio("Hold Alt", S.Trigger == "alt", () => S.Trigger = "alt"));
+        trig.DropDownItems.Add(Radio("Hold Shift", S.Trigger == "shift", () => S.Trigger = "shift"));
+        trig.DropDownItems.Add(Radio("Hover only (no key)", S.Trigger == "none", () => S.Trigger = "none"));
+        m.Items.Add(trig);
+        var lang = new ToolStripMenuItem("Translate to");
+        foreach (var kv in new[] { new[] { "ar", "Arabic" }, new[] { "en", "English" }, new[] { "fr", "French" }, new[] { "es", "Spanish" }, new[] { "de", "German" }, new[] { "tr", "Turkish" }, new[] { "ru", "Russian" } })
+        {
+            var code = kv[0];
+            lang.DropDownItems.Add(Radio(kv[1], S.Target == code, () => S.Target = code));
+        }
+        m.Items.Add(lang);
+        var dw = new ToolStripMenuItem("Hover delay");
+        foreach (var ms in new[] { 250, 450, 700, 1000 }) { var v = ms; dw.DropDownItems.Add(Radio(v + " ms", S.DwellMs == v, () => S.DwellMs = v)); }
+        m.Items.Add(dw);
+        m.Items.Add(new ToolStripSeparator());
+        var open = new ToolStripMenuItem("Open dictionaries folder");
+        open.Click += (o, e) => { Dicts.Load(); Directory.CreateDirectory(Dicts.DirPath); System.Diagnostics.Process.Start("explorer.exe", Dicts.DirPath); };
+        m.Items.Add(open);
+        var reload = new ToolStripMenuItem("Reload dictionaries (" + Dicts.Count + " entries)");
+        reload.Click += (o, e) => { Dicts.Load(); Rebuild(); };
+        m.Items.Add(reload);
+        var saved = new ToolStripMenuItem("Open saved words");
+        saved.Click += (o, e) =>
+        {
+            var f = Path.Combine(Settings.Dir, "saved.tsv");
+            if (File.Exists(f)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f) { UseShellExecute = true });
+        };
+        m.Items.Add(saved);
+        m.Items.Add(new ToolStripSeparator());
+        var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+        bool on = run != null && run.GetValue("HoverDict") != null;
+        var startup = new ToolStripMenuItem("Start with Windows") { Checked = on };
+        startup.Click += (o, e) =>
+        {
+            try
+            {
+                if (on) run.DeleteValue("HoverDict", false);
+                else run.SetValue("HoverDict", "\"" + Environment.ProcessPath + "\"");
+            }
+            catch { }
+            Rebuild();
+        };
+        m.Items.Add(startup);
+        var exit = new ToolStripMenuItem("Exit");
+        exit.Click += (o, e) => { tray.Visible = false; Application.Exit(); };
+        m.Items.Add(exit);
+        tray.ContextMenuStrip = m;
+    }
+}
