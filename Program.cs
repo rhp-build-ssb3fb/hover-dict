@@ -29,6 +29,8 @@ class Popup : Form
     const int W = 440;
     public Point Anchor;
     public bool Pinned;
+    public bool UserPinned;
+    public Action OnOpenMain;
     public Result Cur;
     public Func<string, Task> OnSearch;
     public Action<double> OnZoom;
@@ -79,6 +81,8 @@ class Popup : Form
         head.Controls.Add(lblCount);
         head.Controls.Add(Btn("\u2605", W - 30, 36, (o, e) => { if (OnSave != null) OnSave(); }, bSave));
         head.Controls.Add(Btn("\U0001F50A", W - 64, 36, (o, e) => { if (OnSpeak != null) OnSpeak(); }));
+        head.Controls.Add(Btn("\U0001F4CC", W - 166, 36, (o, e) => { UserPinned = !UserPinned; }));
+        head.Controls.Add(Btn("\u2922", W - 200, 36, (o, e) => { if (OnOpenMain != null) OnOpenMain(); }));
         head.Controls.Add(Btn("A+", W - 98, 36, (o, e) => SetZoom(Zoom + 0.15)));
         head.Controls.Add(Btn("A\u2212", W - 132, 36, (o, e) => SetZoom(Zoom - 0.15)));
         flow.FlowDirection = FlowDirection.TopDown;
@@ -297,6 +301,7 @@ class App : ApplicationContext
         pop.OnZoom = z => { S.Zoom = z; S.Save(); };
         pop.OnSpeak = () => Speak(pop.Cur);
         pop.OnSave = () => SaveWord(pop.Cur);
+        pop.OnOpenMain = () => { if (pop.Cur != null) win.Lookup(pop.Cur.Word); };
         win = new MainWindow(S, () => Rebuild(), () => { Dicts.Load(); Rebuild(); }, Speak, SaveWord, z => pop.Zoom = z);
         pop.OnSearch = async t =>
         {
@@ -339,16 +344,29 @@ class App : ApplicationContext
 
     static double Dist(Point a, Point b) { return Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y)); }
 
+    bool lastLmb;
+
     void Tick()
     {
         var p = Cursor.Position;
-        if (pop.Visible && !pop.Pinned && !pop.Bounds.Contains(p) && Dist(p, pop.Anchor) > 60) pop.Hide();
-        if (!pop.Visible) pop.Pinned = false;
-        if (pop.Visible && pop.ContainsFocus) pop.Pinned = true;
+        bool lmb = (GetAsyncKeyState(0x01) & 0x8000) != 0;
+        bool click = lmb && !lastLmb;
+        lastLmb = lmb;
+        if (!pop.Visible) { pop.Pinned = false; pop.UserPinned = false; }
+        else if (!pop.UserPinned)
+        {
+            bool inside = pop.Bounds.Contains(p);
+            if (S.PanelMode == "click") { if (click && !inside) pop.Hide(); }
+            else if (S.PanelMode == "auto")
+            {
+                if (pop.ContainsFocus) pop.Pinned = true;
+                if (!pop.Pinned && !inside && Dist(p, pop.Anchor) > 60) pop.Hide();
+            }
+        }
         if (!S.Enabled) return;
         if (Dist(p, last) > 3) { last = p; since = DateTime.UtcNow; fired = false; return; }
         if (fired) return;
-        if (pop.Visible && pop.Bounds.Contains(p)) return;
+        if (pop.Visible && pop.Bounds.Contains(p) && S.Trigger == "none") return;
         if (!TriggerDown()) return;
         if ((DateTime.UtcNow - since).TotalMilliseconds < S.DwellMs) return;
         fired = true;
@@ -373,10 +391,10 @@ class App : ApplicationContext
                 phrases.Add(string.Join(" ", seg));
             }
         pop.Pinned = false;
-        pop.Present(new Result { Word = word, Loading = true }, p);
+        pop.Present(new Result { Word = word, Loading = true }, p, !pop.UserPinned);
         var r = await Lookup.Run(word, S, phrases.ToArray());
         if (my != gen) return;
-        pop.Present(r, p);
+        pop.Present(r, p, !pop.UserPinned);
         if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(word);
     }
 
