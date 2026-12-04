@@ -21,7 +21,7 @@ using Windows.Storage.Streams;
 public class Settings
 {
     public bool Enabled { get; set; } = true;
-    public string Trigger { get; set; } = "ctrl";
+    public string Trigger { get; set; } = "none";
     public int DwellMs { get; set; } = 450;
     public string Target { get; set; } = "ar";
     public bool Ocr { get; set; } = true;
