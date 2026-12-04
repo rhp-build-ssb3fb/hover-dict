@@ -21,7 +21,8 @@ using Windows.Storage.Streams;
 public class Settings
 {
     public bool Enabled { get; set; } = true;
-    public string Trigger { get; set; } = "none";
+    public string Trigger { get; set; } = "ctrl";
+    public int Schema { get; set; } = 0;
     public int DwellMs { get; set; } = 450;
     public string Target { get; set; } = "ar";
     public bool Ocr { get; set; } = true;
@@ -32,6 +33,13 @@ public class Settings
     public List<string> DictFolders { get; set; } = new List<string>();
     public bool Compact { get; set; } = false;
     public bool AutoSpeak { get; set; } = true;
+    public string Theme { get; set; } = "dark";
+    public string CustomBg { get; set; } = "#1E2128";
+    public string CustomAccent { get; set; } = "#3478F6";
+    public string Voice { get; set; } = "";
+    public int SpeechRate { get; set; } = 0;
+    public string AudioFolder { get; set; } = "";
+    public string TtsCommand { get; set; } = "";
     public Settings Offline() { var s = (Settings)MemberwiseClone(); s.Online = false; s.TranslateSentences = false; return s; }
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
@@ -41,10 +49,15 @@ public class Settings
         try
         {
             var p = Path.Combine(Dir, "settings.json");
-            if (File.Exists(p)) return JsonSerializer.Deserialize<Settings>(File.ReadAllText(p)) ?? new Settings();
+            if (File.Exists(p))
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(p)) ?? new Settings();
+                if (s.Schema < 2) { if (s.Trigger == "none") s.Trigger = "ctrl"; s.Schema = 2; }
+                return s;
+            }
         }
         catch { }
-        return new Settings();
+        return new Settings { Schema = 2 };
     }
 
     public void Save()
@@ -55,6 +68,99 @@ public class Settings
             File.WriteAllText(Path.Combine(Dir, "settings.json"), JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
+    }
+}
+
+public static class Th
+{
+    public static string Name = "dark";
+    public static Color Bg, Side, Field, Tool, Dim, UiText, Sep, Card, Head, Pos, Trans, ResText;
+    public static readonly Color Accent = Color.FromArgb(52, 120, 246);
+    public static event Action<Color[]> Changed;
+
+    static Th() { Set("dark", null, null); }
+
+    static Color C(int r, int g, int b) { return Color.FromArgb(r, g, b); }
+
+    static Color Shift(Color c, int n)
+    {
+        Func<int, int> k = v => Math.Max(0, Math.Min(255, v + n));
+        return Color.FromArgb(k(c.R), k(c.G), k(c.B));
+    }
+
+    static Color Parse(string s, Color def)
+    {
+        try { if (!string.IsNullOrEmpty(s)) return ColorTranslator.FromHtml(s); } catch { }
+        return def;
+    }
+
+    public static Color[] Snapshot() { return new[] { Bg, Side, Field, Tool, Dim, UiText, Sep, Card }; }
+
+    public static void Set(string name, string customBg, string customAccent)
+    {
+        Name = name ?? "dark";
+        if (Name == "light")
+        {
+            Bg = C(246, 247, 249); Side = C(232, 235, 240); Field = C(228, 232, 238); Tool = C(238, 241, 245); Dim = C(112, 120, 134);
+            UiText = C(40, 48, 62); Sep = C(214, 220, 230); Card = C(255, 255, 255);
+            Head = C(0, 95, 190); Pos = C(0, 120, 200); Trans = C(35, 100, 70); ResText = C(50, 58, 72);
+        }
+        else if (Name == "verbace")
+        {
+            Bg = C(236, 241, 247); Side = C(222, 230, 240); Field = C(225, 231, 239); Tool = C(244, 247, 251); Dim = C(112, 120, 134);
+            UiText = C(40, 48, 62); Sep = C(212, 220, 232); Card = C(255, 255, 255);
+            Head = C(30, 100, 190); Pos = C(190, 178, 100); Trans = C(40, 52, 70); ResText = C(50, 58, 72);
+        }
+        else if (Name == "custom")
+        {
+            var bg = Parse(customBg, C(30, 33, 40));
+            var acc = Parse(customAccent, Accent);
+            bool dark = bg.GetBrightness() < 0.5f;
+            int s = dark ? 1 : -1;
+            Bg = bg; Side = Shift(bg, -7); Field = Shift(bg, 15 * s); Tool = Shift(bg, 4 * s); Sep = Shift(bg, 26 * s);
+            Card = Shift(bg, dark ? 8 : 12);
+            Dim = dark ? C(140, 146, 160) : C(112, 120, 134);
+            UiText = dark ? C(255, 255, 255) : C(40, 48, 62);
+            ResText = dark ? C(225, 228, 235) : C(50, 58, 72);
+            Trans = dark ? C(152, 215, 130) : C(40, 100, 70);
+            Head = acc; Pos = acc;
+        }
+        else
+        {
+            Name = "dark";
+            Bg = C(30, 33, 40); Side = C(24, 26, 32); Field = C(46, 50, 60); Tool = C(34, 37, 45); Dim = C(140, 146, 160);
+            UiText = C(255, 255, 255); Sep = C(55, 60, 72); Card = C(38, 42, 51);
+            Head = C(255, 200, 87); Pos = C(97, 175, 239); Trans = C(152, 215, 130); ResText = C(225, 228, 235);
+        }
+    }
+
+    public static void Apply(string name, string customBg, string customAccent)
+    {
+        var old = Snapshot();
+        Set(name, customBg, customAccent);
+        var h = Changed;
+        if (h != null) h(old);
+    }
+
+    static Color Map(Color c, Color[] o, Color[] n)
+    {
+        int a = c.ToArgb();
+        for (int i = 0; i < o.Length; i++) if (o[i].ToArgb() == a) return n[i];
+        return c;
+    }
+
+    public static void Recolor(Control root, Color[] o, Color[] n)
+    {
+        int acc = Accent.ToArgb();
+        Action<Control> go = null;
+        go = c =>
+        {
+            bool onAccent = c.BackColor.ToArgb() == acc;
+            c.BackColor = Map(c.BackColor, o, n);
+            if (!onAccent) c.ForeColor = Map(c.ForeColor, o, n);
+            foreach (Control k in c.Controls) go(k);
+        };
+        go(root);
     }
 }
 
@@ -182,7 +288,7 @@ public static class Dicts
                 foreach (var f in Directory.EnumerateFiles(r, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }))
                 {
                     var e = Path.GetExtension(f).ToLowerInvariant();
-                    if (e == ".dsl" || e == ".ifo" || e == ".xdxf" || e == ".tsv" || e == ".csv" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) list.Add(f);
+                    if (e == ".dsl" || e == ".ifo" || e == ".xdxf" || e == ".tsv" || e == ".csv" || e == ".sqlite" || e == ".sqlite3" || e == ".dictdb" || e == ".json" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) list.Add(f);
                 }
             }
             catch { }
@@ -226,12 +332,36 @@ public static class Dicts
         }
     }
 
-    public static List<string> PrefixWords(string q, int n)
+    static string[] sortedKeys;
+
+    static List<string> PrefixKeys(string q, int n)
     {
         var k = Util.Norm(q);
+        var a = sortedKeys;
+        var res = new List<string>();
+        if (a == null || k.Length == 0) return res;
+        int lo = Array.BinarySearch(a, k, StringComparer.Ordinal);
+        if (lo < 0) lo = ~lo;
+        for (int i = lo; i < a.Length && a[i].StartsWith(k, StringComparison.Ordinal); i++)
+        {
+            if (a[i] != k) res.Add(a[i]);
+            if (res.Count >= n * 6) break;
+        }
+        return res.OrderBy(x => x.Length).ThenBy(x => x, StringComparer.Ordinal).Take(n).ToList();
+    }
+
+    public static List<string> PrefixWords(string q, int n)
+    {
         var m = map;
-        if (k.Length == 0) return new List<string>();
-        return m.Keys.Where(x => x.StartsWith(k, StringComparison.Ordinal) && x != k).OrderBy(x => x.Length).ThenBy(x => x, StringComparer.Ordinal).Take(n).Select(x => m[x][0].Head).ToList();
+        return PrefixKeys(q, n).Select(x => m[x][0].Head).ToList();
+    }
+
+    public static List<Entry> PrefixEntries(string q, int n)
+    {
+        var m = map;
+        var l = new List<Entry>();
+        foreach (var k in PrefixKeys(q, n)) { List<Entry> v; if (m.TryGetValue(k, out v) && v.Count > 0) l.Add(v[0]); }
+        return l;
     }
 
     static void LoadCore()
@@ -266,6 +396,7 @@ public static class Dicts
                     }
                     else if (ext == ".dsl" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) LoadDsl(m, f, name);
                     else if (ext == ".ifo") LoadStar(m, f, name);
+                    else if (ext == ".sqlite" || ext == ".sqlite3" || ext == ".db" || ext == ".dictdb") LoadSqlite(m, f, name);
                     else if (ext == ".xdxf" || ext == ".xml") LoadXdxf(m, f, name);
                     else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
                     {
@@ -283,8 +414,51 @@ public static class Dicts
             }
         }
         catch { }
+        var keys = m.Keys.ToArray();
+        Array.Sort(keys, StringComparer.Ordinal);
+        sortedKeys = keys;
         map = m;
         Count = m.Values.Sum(v => v.Count);
+    }
+
+    static void LoadSqlite(Dictionary<string, List<Entry>> m, string f, string name)
+    {
+        string[] kw = { "word", "headword", "head", "term", "entry", "key", "lemma", "expression", "src", "source", "english" };
+        string[] mw = { "meaning", "definition", "def", "translation", "trans", "text", "value", "content", "description", "target", "arabic", "gloss" };
+        using (var cn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + f + ";Mode=ReadOnly"))
+        {
+            cn.Open();
+            var tables = new List<string>();
+            using (var cmd = cn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'";
+                using (var r = cmd.ExecuteReader()) while (r.Read()) tables.Add(r.GetString(0));
+            }
+            foreach (var t in tables)
+            {
+                var cols = new List<string>();
+                using (var cmd = cn.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA table_info(\"" + t.Replace("\"", "\"\"") + "\")";
+                    using (var r = cmd.ExecuteReader()) while (r.Read()) cols.Add(r.GetString(1));
+                }
+                var usable = cols.Where(x => !x.Equals("id", StringComparison.OrdinalIgnoreCase) && !x.Equals("rowid", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (usable.Count < 2) continue;
+                string kc = usable.FirstOrDefault(x => kw.Contains(x.ToLowerInvariant())) ?? usable[0];
+                string mc = usable.FirstOrDefault(x => x != kc && mw.Contains(x.ToLowerInvariant())) ?? usable.First(x => x != kc);
+                using (var cmd = cn.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT \"" + kc.Replace("\"", "\"\"") + "\", \"" + mc.Replace("\"", "\"\"") + "\" FROM \"" + t.Replace("\"", "\"\"") + "\"";
+                    using (var r = cmd.ExecuteReader())
+                        while (r.Read())
+                        {
+                            if (r.IsDBNull(0) || r.IsDBNull(1)) continue;
+                            Add(m, Convert.ToString(r.GetValue(0)), Convert.ToString(r.GetValue(1)), name);
+                        }
+                }
+            }
+        }
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     }
 
     static void EnsureBuiltin()
