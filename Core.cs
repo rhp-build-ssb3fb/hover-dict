@@ -226,7 +226,7 @@ public static class Dicts
         }
     }
 
-    public static List<string> Prefix(string q, int n)
+    public static List<string> PrefixWords(string q, int n)
     {
         var k = Util.Norm(q);
         var m = map;
