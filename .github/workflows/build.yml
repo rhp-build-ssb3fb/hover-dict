@@ -2,6 +2,7 @@ name: build
 on:
   push:
     branches: [main]
+    paths: [VERSION]
   workflow_dispatch: {}
 permissions:
   contents: write
@@ -13,18 +14,23 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Read version
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          "VER=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Publish self-contained
         shell: pwsh
-        run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out1
+        run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained true "-p:Version=$env:VER" -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out1
       - name: Publish framework-dependent
         shell: pwsh
-        run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out2
+        run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained false "-p:Version=$env:VER" -p:PublishSingleFile=true -o out2
       - name: Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item out1/HoverDict.exe dist/HoverDict.exe
-          Copy-Item out2/HoverDict.exe dist/HoverDict-needs-dotnet8.exe
-          gh release create "hd-${{ github.run_number }}" dist/HoverDict.exe dist/HoverDict-needs-dotnet8.exe --title "HoverDict ${{ github.run_number }}" --notes "Own code, MIT"
+          Copy-Item out1/HoverDict.exe "dist/HoverDict-v$env:VER.exe"
+          Copy-Item out2/HoverDict.exe "dist/HoverDict-v$env:VER-needs-dotnet8.exe"
+          gh release create "v$env:VER" "dist/HoverDict-v$env:VER.exe" "dist/HoverDict-v$env:VER-needs-dotnet8.exe" --title "HoverDict v$env:VER" --notes "HoverDict v$env:VER. Own code."
