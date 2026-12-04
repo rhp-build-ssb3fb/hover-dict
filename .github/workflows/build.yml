@@ -14,6 +14,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Build offline data
+        shell: bash
+        run: |
+          curl -sL https://wordnetcode.princeton.edu/3.0/WNdb-3.0.tar.gz -o wn.tgz
+          curl -sL https://kaikki.org/dictionary/Arabic/kaikki.org-dictionary-Arabic.jsonl | python scripts/build_data.py data wn.tgz
+          ls -la data
       - name: Read version
         shell: pwsh
         run: |
