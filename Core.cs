@@ -26,6 +26,7 @@ public class Settings
     public string Target { get; set; } = "ar";
     public bool Ocr { get; set; } = true;
     public bool Online { get; set; } = false;
+    public string PanelMode { get; set; } = "auto";
     public double Zoom { get; set; } = 1.0;
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
