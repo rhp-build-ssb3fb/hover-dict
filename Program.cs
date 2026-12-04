@@ -151,6 +151,25 @@ class Popup : Form
         return new Label { AutoSize = false, Width = w, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
     }
 
+    void AddLines(string text)
+    {
+        foreach (var raw in text.Split('\n'))
+        {
+            var ln = raw.Trim();
+            if (ln.Length == 0) continue;
+            if (ln[0] == '[' && ln.IndexOf(']') > 0)
+            {
+                int c = ln.IndexOf(']');
+                flow.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
+                var rest = ln.Substring(c + 1).Trim();
+                if (rest.Length > 0) flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24));
+            }
+            else if (ln[0] == '=') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
+            else if (ln[0] == '"') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24));
+            else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : TextC, FontStyle.Regular, 14));
+        }
+    }
+
     public void Present(Result r, Point anchor, bool reposition = true)
     {
         Cur = r;
@@ -166,7 +185,7 @@ class Popup : Form
         foreach (var e in r.Offline)
         {
             flow.Controls.Add(Mk("\u2022 " + e.Head, 13f, HeadC, FontStyle.Bold));
-            flow.Controls.Add(Mk(e.Text, 12f, Util.IsArabic(e.Text) ? TransC : TextC, FontStyle.Regular, 14));
+            AddLines(e.Text);
             if (!string.IsNullOrEmpty(e.Example)) flow.Controls.Add(Mk(e.Example, 10.5f, Dim, FontStyle.Italic, 14));
             flow.Controls.Add(Mk("[" + e.Dict + "]", 8.5f, Dim, FontStyle.Regular, 14));
             flow.Controls.Add(Sep(W));
@@ -273,6 +292,7 @@ class App : ApplicationContext
     public App()
     {
         Dicts.Load();
+        History.Load();
         pop.Zoom = S.Zoom;
         pop.OnZoom = z => { S.Zoom = z; S.Save(); };
         pop.OnSpeak = () => Speak(pop.Cur);
@@ -285,7 +305,7 @@ class App : ApplicationContext
             int my = ++gen;
             pop.Present(new Result { Word = w, Loading = true }, pop.Anchor, false);
             var r = await Lookup.Run(w, S, new[] { w });
-            if (my == gen) pop.Present(r, pop.Anchor, false);
+            if (my == gen) { pop.Present(r, pop.Anchor, false); if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(w); }
         };
         var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
@@ -357,6 +377,7 @@ class App : ApplicationContext
         var r = await Lookup.Run(word, S, phrases.ToArray());
         if (my != gen) return;
         pop.Present(r, p);
+        if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(word);
     }
 
     void Speak(Result r)
@@ -426,6 +447,7 @@ class App : ApplicationContext
         var dw = new ToolStripMenuItem("Hover delay");
         foreach (var ms in new[] { 250, 450, 700, 1000 }) { var v = ms; dw.DropDownItems.Add(Radio(v + " ms", S.DwellMs == v, () => S.DwellMs = v)); }
         m.Items.Add(dw);
+        m.Items.Add(Radio("Use online sources (optional)", S.Online, () => S.Online = !S.Online));
         m.Items.Add(new ToolStripSeparator());
         var open = new ToolStripMenuItem("Open dictionaries folder");
         open.Click += (o, e) => { Dicts.Load(); Directory.CreateDirectory(Dicts.DirPath); System.Diagnostics.Process.Start("explorer.exe", Dicts.DirPath); };
@@ -456,7 +478,7 @@ class App : ApplicationContext
         };
         m.Items.Add(startup);
         var about = new ToolStripMenuItem("About");
-        about.Click += (o, e) => MessageBox.Show("HoverDict v" + Ver + "\r\nHover translate dictionary. Hold the trigger key over a word.\r\nData: " + Settings.Dir, "About HoverDict");
+        about.Click += (o, e) => MessageBox.Show("HoverDict v" + Ver + "\r\nHover translate dictionary. Works offline.\r\n\r\nData and licences:\r\n- Wiktionary data via kaikki.org (CC BY-SA 4.0)\r\n- WordNet 3.0, Princeton University (WordNet licence)\r\n- Optional online: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR)\r\n\r\nData folder: " + Settings.Dir, "About HoverDict");
         m.Items.Add(about);
         var exit = new ToolStripMenuItem("Exit");
         exit.Click += (o, e) => { tray.Visible = false; Application.Exit(); };
