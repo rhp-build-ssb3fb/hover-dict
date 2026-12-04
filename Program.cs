@@ -45,8 +45,12 @@ class Popup : Form
     readonly Panel scroll = new Panel();
     readonly ToolTip tt = new ToolTip { InitialDelay = 250, AutoPopDelay = 8000 };
     readonly FlowLayoutPanel flow = new FlowLayoutPanel();
-    static readonly Color Bg = Color.FromArgb(30, 33, 40), HeadC = Color.FromArgb(255, 200, 87), PosC = Color.FromArgb(97, 175, 239),
-        TransC = Color.FromArgb(152, 215, 130), Dim = Color.FromArgb(140, 146, 160), TextC = Color.FromArgb(225, 228, 235);
+    static Color Bg { get { return Th.Bg; } }
+    static Color HeadC { get { return Th.Head; } }
+    static Color PosC { get { return Th.Pos; } }
+    static Color TransC { get { return Th.Trans; } }
+    static Color Dim { get { return Th.Dim; } }
+    static Color TextC { get { return Th.ResText; } }
 
     protected override bool ShowWithoutActivation => true;
     protected override CreateParams CreateParams
@@ -161,7 +165,7 @@ class Popup : Form
 
     static Label Sep(int w)
     {
-        return new Label { AutoSize = false, Width = w, Height = 1, BackColor = Color.FromArgb(55, 60, 72), Margin = new Padding(0, 4, 0, 6) };
+        return new Label { AutoSize = false, Width = w, Height = 1, BackColor = Th.Sep, Margin = new Padding(0, 4, 0, 6) };
     }
 
     void AddTr(string key, int indent)
@@ -314,8 +318,16 @@ class App : ApplicationContext
     public App()
     {
         if (S.DictFolders == null) S.DictFolders = new List<string>();
+        var oldPal = Th.Snapshot();
+        Th.Set(S.Theme, S.CustomBg, S.CustomAccent);
+        Th.Recolor(pop, oldPal, Th.Snapshot());
+        Th.Changed += old =>
+        {
+            Th.Recolor(pop, old, Th.Snapshot());
+            if (pop.Visible && pop.Cur != null) pop.Present(pop.Cur, pop.Anchor, false);
+        };
         Dicts.Roots = S.DictFolders;
-        Dicts.Load();
+        System.Threading.Tasks.Task.Run(() => { Dicts.Load(); Dicts.Dirty = true; });
         History.Load();
         pop.Zoom = S.Zoom;
         pop.OnZoom = z => { S.Zoom = z; S.Save(); };
@@ -419,24 +431,77 @@ class App : ApplicationContext
         if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(word);
     }
 
-    void Speak(Result r)
+    public static List<string> VoiceNames()
     {
-        if (r == null) return;
+        var l = new List<string>();
         try
         {
-            if (!string.IsNullOrEmpty(r.Audio))
-            {
-                if (player == null) player = new Windows.Media.Playback.MediaPlayer();
-                player.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(r.Audio));
-                player.Play();
-                return;
-            }
+            dynamic v = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice"));
+            var vs = v.GetVoices();
+            int n = vs.Count;
+            for (int i = 0; i < n; i++) l.Add((string)vs.Item(i).GetDescription());
         }
         catch { }
+        return l;
+    }
+
+    string FindAudio(string w)
+    {
+        var dir = S.AudioFolder;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
+        if (w.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+        string[] exts = { ".mp3", ".wav", ".ogg", ".wma", ".m4a", ".flac" };
+        foreach (var e in exts)
+        {
+            var f = Path.Combine(dir, w + e);
+            if (File.Exists(f)) return f;
+        }
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir, w + ".*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MatchCasing = MatchCasing.CaseInsensitive }))
+                if (exts.Contains(Path.GetExtension(f).ToLowerInvariant())) return f;
+        }
+        catch { }
+        return null;
+    }
+
+    void PlayUri(Uri u)
+    {
+        if (player == null) player = new Windows.Media.Playback.MediaPlayer();
+        player.Source = Windows.Media.Core.MediaSource.CreateFromUri(u);
+        player.Play();
+    }
+
+    void Speak(Result r)
+    {
+        if (r == null || string.IsNullOrEmpty(r.Word)) return;
+        var w = r.Word;
+        try { var f = FindAudio(w); if (f != null) { PlayUri(new Uri(f)); return; } } catch { }
+        try { if (!string.IsNullOrEmpty(r.Audio)) { PlayUri(new Uri(r.Audio)); return; } } catch { }
+        if (!string.IsNullOrWhiteSpace(S.TtsCommand))
+        {
+            try
+            {
+                var safe = new string(w.Where(ch => char.IsLetterOrDigit(ch) || ch == ' ' || ch == '\'' || ch == '-').ToArray());
+                var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c " + S.TtsCommand.Replace("{word}", safe)) { CreateNoWindow = true, UseShellExecute = false };
+                System.Diagnostics.Process.Start(psi);
+                return;
+            }
+            catch { }
+        }
         try
         {
             if (voice == null) voice = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice"));
-            ((dynamic)voice).Speak(r.Word, 3);
+            dynamic v = voice;
+            if (!string.IsNullOrEmpty(S.Voice))
+            {
+                var vs = v.GetVoices();
+                int n = vs.Count;
+                for (int i = 0; i < n; i++)
+                    if ((string)vs.Item(i).GetDescription() == S.Voice) { v.Voice = vs.Item(i); break; }
+            }
+            v.Rate = Math.Max(-10, Math.Min(10, S.SpeechRate));
+            v.Speak(w, 3);
         }
         catch { }
     }
