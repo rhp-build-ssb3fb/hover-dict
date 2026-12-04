@@ -27,6 +27,7 @@ public class Settings
     public bool Ocr { get; set; } = true;
     public bool Online { get; set; } = false;
     public string PanelMode { get; set; } = "auto";
+    public bool TranslateSentences { get; set; } = false;
     public double Zoom { get; set; } = 1.0;
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
@@ -66,6 +67,7 @@ public class Result
     public bool Arabic;
     public bool Loading;
     public string Audio;
+    public Dictionary<string, string> Tr = new Dictionary<string, string>();
     public List<Entry> Offline = new List<Entry>();
     public List<string[]> Examples = new List<string[]>();
     public List<DefItem> Defs = new List<DefItem>();
@@ -431,7 +433,7 @@ public static class Lookup
 
     public static async Task<Result> Run(string word, Settings s, string[] phrases)
     {
-        var key = word.ToLowerInvariant() + "|" + s.Target;
+        var key = word.ToLowerInvariant() + "|" + s.Target + "|" + s.Online + "|" + s.TranslateSentences;
         lock (cache) { if (cache.TryGetValue(key, out var c)) return c; }
         var r = new Result { Word = word, Arabic = Util.IsArabic(word) };
         if (phrases != null) foreach (var ph in phrases) r.Offline.AddRange(Dicts.Find(ph));
@@ -453,9 +455,37 @@ public static class Lookup
             if (latin) { try { await Examples(word, r); } catch { } }
         }
         if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Prefix(word, 8));
+        if (s.Online && s.TranslateSentences && s.Target != "en") await TranslateSentences(r, s);
         if (r.Offline.Count > 0 || r.Translation != null || r.Defs.Count > 0)
             lock (cache) { cache[key] = r; }
         return r;
+    }
+
+    static async Task TranslateSentences(Result r, Settings s)
+    {
+        var texts = new List<string>();
+        foreach (var e in r.Offline.Take(4))
+            foreach (var raw in e.Text.Split('\n'))
+            {
+                var ln = raw.Trim();
+                if (ln.Length == 0 || Util.IsArabic(ln)) continue;
+                if (ln[0] == '[' && ln.IndexOf(']') > 0) ln = ln.Substring(ln.IndexOf(']') + 1).Trim();
+                else if (ln[0] != '"') continue;
+                if (ln.Length > 3 && ln.Length < 300) texts.Add(ln);
+            }
+        foreach (var d in r.Defs)
+        {
+            if (!string.IsNullOrEmpty(d.Text)) texts.Add(d.Text);
+            if (!string.IsNullOrEmpty(d.Example)) texts.Add(d.Example);
+        }
+        var uniq = texts.Distinct().Take(10).ToList();
+        var tasks = uniq.Select(async t =>
+        {
+            try { return new KeyValuePair<string, string>(t, await Translate(t.Trim('"'), "en", s.Target)); }
+            catch { return new KeyValuePair<string, string>(t, null); }
+        }).ToList();
+        foreach (var kv in await Task.WhenAll(tasks))
+            if (!string.IsNullOrEmpty(kv.Value)) r.Tr[kv.Key] = kv.Value;
     }
 
     static async Task<string> Translate(string q, string src, string tgt)
