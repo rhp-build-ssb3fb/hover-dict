@@ -585,7 +585,7 @@ class App : ApplicationContext
         };
         m.Items.Add(startup);
         var about = new ToolStripMenuItem("About");
-        about.Click += (o, e) => MessageBox.Show("HoverDict v" + Ver + "\r\nHover translate dictionary. Works offline.\r\n\r\nData and licences:\r\n- Wiktionary data via kaikki.org (CC BY-SA 4.0)\r\n- WordNet 3.0, Princeton University (WordNet licence)\r\n- Optional online: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR)\r\n\r\nData folder: " + Settings.Dir, "About HoverDict");
+        about.Click += (o, e) => MessageBox.Show("HoverDict v" + Ver + "\r\nHover translate dictionary. Works offline.\r\n\r\nData and licences:\r\n- Wiktionary data via kaikki.org, Arabic and English editions (CC BY-SA 4.0)\r\n- Tatoeba sentence pairs, contributors (CC BY 2.0 FR)\r\n- WordNet 3.0, Princeton University (WordNet licence)\r\n- Optional online: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR)\r\n\r\nData folder: " + Settings.Dir, "About HoverDict");
         m.Items.Add(about);
         var exit = new ToolStripMenuItem("Exit");
         exit.Click += (o, e) => { tray.Visible = false; Application.Exit(); };
