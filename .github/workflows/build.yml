@@ -64,6 +64,14 @@ jobs:
           Shot $exe "narrow" "$PWD\shots\main.png" "$PWD\shots\ui-narrow.txt" 2
           Shot $exe "popup" "$PWD\shots\main.png" "$PWD\shots\ui-popup.txt" 3
           Get-ChildItem shots | Format-Table Name, Length
+      - name: Layout check at three widths
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main.png", "--ui-dump", "$PWD\shots\ui-layout.txt", "--phase", "layout") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(150000)) { $p.Kill(); throw "layout check timed out" }
+          if (Test-Path "$PWD\shots\ui-layout.txt") { Get-Content "$PWD\shots\ui-layout.txt" }
+          if ($p.ExitCode -ne 0) { throw "layout check failed: exit=$($p.ExitCode)" }
       - name: Self test (headless)
         shell: pwsh
         run: |
@@ -98,6 +106,7 @@ jobs:
             shots/ui-results.txt
             shots/ui-narrow.txt
             shots/ui-popup.txt
+            shots/ui-layout.txt
             shots/run.log
             shots/probe.png
           if-no-files-found: warn
@@ -110,7 +119,7 @@ jobs:
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
           gh release delete-asset ui main-results.png -y 2>/dev/null || true
-          for f in shots/main.png shots/main-results.png shots/main-popup.png shots/main-600.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main.png shots/main-results.png shots/main-popup.png shots/main-600.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
