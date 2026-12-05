@@ -554,6 +554,11 @@ public static class Dicts
     static void LoadCore()
     {
         try { System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal; } catch { }
+        // A blocking gen2 collection while the parsers allocate hundreds of thousands of strings is
+        // what froze the window for a quarter to half a second mid-load. Sustained low latency asks
+        // for background collection instead, so the window keeps drawing while files are read.
+        var oldLat = System.Runtime.GCSettings.LatencyMode;
+        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }
         lock (report) report.Clear();
         Busy = true; BusyDone = 0; BusyTotal = 0; BusyFile = "";
         lock (pubLock) lastPub = 0;
@@ -563,6 +568,7 @@ public static class Dicts
             try { Directory.CreateDirectory(DirPath); EnsureBuiltin(); } catch { }
             try { SeedFiles(); } catch { }
             var files = Files();
+            files = OrderByValue(files);
             BusyTotal = files.Count;
             Diag.Step("perf: index files " + files.Count);
             string fp = "";
@@ -624,7 +630,39 @@ public static class Dicts
             try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); }
             catch (Exception ex) { Log.Note("cache", "write failed for the index: " + ex.Message); }
         }
-        finally { Busy = false; BusyFile = ""; }
+        finally
+        {
+            try { System.Runtime.GCSettings.LatencyMode = oldLat; } catch { }
+            Busy = false; BusyFile = "";
+        }
+    }
+
+    // The order files are read in is the order the index fills up. English to Arabic first, then
+    // Arabic WordNet, so a keystroke three hundred milliseconds into a cold start already has a real
+    // answer instead of an empty list.
+    static int FileRank(string f)
+    {
+        var n = Path.GetFileName(f).ToLowerInvariant();
+        if (n.StartsWith("builtin-wiktionary-en-ar")) return 0;
+        if (n.StartsWith("builtin-awn")) return 1;
+        if (n.StartsWith("builtin-wiktionary-enwikt-en-ar")) return 2;
+        if (n.StartsWith("builtin-tatoeba")) return 3;
+        if (n.EndsWith(".mdx")) return 4;
+        if (n.EndsWith(".dsl") || n.EndsWith(".dsl.dz") || n.EndsWith(".ifo") || n.EndsWith(".xdxf")) return 5;
+        if (n.StartsWith("builtin-cmudict") || n.StartsWith("builtin-wordnet") || n.StartsWith("builtin-wiktionary-enwikt-idioms") || n.StartsWith("builtin-wiktionary-enwikt-usage")) return 7;
+        if (n.StartsWith("builtin") || n == "readme.txt" || n == "sample.tsv") return 8;
+        return 6;
+    }
+
+    static List<string> OrderByValue(List<string> files)
+    {
+        try
+        {
+            return files.Select((f, i) => new { f, i, r = FileRank(f) })
+                        .OrderBy(x => x.r).ThenBy(x => x.i)
+                        .Select(x => x.f).ToList();
+        }
+        catch { return files; }
     }
 
     static void MergeOne(Dictionary<string, List<Entry>> into, Dictionary<string, List<Entry>> part)
@@ -652,7 +690,7 @@ public static class Dicts
             MergeOne(pubMap, part);
             // The first file to land is published at once: that is the difference between typing at
             // 200 ms and finding nothing, and typing at 200 ms and finding a dictionary.
-            if (lastPub != 0 && sw.ElapsedMilliseconds - lastPub < 300) return;
+            if (lastPub != 0 && sw.ElapsedMilliseconds - lastPub < 200) return;
             lastPub = sw.ElapsedMilliseconds;
             if (pubMap.Count == 0) return;
             // Only the headword map is swapped while the files are still coming in. Sorting the keys
