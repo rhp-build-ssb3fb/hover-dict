@@ -961,14 +961,17 @@ public static class Dicts
         int nw = v2 ? 8 : 4;
         long nBlocks = BE(b, (int)p, nw); p += nw;
         long nEntries = BE(b, (int)p, nw); p += nw;
-        if (v2) p += 8;
+        long infoRaw = BE(b, (int)p, nw); p += nw;
         long infoSize = BE(b, (int)p, nw); p += nw;
         long blocksSize = BE(b, (int)p, nw); p += nw;
         if (v2) p += 4;
         byte[] info = null;
-        bool haveInfo = true;
-        if (v2) { try { info = MdxBlock(b, p, infoSize, 0); } catch { haveInfo = false; } }
+        if (v2) { try { info = MdxBlock(b, p, infoSize, 0); } catch { info = null; } }
         else { info = new byte[infoSize]; Array.Copy(b, p, info, 0, (int)infoSize); }
+        // An encrypted index does not fail cleanly: a block of type 0 is handed back as raw bytes. The
+        // length it should decompress to is the test, and when it does not match the index is rebuilt
+        // by walking the blocks instead.
+        bool haveInfo = info != null && (infoRaw <= 0 || info.Length == infoRaw);
         p += infoSize;
         if (!haveInfo)
         {
