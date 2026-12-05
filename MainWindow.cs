@@ -45,6 +45,8 @@ class ResultView : Panel
 {
     Dictionary<string, string> tr;
     public double Zoom = 1.0;
+    // A narrow window shows one popup-like block instead of the full entry list.
+    public bool Compact;
     public Action<int> OnCtrlWheel;
     public Action<string> OnSpeakWord;
     public Action<string, string> OnSaveWord;
@@ -207,6 +209,32 @@ class ResultView : Panel
         }
     }
 
+    // The compact block: word, phonetic, pos, the Arabic meaning, one example and the icon row.
+    int RenderCompact(Result r)
+    {
+        var first = r.Offline.OrderByDescending(x => Util.IsArabic(x.Text) ? 1 : 0).FirstOrDefault();
+        string head = first != null && !string.IsNullOrEmpty(first.Head) ? first.Head : r.Word;
+        if (!string.IsNullOrEmpty(head)) host.Controls.Add(Mk(head, 17f, HeadC, FontStyle.Bold));
+        if (!string.IsNullOrEmpty(r.Phonetic)) host.Controls.Add(Mk(r.Phonetic, 11f, Dim));
+        if (first != null)
+        {
+            var pos = FirstPos(first.Text);
+            if (pos.Length > 0) host.Controls.Add(Mk("[" + pos + "]", 10.5f, PosC, FontStyle.Bold));
+        }
+        if (!string.IsNullOrEmpty(r.Translation)) host.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
+        if (first != null)
+        {
+            var meaning = FirstMeaning(first.Text);
+            if (meaning.Length > 0) host.Controls.Add(Mk(meaning, 12f, Util.IsArabic(meaning) ? TransC : TextC));
+        }
+        if (first != null && !string.IsNullOrEmpty(first.Example)) host.Controls.Add(Mk("\u201C" + first.Example + "\u201D", 11f, Dim, FontStyle.Italic));
+        if (first != null) host.Controls.Add(ActionRow(head ?? "", first.Text));
+        int n = first != null ? 1 : 0;
+        if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
+        if (r.Loading) host.Controls.Add(Mk("Looking up...", 11f, Dim));
+        return n;
+    }
+
     public void Clear()
     {
         cur = null;
@@ -223,6 +251,17 @@ class ResultView : Panel
         SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
+        if (Compact)
+        {
+            int nc = RenderCompact(r);
+            flow.ResumeLayout(true);
+            ResumeLayout(true);
+            flow.PerformLayout();
+            PerformLayout();
+            AutoScrollPosition = new Point(0, 0);
+            Invalidate(true);
+            return nc;
+        }
         if (!string.IsNullOrEmpty(r.Phonetic)) host.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
         int shown = 0;
         // Entries that carry Arabic come first: this is an English-Arabic dictionary, and the
@@ -611,6 +650,10 @@ class MainWindow : Form
     int active;
     readonly FlowLayoutPanel tabBar = new FlowLayoutPanel();
     readonly FlowLayoutPanel bookBar = new FlowLayoutPanel();
+    Panel topRow;
+    Button hamb;
+    bool autoNarrow;
+    bool compactLayout;
     readonly Panel menuBar = new Panel();
     public Action OnExportCsv, OnImportList, OnDiagnostics, OnPause, OnPacks;
     readonly ComboBox cbPanel = new ComboBox();
@@ -778,8 +821,74 @@ class MainWindow : Form
         Controls.Add(tb);
         Diag.Step("ctor: BuildMenu"); BuildMenu();
         Controls.Add(menuBar);
-        // The menu strip carries the menus, so it sits above the icon toolbar.
+        // The menu strip is the very top bar and the icon toolbar sits directly under it.
         Controls.SetChildIndex(tb, Controls.Count - 1);
+        Controls.SetChildIndex(menuBar, Controls.Count - 1);
+    }
+
+    ContextMenuStrip IconMenu()
+    {
+        var m = MkMenu();
+        Mi(m, "Dictionary", () => Select(0));
+        Mi(m, "Save this word", () => { if (cur != null) { save(cur); RefreshStar(); } });
+        Mi(m, "Pronounce the word", () => { if (cur != null) speak(cur); });
+        m.Items.Add(new ToolStripSeparator());
+        Mi(m, "Favourites", () => Select(4));
+        Mi(m, "Quiz", () => Select(5));
+        Mi(m, "History", () => Select(1));
+        Mi(m, "Dictionaries", () => Select(2));
+        Mi(m, "Settings", () => Select(3));
+        m.Items.Add(new ToolStripSeparator());
+        Mi(m, "Look this word up on the web", () => WebMenu(menuBar));
+        Mi(m, "Bigger text", () => Zoom(0.15));
+        Mi(m, "Smaller text", () => Zoom(-0.15));
+        m.Items.Add(new ToolStripSeparator());
+        Mi(m, "About HoverDict", () => MessageBox.Show("HoverDict v" + App.Ver, "About HoverDict"));
+        Mi(m, "Exit", () => Application.Exit());
+        return m;
+    }
+
+    // A narrow window folds the icon toolbar into the hamburger; the menu strip stays.
+    public bool CompactLayout { get { return compactLayout; } }
+
+    void ApplyAutoBars()
+    {
+        bool narrow = ClientSize.Width < 620;
+        bool small = ClientSize.Width < 380;
+        if (narrow == autoNarrow && small == compactLayout) return;
+        autoNarrow = narrow;
+        compactLayout = small;
+        if (tb != null && !tb.IsDisposed) tb.Visible = !narrow;
+        if (bookBar != null && !bookBar.IsDisposed) bookBar.Visible = !small;
+        if (lblCount != null && !lblCount.IsDisposed) lblCount.Visible = !small;
+        foreach (var b in menuBtns) if (b != null && !b.IsDisposed) b.Visible = !small;
+        if (tabBar != null && !tabBar.IsDisposed) tabBar.Visible = tabs.Count > 1 && !small && !S.Compact;
+        if (view != null && !view.IsDisposed)
+        {
+            view.Compact = small;
+            if (cur != null) view.Render(cur);
+        }
+    }
+
+    // The visible top bars in screen order, for the layout check at each width.
+    public List<KeyValuePair<string, int>> BarOrder()
+    {
+        var list = new List<KeyValuePair<string, int>>();
+        var bars = new Control[] { menuBar, tb, topRow, tabBar, bookBar };
+        var names = new[] { "menu", "icons", "search", "tabs", "bookmarks" };
+        for (int i = 0; i < bars.Length; i++)
+        {
+            var c = bars[i];
+            if (c == null || c.IsDisposed || !c.Visible) continue;
+            list.Add(new KeyValuePair<string, int>(names[i], PointToClient(c.PointToScreen(Point.Empty)).Y));
+        }
+        return list;
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        try { ApplyNarrow(); ApplyAutoBars(); } catch (Exception ex) { Log.Err("resize", ex); }
     }
 
     void WebMenu(Control anchor)
@@ -971,7 +1080,7 @@ class MainWindow : Form
         foreach (var mb in menuBtns) flow.Controls.Add(mb);
         try { ApplyNarrow(); } catch { }
 
-        var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 300, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, BackColor = Side, Padding = new Padding(0, 2, 6, 0) };
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 246, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, BackColor = Side, Padding = new Padding(0, 2, 6, 0) };
         var bMin = MenuBtn("\u2013", 30, (o, e) => WindowState = FormWindowState.Minimized, "Minimize");
         var bMax = MenuBtn("\u25A1", 30, (o, e) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized, "Maximize or restore");
         var bClose = MenuBtn("\u2715", 30, (o, e) => Hide(), "Close to the tray (HoverDict keeps running)");
@@ -982,7 +1091,8 @@ class MainWindow : Form
         right.Controls.Add(MenuBtn("\u2699", 26, (o, e) => Select(3), "Settings"));
         right.Controls.Add(MenuBtn("\u2728", 26, (o, e) => { if (HoverToggle != null) HoverToggle(); }, "Turn hover translation on or off (the wand)"));
         right.Controls.Add(MenuBtn("\u2605", 26, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites"));
-        right.Controls.Add(MenuBtn("\u2630", 22, (o, e) => { tb.Visible = !tb.Visible; }, "Hide or show the icon toolbar under this bar"));
+        hamb = MenuBtn("\u2630", 22, (o, e) => ShowMenu((Control)o, IconMenu()), "Every toolbar command in one menu");
+        right.Controls.Add(hamb);
         right.Controls.Add(btnMode);
         menuBar.Controls.Add(right);
     }
@@ -1235,7 +1345,8 @@ class MainWindow : Form
 
     void BuildDict()
     {
-        var top = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Bg };
+        topRow = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Bg };
+        var top = topRow;
         box.Location = new Point(16, 16);
         box.Size = new Size(500, 34);
         box.Font = new Font("Segoe UI", 13f);
@@ -1296,10 +1407,12 @@ class MainWindow : Form
         bookBar.Padding = new Padding(10, 3, 0, 0);
         pDict.Controls.Add(bookBar);
         BuildBookBar();
-        bookBar.SendToBack();
-        sugBar.SendToBack();
-        top.SendToBack();
-        tabBar.SendToBack();
+        // The bar that sits furthest back takes the top edge first, so the stack is set
+        // from the bottom bar upward: bookmarks, suggestions, tabs, then the search row.
+        pDict.Controls.SetChildIndex(bookBar, pDict.Controls.Count - 1);
+        pDict.Controls.SetChildIndex(sugBar, pDict.Controls.Count - 1);
+        pDict.Controls.SetChildIndex(tabBar, pDict.Controls.Count - 1);
+        pDict.Controls.SetChildIndex(top, pDict.Controls.Count - 1);
         view.BringToFront();
         RebuildTabs();
     }
