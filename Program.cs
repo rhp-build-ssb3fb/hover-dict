@@ -90,10 +90,14 @@ static class UiCheckRun
                 probe.Dispose();
             }
             catch (Exception ex) { Diag.Step("probe failed: " + ex); }
+            Diag.Step("before window ctor");
             var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
+            Diag.Step("window ctor returned");
             w.StartPosition = FormStartPosition.Manual;
             w.Location = new Point(0, 0);
+            Diag.Step("setting size");
             w.Size = new Size(1044, 788);
+            Diag.Step("size set");
             try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
             try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
             try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
