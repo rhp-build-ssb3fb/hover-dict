@@ -78,6 +78,15 @@ jobs:
           if (-not $p.WaitForExit(150000)) { $p.Kill() }
           "mdx exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
           if (Test-Path "$PWD\shots\ui-mdx.txt") { Get-Content "$PWD\shots\ui-mdx.txt" }
+      - name: Hover check
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main.png", "--ui-dump", "$PWD\shots\ui-hover.txt", "--phase", "hover") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(150000)) { $p.Kill() }
+          "hover exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
+          if (Test-Path "$PWD\shots\ui-hover.txt") { Get-Content "$PWD\shots\ui-hover.txt" }
       - name: Big MDX fixtures for the startup check
         shell: bash
         run: |
@@ -151,6 +160,8 @@ jobs:
             shots/main-mdx-dicts.png
             shots/main-perf.png
             shots/main-startup-cold.png
+            shots/main-hover.png
+            shots/ui-hover.txt
             shots/main-startup-warm.png
             shots/ui-startup-cold.txt
             shots/ui-startup-warm.txt
@@ -183,7 +194,7 @@ jobs:
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
           gh release delete-asset ui main-results.png -y 2>/dev/null || true
-          for f in shots/main-startup-cold.png shots/main-startup-warm.png shots/ui-startup-cold.txt shots/ui-startup-warm.txt shots/main.png shots/main-results.png shots/main-popup.png shots/main-popup-compact.png shots/main-icons.png shots/main-history.png shots/main-settings.png shots/ui-pages.txt shots/main-mdx.png shots/main-mdx-dicts.png shots/ui-mdx.txt shots/main-perf.png shots/ui-perf.txt shots/main-600.png shots/main-320.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/ui-icons.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main-hover.png shots/ui-hover.txt shots/main-startup-cold.png shots/main-startup-warm.png shots/ui-startup-cold.txt shots/ui-startup-warm.txt shots/main.png shots/main-results.png shots/main-popup.png shots/main-popup-compact.png shots/main-icons.png shots/main-history.png shots/main-settings.png shots/ui-pages.txt shots/main-mdx.png shots/main-mdx-dicts.png shots/ui-mdx.txt shots/main-perf.png shots/ui-perf.txt shots/main-600.png shots/main-320.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/ui-icons.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
