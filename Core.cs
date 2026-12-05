@@ -534,7 +534,7 @@ public static class Dicts
                     else if (ext == ".dict" || ext == ".dz" || ext == ".dct" || ext == ".dic" || ext == ".bgl" || ext == ".mdx" || ext == ".lsd" || ext == ".ld2" || ext == ".ldx") LoadOther(m, f, name);
                     else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
                     {
-                        bool tat = name.StartsWith("builtin-tatoeba");
+                        bool tat = Path.GetFileName(f).StartsWith("builtin-tatoeba", StringComparison.OrdinalIgnoreCase);
                         foreach (var line in File.ReadLines(f))
                         {
                             if (line.Length == 0 || line[0] == '#') continue;
