@@ -32,6 +32,10 @@ public class Settings
     public double Zoom { get; set; } = 1.0;
     public List<string> DictFolders { get; set; } = new List<string>();
     public bool Compact { get; set; } = false;
+    public bool PopupCompact { get; set; } = false;
+    public string PopFont { get; set; } = "Segoe UI";
+    public double PopFontScale { get; set; } = 1.0;
+    public string PopColor { get; set; } = "";
     public bool AutoSpeak { get; set; } = true;
     public string Theme { get; set; } = "dark";
     public string CustomBg { get; set; } = "#1E2128";
