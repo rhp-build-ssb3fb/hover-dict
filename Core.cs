@@ -687,6 +687,8 @@ public static class Dicts
     }
 
     static string CachePath { get { return Path.Combine(CacheDir, "index.cache"); } }
+    // Where the index cache actually lives, for the self test and the diagnostics window.
+    public static string CacheFilePath { get { return CachePath; } }
 
     static string FileCachePath(string f)
     {
@@ -2039,9 +2041,14 @@ public static class Grab
         return sb.ToString().Trim(cut).Trim();
     }
 
+    // Where the capture time goes, for the hover log.
+    public static long LastShotMs, LastPrepMs, LastOcrMs;
+    public static string LastOcrBreak = "";
+
     static async Task Read(byte[] png, double cx, double cy, double tol, Rectangle rect, int S, List<Hit> hits)
     {
         if (png == null) return;
+        var swOcr = System.Diagnostics.Stopwatch.StartNew();
         using (var ras = new InMemoryRandomAccessStream())
         {
             var dw = new DataWriter(ras);
@@ -2085,9 +2092,17 @@ public static class Grab
                         }
                     }
                     catch { }
+                    // The word under the pointer is what he is looking at: once an engine reads it
+                    // there is nothing to gain from running the other engines over the same pixels.
+                    if (hits.Count > 0 && hits.Any(h => h.Score <= S * 1.5))
+                    {
+                        LastOcrBreak = eng.RecognizerLanguage.LanguageTag;
+                        break;
+                    }
                 }
             }
         }
+        LastOcrMs = swOcr.ElapsedMilliseconds;
     }
 
     public static List<string> EngineLangs()
@@ -2108,6 +2123,7 @@ public static class Grab
         rect.Intersect(mon);
         if (rect.Width < 24 || rect.Height < 16) return null;
         LastRect = rect;
+        var swShot = System.Diagnostics.Stopwatch.StartNew();
         Bitmap shot;
         try
         {
@@ -2115,12 +2131,18 @@ public static class Grab
             using (var g2 = Graphics.FromImage(shot)) g2.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
         }
         catch { return null; }
+        LastShotMs = swShot.ElapsedMilliseconds;
         double cx = (p.X - rect.X) * S, cy = (p.Y - rect.Y) * S;
         double tol = S * 4.0;
         try
         {
+            var swPrep = System.Diagnostics.Stopwatch.StartNew();
             using (var prepped = Prep(shot, S, mode))
-                await Read(Png(prepped), cx, cy, tol, rect, S, hits);
+            {
+                var bytes = Png(prepped);
+                LastPrepMs = swPrep.ElapsedMilliseconds;
+                await Read(bytes, cx, cy, tol, rect, S, hits);
+            }
         }
         catch { }
         finally { try { shot.Dispose(); } catch { } }
