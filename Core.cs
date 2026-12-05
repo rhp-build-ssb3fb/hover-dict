@@ -525,9 +525,21 @@ public static class Dicts
     // the second start of the app does no MDX work at all. While the files are still coming in,
     // the index published so far is searchable and the window says what is left.
     public static volatile bool Busy;
+    // True once this start has the headword index on disk: the first start of a fresh install has
+    // none, so the window says the index is being prepared instead of looking stuck.
+    public static volatile bool HeadwordsReady;
     public static volatile string BusyFile = "";
     public static volatile int BusyDone;
     public static volatile int BusyTotal;
+
+    // A first start of a fresh install has no headword index on disk yet, so a word can only be
+    // found once a file has been parsed. One quiet line in Arabic says the index is being prepared,
+    // so a slow first start reads as working rather than stuck.
+    public static string IndexLine()
+    {
+        return "\u062c\u0627\u0631\u064d \u062a\u062c\u0647\u064a\u0632 \u0627\u0644\u0641\u0647\u0631\u0633\u2026 ("
+            + BusyDone + " \u0645\u0646 " + BusyTotal + ")";
+    }
 
     static string NameFor(string f)
     {
@@ -560,7 +572,7 @@ public static class Dicts
         var oldLat = System.Runtime.GCSettings.LatencyMode;
         try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }
         lock (report) report.Clear();
-        Busy = true; BusyDone = 0; BusyTotal = 0; BusyFile = "";
+        Busy = true; HeadwordsReady = false; BusyDone = 0; BusyTotal = 0; BusyFile = "";
         lock (pubLock) lastPub = 0;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try
@@ -584,7 +596,7 @@ public static class Dicts
                     // loading, and the real entries replace this list the moment the file lands.
                     for (int qi = 0; qi < qk.Length; qi++) qm[qk[qi]] = new List<Entry>(1) { new Entry { Dict = "", Head = qk[qi], Text = "" } };
                     lock (pubLock) { pubMap = qm; lastPub = 0; Count = qm.Count; }
-                    map = qm; sortedKeys = qk; quick = true;
+                    map = qm; sortedKeys = qk; quick = true; HeadwordsReady = true;
                     Diag.Step("perf: headword index " + qk.Length + " keys at " + sw.ElapsedMilliseconds + " ms");
                 }
             }
