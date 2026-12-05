@@ -538,9 +538,11 @@ public static class Dicts
     // A card with no sense line yet: while the load is running it says the entry is still coming;
     // once every file is in it says plainly that the installed dictionaries have nothing for it,
     // so no card can sit on "loading" for good.
-    public static string EmptyLine(bool pending)
+    public static string EmptyLine()
     {
-        if (pending || Busy) return "loading the entry\u2026";
+        // The loading line lives only as long as the load: once every file is in, a card with nothing
+        // to show says so plainly, so no card can sit on "loading" for good.
+        if (Busy) return "loading the entry\u2026";
         return "no definition in the installed dictionaries";
     }
 
@@ -1054,6 +1056,9 @@ public static class Dicts
         phraseIndex = pi;
         map = m;
         Count = m.Values.Sum(v => v.Count);
+        // The window searches the published map, so the finished map replaces it here: a headword
+        // from the headword index that no file filled must not survive the load on screen.
+        lock (pubLock) { pubMap = m; lastPub = 0; }
         Diag.Step("perf: index entries " + Count + ", keys " + keys.Length + ", phrase keys " + phraseKeys.Length);
     }
 
