@@ -162,6 +162,9 @@ static class UiCheckRun
                 foreach (int wid in new[] { 1044, 600, 320 })
                 {
                     w.Size = new Size(wid, 700);
+                    Application.DoEvents();
+                    // The first set is clamped by the previous minimum size, so set it again.
+                    w.Size = new Size(wid, 700);
                     for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                     if (wid <= 340)
                     {
@@ -238,6 +241,7 @@ static class UiCheckRun
 class IconBtn : Button
 {
     public Color Tint = Color.FromArgb(60, 66, 80);
+    public string IconName;
     public bool Hot, Active;
 
     public IconBtn()
@@ -262,6 +266,15 @@ class IconBtn : Button
         var c = Active ? Th.Accent : Tint;
         if (Hot) c = Color.FromArgb(Math.Min(255, c.R + 30), Math.Min(255, c.G + 30), Math.Min(255, c.B + 30));
         var r = new Rectangle(1, 1, Math.Max(2, Width - 3), Math.Max(2, Height - 3));
+        Image img = null;
+        if (!string.IsNullOrEmpty(IconName)) { try { img = Icons.Get(IconName, 24); } catch { } }
+        if (img != null)
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(img, r);
+            if (Hot || Active) using (var hi = new SolidBrush(Color.FromArgb(40, 255, 255, 255))) using (var hp = RRect(r, 7)) g.FillPath(hi, hp);
+            return;
+        }
         using (var path = RRect(r, 7))
         using (var br = new SolidBrush(c))
             g.FillPath(br, path);
@@ -349,6 +362,7 @@ class Popup : Form
         lblCount.Font = new Font("Segoe UI Semibold", 10f);
         head.Controls.Add(lblCount);
         bSave.Tint = Col(212, 158, 44);
+        bSave.IconName = "star";
         bSave.Location = new Point(W - 30, 36);
         bSave.Size = new Size(30, 28);
         bSave.Click += (o, e) => { if (OnSave != null) OnSave(); };
@@ -424,10 +438,30 @@ class Popup : Form
         return t.Length == 0 ? null : t;
     }
 
+    // The popup's buttons draw the same PNG set the main window uses.
+    static string PopIcon(string glyph)
+    {
+        switch (glyph)
+        {
+            case "\u2715": return "close";
+            case "\U0001F50A": return "speak";
+            case "\u2728": return "wand";
+            case "\U0001F4CC": return "pin";
+            case "\u2922": return "openmain";
+            case "A+": return "aplus";
+            case "A\u2212": return "aminus";
+            case "\U0001F4CB": return "copyword";
+            case "\U0001F4C4": return "copydef";
+            case "\u2606": case "\u2605": return "star";
+            default: return null;
+        }
+    }
+
     IconBtn IBtn(string glyph, Color tint, int x, int y, EventHandler click, string tip)
     {
         var b = new IconBtn();
         b.Text = glyph;
+        b.IconName = PopIcon(glyph);
         b.Tint = tint;
         b.Location = new Point(x, y);
         b.Size = new Size(30, 28);
@@ -560,6 +594,14 @@ class Popup : Form
         b.ForeColor = on ? Color.White : Th.UiText;
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // The first render happens before the popup has its final size, so the labels are
+        // measured again here against the real scroll panel width.
+        try { if (Cur != null) { var r = Cur; Present(r, Anchor, false); } } catch (Exception ex) { Log.Err("popup-shown", ex); }
+    }
+
     public void Present(Result r, Point anchor, bool reposition = true)
     {
         Cur = r;
@@ -581,13 +623,13 @@ class Popup : Form
             AddLines(e.Text);
             if (!string.IsNullOrEmpty(e.Example)) flow.Controls.Add(Mk(e.Example, 10.5f, Dim, FontStyle.Italic, 14));
             flow.Controls.Add(Mk("[" + e.Dict + "]", 8.5f, Dim, FontStyle.Regular, 14));
-            flow.Controls.Add(Sep(W));
+            flow.Controls.Add(Sep(Avail()));
         }
         if (r.Translation != null)
         {
             flow.Controls.Add(Mk("\u2022 " + r.Word, 13f, HeadC, FontStyle.Bold));
             flow.Controls.Add(Mk(r.Translation, 14f, TransC, FontStyle.Regular, 14));
-            flow.Controls.Add(Sep(W));
+            flow.Controls.Add(Sep(Avail()));
         }
         foreach (var d in r.Defs)
         {
@@ -599,7 +641,7 @@ class Popup : Form
         }
         if (r.Examples.Count > 0)
         {
-            flow.Controls.Add(Sep(W));
+            flow.Controls.Add(Sep(Avail()));
             flow.Controls.Add(Mk("Examples", 10.5f, PosC, FontStyle.Bold));
             foreach (var ex in r.Examples)
             {
