@@ -83,6 +83,9 @@ class ResultView : Panel
     Label moreLbl;
     public int Drawn { get { return builtN; } }
     public Action OnMore;
+    // The results are a printed dictionary page: entries separated by a thin rule, no boxes.
+    // The old card form is kept behind HOVERDICT_CARDS=1 so the two can be photographed side by side.
+    public static readonly bool Plain = Environment.GetEnvironmentVariable("HOVERDICT_CARDS") != "1";
     // The check harness builds the rest of the cards on demand, to time what scrolling costs.
     public int FillAll() { if (models != null) AppendCards(models.Count); return builtN; }
 
@@ -374,13 +377,13 @@ class ResultView : Panel
         return res;
     }
 
-    class Sense
+    internal class Sense
     {
         public string Pos = "", Text = "", Example = "", Source = "";
         public List<string> Ar = new List<string>();
     }
 
-    class CardModel
+    internal class CardModel
     {
         public string Head = "", Phonetic = "", HeadAr = "";
         public List<Sense> Senses = new List<Sense>();
@@ -443,7 +446,7 @@ class ResultView : Panel
         return list;
     }
 
-    List<CardModel> Models(Result r)
+    internal static List<CardModel> Models(Result r)
     {
         var order = new List<string>();
         var byHead = new Dictionary<string, CardModel>(StringComparer.OrdinalIgnoreCase);
@@ -504,6 +507,49 @@ class ResultView : Panel
         return row;
     }
 
+    Label Rule()
+    {
+        var l = new Label { AutoSize = false, Width = Math.Max(80, cw), Height = 1, BackColor = Th.Sep, Margin = new Padding(0, 12, 0, 12) };
+        l.MouseWheel += Wheel;
+        return l;
+    }
+
+    // One dictionary entry, printed: headword, then the phonetic and the part of speech on the same
+    // line, then numbered senses with their Arabic underneath, examples in italic, source last.
+    // Arabic is set a size larger than the English so its diacritics stay legible, and the Arabic
+    // line keeps a wider bottom margin so the two never read as one paragraph.
+    void BuildPlainEntry(CardModel m, int maxSenses)
+    {
+        host = flow; cw = W; lbg = Th.Bg;
+        var row = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MaximumSize = new Size(Math.Max(200, cw), 0),
+            BackColor = Th.Bg,
+            Margin = new Padding(0, 4, 0, 6)
+        };
+        row.Controls.Add(Mk(m.Head, 15.5f, HeadC, FontStyle.Bold));
+        if (!string.IsNullOrEmpty(m.Phonetic)) row.Controls.Add(Mk(m.Phonetic, 10.5f, Dim, FontStyle.Regular, 0));
+        var pos = string.Join(", ", m.Senses.Select(x => x.Pos).Where(x => !string.IsNullOrEmpty(x)).Distinct());
+        if (pos.Length > 0) row.Controls.Add(Mk(pos, 10.5f, PosC, FontStyle.Bold, 0));
+        flow.Controls.Add(row);
+        int i = 0;
+        foreach (var sen in m.Senses.Take(maxSenses))
+        {
+            i++;
+            if (!string.IsNullOrEmpty(sen.Text)) flow.Controls.Add(Mk(i + ".  " + sen.Text, 12f, TextC, FontStyle.Regular, 0));
+            foreach (var a in sen.Ar) flow.Controls.Add(Mk(a, 14f, TransC, FontStyle.Regular, 26));
+            if (!string.IsNullOrEmpty(sen.Example)) flow.Controls.Add(Mk("\u201C" + sen.Example + "\u201D", 11f, Dim, FontStyle.Italic, 34));
+        }
+        if (m.Senses.Count > maxSenses)
+            flow.Controls.Add(Mk("+ " + (m.Senses.Count - maxSenses) + " more in the main window", 10f, Dim, FontStyle.Regular, 0));
+        var src = string.Join(" \u00B7 ", m.Sources.Where(x => !string.IsNullOrEmpty(x)).Distinct());
+        if (src.Length > 0) flow.Controls.Add(Mk(src, 9f, Dim, FontStyle.Regular, 0));
+    }
+
     void CardControls(Control card, CardModel m)
     {
         card.Controls.Add(HeadLine(m));
@@ -559,12 +605,20 @@ class ResultView : Panel
             {
                 var m = models[builtN];
                 builtN++; added++;
-                var card = NewCard();
-                host = card; cw = W - 30; lbg = Th.Card;
-                CardControls(card, m);
-                FitCard(card);
-                host = flow; cw = W; lbg = Th.Bg;
-                flow.Controls.Add(card);
+                if (Plain)
+                {
+                    if (added > 1) flow.Controls.Add(Rule());
+                    BuildPlainEntry(m, int.MaxValue);
+                }
+                else
+                {
+                    var card = NewCard();
+                    host = card; cw = W - 30; lbg = Th.Card;
+                    CardControls(card, m);
+                    FitCard(card);
+                    host = flow; cw = W; lbg = Th.Bg;
+                    flow.Controls.Add(card);
+                }
             }
             flow.ResumeLayout(true);
         }
@@ -932,7 +986,7 @@ class MainWindow : Form
     readonly System.Windows.Forms.Timer liveT = new System.Windows.Forms.Timer { Interval = 220 };
     // 220 ms of dead time before anything appears is the pause he feels, so typing now looks up
     // after 30 ms and the first cards are drawn on the spot.
-    readonly System.Windows.Forms.Timer quickT = new System.Windows.Forms.Timer { Interval = 30 };
+    readonly System.Windows.Forms.Timer quickT = new System.Windows.Forms.Timer { Interval = 15 };
     readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
     // The check harness runs both search paths in one build, so the two numbers are comparable:
     // the old 220 ms debounce with the full card build, and the new one.
@@ -2051,6 +2105,25 @@ class MainWindow : Form
                 if (nc > 0) History.Add(w);
                 return;
             }
+        }
+        // The first cards come from the index alone, before the full lookup has finished: he sees
+        // something on the keystroke, not after it.
+        if (!OldSearch)
+        {
+            try
+            {
+                var quick = new Result { Word = w };
+                quick.Offline.AddRange(Dicts.Find(w));
+                if (quick.Offline.Count > 0)
+                {
+                    int qn = view.Render(quick, 3);
+                    Drawn = qn;
+                    MsFirstCard = Environment.TickCount64 - keystrokeAt;
+                    lblCount.Text = qn + (qn == 1 ? " match" : " matches");
+                    Diag.Step("perf: first cards for '" + w + "' at " + MsFirstCard + " ms, index only");
+                }
+            }
+            catch { }
         }
         var swSearch = System.Diagnostics.Stopwatch.StartNew();
         Result r;
