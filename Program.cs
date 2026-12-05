@@ -537,6 +537,9 @@ static class UiCheckRun
                     if (hw == null) Diag.Step("hoverlive: no word under the probes, hover not driven");
                     else
                     {
+                        // Grab keeps the last read for two seconds, and the probe above just filled
+                        // it: wait it out so this hover does the real capture.
+                        for (int i = 0; i < 22; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
                         var sw = System.Diagnostics.Stopwatch.StartNew();
                         var task = app.DoLookupCheck(hit);
                         while (!task.IsCompleted && sw.ElapsedMilliseconds < 45000) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
@@ -549,7 +552,7 @@ static class UiCheckRun
                         {
                             var hb2 = new Bitmap(Math.Max(1, p2.Width), Math.Max(1, p2.Height));
                             p2.DrawToBitmap(hb2, new Rectangle(0, 0, p2.Width, p2.Height));
-                            hb2.Save(png.Replace(".png", "-hoverlive.png"), System.Drawing.Imaging.ImageFormat.Png);
+                            hb2.Save(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(png), "hoverlive-popup.png"), System.Drawing.Imaging.ImageFormat.Png);
                             Diag.Step("hoverlive: popup shot saved");
                         }
                         catch (Exception ex) { Diag.Step("hoverlive: shot failed " + ex.Message); }
@@ -560,6 +563,56 @@ static class UiCheckRun
                 }
                 catch (Exception ex) { Diag.Step("hoverlive failed: " + ex); }
                 finally { try { if (app != null) app.PopForCheck.Hide(); } catch { } }
+            }
+            if (Want("searchtiming"))
+            {
+                // What he feels: the time from the keystroke to the first card on screen, and to the
+                // whole list, for one letter, three letters and a full word, plus a backspace.
+                try
+                {
+                    var tw = System.Diagnostics.Stopwatch.StartNew();
+                    while (Dicts.Busy && tw.ElapsedMilliseconds < 180000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                    Diag.Step("searchtiming: index ready after " + tw.ElapsedMilliseconds + " ms, entries " + Dicts.Count + ", old path=" + MainWindow.OldSearch);
+                    Func<string, string, string> time = (label, q) =>
+                    {
+                        try { w.ClearQuery(); } catch { }
+                        for (int i = 0; i < 6; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        w.TypeQuery(q);
+                        long first = -1, full = -1;
+                        while (sw.ElapsedMilliseconds < 8000)
+                        {
+                            Application.DoEvents();
+                            if (first < 0 && w.Drawn > 0) first = sw.ElapsedMilliseconds;
+                            if (w.SearchDone) { full = sw.ElapsedMilliseconds; break; }
+                            System.Threading.Thread.Sleep(2);
+                        }
+                        long all = -1;
+                        if (full >= 0)
+                        {
+                            var sw2 = System.Diagnostics.Stopwatch.StartNew();
+                            int total = 0;
+                            try { total = w.FillAll(); } catch { }
+                            all = sw2.ElapsedMilliseconds;
+                            Diag.Step("searchtiming: " + label + " '" + q + "' first card " + first + " ms, list ready " + full
+                                + " ms, all " + total + " cards built in " + all + " ms more, app said first " + w.MsFirstCard + " ms");
+                        }
+                        else Diag.Step("searchtiming: " + label + " '" + q + "' never finished");
+                        return first + "|" + full + "|" + all;
+                    };
+                    foreach (var q in new[] { "c", "car", "carburetor" }) time("typed", q);
+                    // Backspace: the same word twice, the second time from memory.
+                    time("repeat", "car");
+                    try
+                    {
+                        var mb = new Bitmap(w.Width, w.Height);
+                        w.DrawToBitmap(mb, new Rectangle(0, 0, w.Width, w.Height));
+                        mb.Save(png.Replace(".png", "-search.png"), System.Drawing.Imaging.ImageFormat.Png);
+                        Diag.Step("searchtiming: shot saved, count line '" + w.CountLine + "'");
+                    }
+                    catch (Exception ex) { Diag.Step("searchtiming: shot failed " + ex.Message); }
+                }
+                catch (Exception ex) { Diag.Step("searchtiming failed: " + ex); }
             }
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("HoverDict " + App.Ver + " ui-check phase=" + phase);
@@ -1467,6 +1520,8 @@ class App : ApplicationContext
         long msHoverLook = swHover.ElapsedMilliseconds;
         Log.Note("hover", "lookup '" + word + "' " + msHoverLook + " ms, entries " + r.Offline.Count + ", defs " + r.Defs.Count + ", phrases " + phrases.Count);
         Log.Note("hover", "timings: shown " + msShow + " ms, capture " + msCap + " ms, lookup " + msHoverLook + " ms, filled " + swH.ElapsedMilliseconds + " ms");
+        Log.Note("hover", "capture split: screen " + Grab.LastShotMs + " ms, prep " + Grab.LastPrepMs + " ms, ocr " + Grab.LastOcrMs
+            + " ms, stopped after engine '" + Grab.LastOcrBreak + "'");
         if (my != gen) return;
         pop.Present(r, p, !pop.UserPinned);
         Diag.Step("perf: hover '" + word + "' lookup " + msHoverLook + " ms, present "
