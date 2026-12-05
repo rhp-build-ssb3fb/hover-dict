@@ -58,7 +58,7 @@ static class Selftest
         Dicts.Roots = s.DictFolders;
 
         // ---- dictionary loading and the disk index cache -------------------------
-        string cacheFile = Path.Combine(Settings.Dir, "index.cache");
+        string cacheFile = Dicts.CacheFilePath;
         bool cacheExisted = File.Exists(cacheFile);
         var sw = Stopwatch.StartNew();
         Dicts.Load();
