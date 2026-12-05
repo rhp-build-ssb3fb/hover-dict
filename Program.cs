@@ -464,13 +464,16 @@ static class UiCheckRun
                     for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                     var pts = new[] { new Point(40, 265), new Point(60, 265), new Point(120, 265), new Point(40, 300), new Point(300, 300) };
                     Ctx got = null;
+                    var swCap = System.Diagnostics.Stopwatch.StartNew();
                     foreach (var pt in pts)
                     {
+                        var swOne = System.Diagnostics.Stopwatch.StartNew();
                         try { got = Grab.WordAt(pt).GetAwaiter().GetResult(); }
                         catch (Exception ex) { Diag.Step("hover: capture threw at " + pt.X + "," + pt.Y + ": " + ex.Message); }
-                        Diag.Step("hover: capture at " + pt.X + "," + pt.Y + " -> " + (got == null ? "nothing" : "'" + got.Word + "' line " + got.Line.Count + " idx " + got.Idx));
+                        Diag.Step("hover: capture at " + pt.X + "," + pt.Y + " -> " + (got == null ? "nothing" : "'" + got.Word + "' line " + got.Line.Count + " idx " + got.Idx) + " in " + swOne.ElapsedMilliseconds + " ms");
                         if (got != null && !string.IsNullOrEmpty(got.Word)) break;
                     }
+                    Diag.Step("hover: capture total " + swCap.ElapsedMilliseconds + " ms");
                     var hw = (got != null && !string.IsNullOrEmpty(Util.Clean(got.Word))) ? Util.Clean(got.Word) : "car";
                     var phrases = new List<string>();
                     if (got != null)
@@ -488,8 +491,11 @@ static class UiCheckRun
                     var hr = Lookup.Run(hw, s, phrases.ToArray()).GetAwaiter().GetResult();
                     Diag.Step("hover: lookup '" + hw + "' " + swh.ElapsedMilliseconds + " ms, entries " + hr.Offline.Count + ", phrases " + phrases.Count);
                     pop2 = new Popup();
+                    var swPres = System.Diagnostics.Stopwatch.StartNew();
                     pop2.Present(hr, new Point(300, 300), true);
                     pop2.Show();
+                    Application.DoEvents();
+                    Diag.Step("hover: popup present+show " + swPres.ElapsedMilliseconds + " ms");
                     for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                     var hb = new Bitmap(pop2.Width, pop2.Height);
                     pop2.DrawToBitmap(hb, new Rectangle(0, 0, pop2.Width, pop2.Height));
@@ -583,6 +589,7 @@ class Popup : Form
     public Action OnOpenMain;
     public Result Cur;
     Settings cfg = new Settings();
+    DateTime cfgAt = DateTime.MinValue;
     public Func<string, Task> OnSearch;
     public Action<double> OnZoom;
     public Action OnSpeak;
@@ -912,7 +919,8 @@ class Popup : Form
     {
         Cur = r;
         Anchor = anchor;
-        try { cfg = Settings.Load(); } catch { }
+        // Present runs on the hover path, so it must not read the settings file twice a hover.
+        if ((DateTime.UtcNow - cfgAt).TotalSeconds > 5) { try { cfg = Settings.Load(); } catch { } cfgAt = DateTime.UtcNow; }
         tr = r.Tr;
         if (!box.Focused) box.Text = r.Word;
         RefreshChips();
@@ -942,7 +950,7 @@ class Popup : Form
             return;
         }
         if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 10.5f, Dim));
-        foreach (var e in r.Offline)
+        foreach (var e in r.Offline.Take(3))
         {
             flow.Controls.Add(Mk("\u2022 " + e.Head, 13f, HeadC, FontStyle.Bold));
             AddLines(e.Text);
@@ -950,6 +958,8 @@ class Popup : Form
             flow.Controls.Add(Mk("[" + e.Dict + "]", 8.5f, Dim, FontStyle.Regular, 14));
             flow.Controls.Add(Sep(Avail()));
         }
+        if (r.Offline.Count > 3)
+            flow.Controls.Add(Mk("+ " + (r.Offline.Count - 3) + " more in the main window", 10f, Dim, FontStyle.Regular, 14));
         if (r.Translation != null)
         {
             flow.Controls.Add(Mk("\u2022 " + r.Word, 13f, HeadC, FontStyle.Bold));
@@ -1338,6 +1348,11 @@ class App : ApplicationContext
     {
         int my = ++gen;
         Ctx c = null;
+        var swH = System.Diagnostics.Stopwatch.StartNew();
+        // Something on screen within a frame or two of the dwell: the word is filled in when the
+        // capture returns, and the card when the lookup does.
+        try { pop.Pinned = false; pop.Present(new Result { Word = "", Loading = true }, p, !pop.UserPinned); } catch (Exception ex) { Log.Err("hover-show", ex); }
+        long msShow = swH.ElapsedMilliseconds;
         Log.Note("hover", "start enabled=" + S.Enabled + " trigger=" + S.Trigger + " ocr=" + S.Ocr + " at " + p.X + "," + p.Y + " entries=" + Dicts.Count + " busy=" + Dicts.Busy);
         try { Grab.Avoid = pop.Visible ? pop.Bounds : Rectangle.Empty; } catch { }
         try { if (S.Ocr) c = await Grab.WordAt(p); } catch (Exception ex) { Log.Err("capture", ex); }
@@ -1351,7 +1366,8 @@ class App : ApplicationContext
             try { if (S.Ocr) c = await Grab.WordAt(p); } catch (Exception ex) { Log.Err("capture", ex); }
             try { Grab.Avoid = Rectangle.Empty; } catch { }
         }
-        if (c == null) { Log.Note("hover", "capture: nothing under " + p.X + "," + p.Y); FlashCapture(); return; }
+        long msCap = swH.ElapsedMilliseconds - msShow;
+        if (c == null) { Log.Note("hover", "capture: nothing under " + p.X + "," + p.Y + " after " + msCap + " ms"); try { pop.Hide(); } catch { } FlashCapture(); return; }
         Log.Note("hover", "capture: '" + c.Word + "' line=" + c.Line.Count + " idx=" + c.Idx);
         var word = Util.Clean(c.Word);
         if (word == null || my != gen) return;
@@ -1377,6 +1393,7 @@ class App : ApplicationContext
         }
         long msHoverLook = swHover.ElapsedMilliseconds;
         Log.Note("hover", "lookup '" + word + "' " + msHoverLook + " ms, entries " + r.Offline.Count + ", defs " + r.Defs.Count + ", phrases " + phrases.Count);
+        Log.Note("hover", "timings: shown " + msShow + " ms, capture " + msCap + " ms, lookup " + msHoverLook + " ms, filled " + swH.ElapsedMilliseconds + " ms");
         if (my != gen) return;
         pop.Present(r, p, !pop.UserPinned);
         Diag.Step("perf: hover '" + word + "' lookup " + msHoverLook + " ms, present "
