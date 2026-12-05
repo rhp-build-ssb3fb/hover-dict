@@ -158,6 +158,73 @@ static class UiCheckRun
                 }
                 catch (Exception ex) { Diag.Step("narrow shot failed: " + ex.Message); }
             }
+            if (Want("pages"))
+            {
+                try
+                {
+                    // The history page: a couple of real lookups so the picture shows the mark column.
+                    History.Add("car"); History.Add("absolutism"); History.Add("car");
+                    try
+                    {
+                        string lang = Vocab.LangOf("absolutism");
+                        VocabStore.SetSaved("absolutism", lang, true);
+                        VocabStore.SetState("absolutism", lang, VocabStore.ToLearn);
+                    }
+                    catch { }
+                    w.ShotPage(1);
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var hb = new Bitmap(w.Width, w.Height);
+                    using (var g3 = Graphics.FromImage(hb)) g3.Clear(Color.FromArgb(30, 33, 40));
+                    w.DrawToBitmap(hb, new Rectangle(0, 0, w.Width, w.Height));
+                    hb.Save(png.Replace(".png", "-history.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("history shot saved");
+                    try { File.AppendAllText(dump, w.DumpHistory()); } catch { }
+                    w.ShotPage(3);
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var st2 = new Bitmap(w.Width, w.Height);
+                    using (var g5 = Graphics.FromImage(st2)) g5.Clear(Color.FromArgb(30, 33, 40));
+                    w.DrawToBitmap(st2, new Rectangle(0, 0, w.Width, w.Height));
+                    st2.Save(png.Replace(".png", "-settings.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("settings shot saved");
+                    try { File.AppendAllText(dump, w.DumpSettings()); } catch { }
+                }
+                catch (Exception ex) { Diag.Step("pages shots failed: " + ex.Message); }
+            }
+            if (Want("mdx"))
+            {
+                try
+                {
+                    string file = Environment.GetEnvironmentVariable("HOVERDICT_MDX");
+                    string word = Environment.GetEnvironmentVariable("HOVERDICT_WORD");
+                    if (string.IsNullOrEmpty(word)) word = "absolutism";
+                    if (!string.IsNullOrEmpty(file) && File.Exists(file))
+                    {
+                        var folder = Path.GetDirectoryName(file);
+                        Dicts.Roots = new List<string> { folder };
+                        try { Dicts.Load(); } catch (Exception ex) { Diag.Step("mdx load threw: " + ex.Message); }
+                        Diag.Step("mdx loaded from " + folder);
+                        foreach (var line in Dicts.ReportLines()) { try { File.AppendAllText(dump, "REPORT " + line + "\r\n"); } catch { } }
+                        try { File.AppendAllText(dump, "MDX entries: " + Dicts.Count + "\r\n"); } catch { }
+                        w.ShotQuery(word);
+                        w.ShotResult();
+                        for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(60); }
+                        var mb = new Bitmap(w.Width, w.Height);
+                        using (var g6 = Graphics.FromImage(mb)) g6.Clear(Color.FromArgb(30, 33, 40));
+                        w.DrawToBitmap(mb, new Rectangle(0, 0, w.Width, w.Height));
+                        mb.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                        Diag.Step("mdx entry shot saved for " + word);
+                        w.ShotPage(2);
+                        for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                        var db = new Bitmap(w.Width, w.Height);
+                        using (var g7 = Graphics.FromImage(db)) g7.Clear(Color.FromArgb(30, 33, 40));
+                        w.DrawToBitmap(db, new Rectangle(0, 0, w.Width, w.Height));
+                        db.Save(png.Replace(".png", "-dicts.png"), System.Drawing.Imaging.ImageFormat.Png);
+                        Diag.Step("dictionary list shot saved");
+                    }
+                    else Diag.Step("mdx phase: no HOVERDICT_MDX file");
+                }
+                catch (Exception ex) { Diag.Step("mdx shot failed: " + ex.Message); }
+            }
             if (Want("layout"))
             {
                 var lb = new System.Text.StringBuilder();
@@ -704,9 +771,7 @@ class Popup : Form
                 var m = FirstMeaning(firstC.Text);
                 if (m.Length > 0) flow.Controls.Add(Mk(m, 12f, Util.IsArabic(m) ? TransC : Body()));
             }
-            scroll.ResumeLayout(true);
-            flow.ResumeLayout(true);
-            PerformLayout();
+            FitToContent(reposition);
             return;
         }
         if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 10.5f, Dim));
@@ -743,6 +808,13 @@ class Popup : Form
             }
         }
         if (n == 0 && !r.Loading) flow.Controls.Add(Mk("No result (offline). Check the connection or add a dictionary.", 10.5f, Dim));
+        FitToContent(reposition);
+    }
+
+    // Size the window to what it actually shows: a short entry gets a short popup, and only a long
+    // one reaches the 560 px limit and scrolls.
+    void FitToContent(bool reposition)
+    {
         flow.ResumeLayout(true);
         var pref = flow.GetPreferredSize(Size.Empty);
         int sh = Math.Min(pref.Height + 4, 560);
@@ -751,10 +823,10 @@ class Popup : Form
         Region = new Region(Round(new Rectangle(0, 0, Width, Height), 12));
         if (reposition)
         {
-            var wa = Screen.FromPoint(anchor).WorkingArea;
-            int x = anchor.X + 16, y = anchor.Y + 22;
-            if (x + Width > wa.Right) x = anchor.X - Width - 16;
-            if (y + Height > wa.Bottom) y = anchor.Y - Height - 16;
+            var wa = Screen.FromPoint(Anchor).WorkingArea;
+            int x = Anchor.X + 16, y = Anchor.Y + 22;
+            if (x + Width > wa.Right) x = Anchor.X - Width - 16;
+            if (y + Height > wa.Bottom) y = Anchor.Y - Height - 16;
             x = Math.Max(wa.Left, x);
             y = Math.Max(wa.Top, y);
             Location = new Point(x, y);
