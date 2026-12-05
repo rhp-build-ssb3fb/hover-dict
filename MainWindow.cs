@@ -600,9 +600,16 @@ class ResultView : Panel
         };
         foreach (var e in r.Offline.OrderByDescending(x => Util.IsArabic(x.Text) ? 1 : 0))
         {
+            // A headword from the headword index whose entry text has not been read yet: the card
+            // shows the word and says the entry is still coming. Once every file is in, a placeholder
+            // has no owner any more, so it makes no card at all - it can never sit on "loading".
+            if (string.IsNullOrEmpty(e.Text) && string.IsNullOrEmpty(e.Dict))
+            {
+                if (!Dicts.Busy) continue;
+                Get(string.IsNullOrEmpty(e.Head) ? r.Word : e.Head).Pending = true;
+                continue;
+            }
             var m = Get(string.IsNullOrEmpty(e.Head) ? r.Word : e.Head);
-            // A headword from the headword index whose entry text has not been read yet.
-            if (string.IsNullOrEmpty(e.Text) && string.IsNullOrEmpty(e.Dict)) { m.Pending = true; continue; }
             if (string.IsNullOrEmpty(m.Phonetic)) m.Phonetic = FirstPhonetic(e.Text);
             var src = e.Dict ?? "";
             if (src.Length > 0 && !m.Sources.Contains(src)) m.Sources.Add(src);
