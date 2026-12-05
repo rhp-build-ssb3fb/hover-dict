@@ -1158,6 +1158,9 @@ class MainWindow : Form
     // after 30 ms and the first cards are drawn on the spot.
     readonly System.Windows.Forms.Timer quickT = new System.Windows.Forms.Timer { Interval = 15 };
     readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
+    // Watches for the moment the load finishes, so the card on screen fills in without him typing again.
+    readonly System.Windows.Forms.Timer loadT = new System.Windows.Forms.Timer { Interval = 500 };
+    bool loadWatched;
     // The check harness runs both search paths in one build, so the two numbers are comparable:
     // the old 220 ms debounce with the full card build, and the new one.
     public static readonly bool OldSearch = Environment.GetEnvironmentVariable("HOVERDICT_OLD_SEARCH") == "1";
@@ -1277,6 +1280,16 @@ class MainWindow : Form
         liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
         quickT.Tick += (o, e) => { quickT.Stop(); DoSearch(true, false); };
         idleT.Tick += (o, e) => { idleT.Stop(); DoSearch(false, false); };
+        loadT.Tick += (o, e) =>
+        {
+            if (Dicts.Busy) { loadWatched = true; return; }
+            if (!loadWatched) return;
+            loadWatched = false;
+            // Everything is in: drop the results built from a partial index and draw the card again.
+            try { global::Lookup.ClearCache(); } catch { }
+            try { recentQ.Clear(); } catch { }
+            if ((box.Text ?? "").Trim().Length > 0) DoSearch(true, false);
+        };
         ApplyMode();
         Th.Changed += old => { Th.Recolor(this, old, Th.Snapshot()); if (hdr != null) hdr.Invalidate(); RebuildTabs(); if (cur != null) view.Render(cur); RefreshStar(); };
         FormClosing += (o, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
@@ -1838,6 +1851,7 @@ class MainWindow : Form
         try
         {
             Select(0);
+        loadT.Start();
             SetBox(q);
             DoSearch(false, false);
             for (int i = 0; i < 80 && cur == null; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
