@@ -165,6 +165,8 @@ static class UiCheckRun
                     for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                     if (wid <= 340)
                     {
+                        try { w.ShotQuery("car"); w.ShotResult(); } catch (Exception ex) { lb.AppendLine("  search failed: " + ex.Message); }
+                        for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                         try
                         {
                             var sb2 = new Bitmap(w.Width, w.Height);
@@ -460,7 +462,11 @@ class Popup : Form
     int Avail()
     {
         int cw = scroll != null && scroll.ClientSize.Width > 60 ? scroll.ClientSize.Width : W - 24;
-        return Math.Max(120, cw - SystemInformation.VerticalScrollBarWidth - 4);
+        // A fixed allowance: the system scrollbar width reads as zero on the build machine,
+        // which left the content a few pixels wider than the panel and brought the
+        // horizontal scrollbar back.
+        int bar = Math.Max(20, SystemInformation.VerticalScrollBarWidth);
+        return Math.Max(120, cw - bar - 6);
     }
 
     Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
