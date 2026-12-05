@@ -69,9 +69,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
           function Run-Test($exe, $out) {
-            $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", $out) -PassThru -NoNewWindow -RedirectStandardOutput ($out + ".out") -RedirectStandardError ($out + ".err")
-            if (-not $p.WaitForExit(180000)) { $p.Kill(); return 124 }
-            return $p.ExitCode
+            & $exe --selftest $out
+            return $LASTEXITCODE
           }
           $a = Run-Test "out1\HoverDict.exe" "$PWD\shots\selftest-1.txt"
           $b = Run-Test "out1\HoverDict.exe" "$PWD\shots\selftest-2.txt"
