@@ -354,29 +354,36 @@ class ResultView : Panel
             host = flow; cw = W; lbg = Th.Bg;
             flow.Controls.Add(card);
         }
-        if (r.Translation != null)
+        // The built-in entry is a card too, built the same way as a dictionary entry, so the list
+        // keeps one shape from the first row to the last instead of cards then a full-width block.
+        if (r.Translation != null || r.Defs.Count > 0 || r.Examples.Count > 0)
         {
-            host.Controls.Add(Mk("\u2022 " + r.Word, 14f, HeadC, FontStyle.Bold));
-            host.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
-            host.Controls.Add(Sep());
-        }
-        foreach (var d in r.Defs)
-        {
-            host.Controls.Add(Mk("[" + d.Pos + "]", 11f, PosC, FontStyle.Bold));
-            host.Controls.Add(Mk(d.Text, 12f, TextC, FontStyle.Regular, 14));
-            AddTr(d.Text, 24);
-            if (!string.IsNullOrEmpty(d.Example)) host.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 14));
-            AddTr(d.Example, 24);
-        }
-        if (r.Examples.Count > 0)
-        {
-            host.Controls.Add(Sep());
-            host.Controls.Add(Mk("Examples", 11f, PosC, FontStyle.Bold));
-            foreach (var ex in r.Examples)
+            var card = NewCard();
+            host = card; cw = W - 30; lbg = Th.Card;
+            if (!string.IsNullOrEmpty(r.Word)) card.Controls.Add(HeadRow(r.Word, ""));
+            if (r.Translation != null) card.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
+            foreach (var d in r.Defs)
             {
-                host.Controls.Add(Mk(ex[0], 11f, TextC, FontStyle.Regular, 8));
-                host.Controls.Add(Mk(ex[1], 11.5f, TransC, FontStyle.Regular, 8));
+                card.Controls.Add(Mk("[" + d.Pos + "]", 11f, PosC, FontStyle.Bold, 14));
+                card.Controls.Add(Mk(d.Text, 12f, TextC, FontStyle.Regular, 24));
+                AddTr(d.Text, 24);
+                if (!string.IsNullOrEmpty(d.Example)) card.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 24));
+                AddTr(d.Example, 24);
             }
+            if (r.Examples.Count > 0)
+            {
+                card.Controls.Add(Sep());
+                card.Controls.Add(Mk("Examples", 11f, PosC, FontStyle.Bold, 14));
+                foreach (var ex in r.Examples)
+                {
+                    card.Controls.Add(Mk(ex[0], 11f, TextC, FontStyle.Regular, 22));
+                    card.Controls.Add(Mk(ex[1], 11.5f, TransC, FontStyle.Regular, 22));
+                }
+            }
+            card.Controls.Add(ActionRow(r.Word ?? "", r.Translation ?? ""));
+            FitCard(card);
+            host = flow; cw = W; lbg = Th.Bg;
+            flow.Controls.Add(card);
         }
         int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
         if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
@@ -1656,13 +1663,15 @@ class MainWindow : Form
         sugBar.SuspendLayout();
         foreach (Control c in sugBar.Controls.Cast<Control>().ToList()) { sugBar.Controls.Remove(c); c.Dispose(); }
         var list = w.Length == 0 ? new List<string>() : Dicts.PrefixWords(w, 8);
-        // Only as many chips as fit: a chip sliced in half by the frame looks broken.
-        int avail = Math.Max(120, sugBar.ClientSize.Width - 20);
+        // Only as many chips as fit across the window: measure against the panel they sit in, not
+        // against the chip bar, which has not been laid out yet when this runs.
+        int frame = pDict.ClientSize.Width > 200 ? pDict.ClientSize.Width : ClientSize.Width;
+        int avail = Math.Max(120, frame - 40);
         int used = 0;
         foreach (var s in list)
         {
             var word = s;
-            int need = TextRenderer.MeasureText(word, sugBar.Font).Width + 24;
+            int need = TextRenderer.MeasureText(word, sugBar.Font).Width + 28;
             if (used + need > avail && used > 0) break;
             used += need;
             var b = new Button { Text = word, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Color.FromArgb(97, 175, 239), Margin = new Padding(4, 2, 0, 2), Height = 28, TabStop = false };
@@ -1743,7 +1752,7 @@ class MainWindow : Form
 
     void BuildDicts()
     {
-        var hint = new Label { Text = "Dictionary files in your dictionaries folder. Supported: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict/.dict.dz), XDXF (.xdxf). You can also drop files or a folder on this window. Babylon .bgl, MDict and SQLite are not supported yet. Add a folder below and HoverDict scans it, including subfolders, and reloads when files change.", Location = new Point(16, 8), Size = new Size(700, 50), ForeColor = Dim };
+        var hint = new Label { Text = "Dictionary files in your dictionaries folder. Supported: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict/.dict.dz), XDXF (.xdxf). You can also drop files or a folder on this window. MDict (.mdx) is read, including files that only encrypt their index; Babylon .bgl and SQLite are not supported yet. Add a folder below and HoverDict scans it, including subfolders, and reloads when files change.", Location = new Point(16, 8), Size = new Size(700, 50), ForeColor = Dim };
         hint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         pDicts.Controls.Add(hint);
         lv.View = View.Details;
@@ -1969,7 +1978,7 @@ class MainWindow : Form
 
     void BuildHist()
     {
-        var top = new Panel { Dock = DockStyle.Top, Height = 62, BackColor = Bg };
+        var top = new Panel { Dock = DockStyle.Top, Height = 100, BackColor = Bg };
         boxh.Location = new Point(16, 14);
         boxh.Size = new Size(340, 30);
         boxh.Font = new Font("Segoe UI", 11f);
@@ -1990,6 +1999,16 @@ class MainWindow : Form
         var expH = Btn("Export history (CSV)...", 200, (o, e) => ExportHistory(), "Export your search history as CSV");
         expH.Location = new Point(704, 12);
         top.Controls.Add(expH);
+        // One click puts a word into the memorisation list the quiz reads. The same button takes it out.
+        var addM = Btn("Add to memorisation", 180, (o, e) => PromoteHist(true), "Put the selected words in the memorisation list (the quiz uses that list)");
+        addM.Location = new Point(16, 54);
+        top.Controls.Add(addM);
+        var delM = Btn("Remove", 100, (o, e) => PromoteHist(false), "Take the selected words out of the memorisation list");
+        delM.Location = new Point(204, 54);
+        top.Controls.Add(delM);
+        var todayM = Btn("Add today's lookups", 180, (o, e) => PromoteToday(), "Put every word you looked up today into the memorisation list, in one click");
+        todayM.Location = new Point(312, 54);
+        top.Controls.Add(todayM);
         lvh.View = View.Details;
         lvh.FullRowSelect = true;
         lvh.BackColor = Field;
@@ -1998,6 +2017,7 @@ class MainWindow : Form
         lvh.Columns.Add("Word", 300);
         lvh.Columns.Add("Times", 80);
         lvh.Columns.Add("Last searched", 200);
+        lvh.Columns.Add("In memorisation", 140);
         lvh.Dock = DockStyle.Fill;
         lvh.Font = new Font("Segoe UI", 11f);
         lvh.DoubleClick += (o, e) => { if (lvh.SelectedItems.Count > 0) Lookup(lvh.SelectedItems[0].Text); };
@@ -2015,8 +2035,77 @@ class MainWindow : Form
             var li = new ListViewItem(it.Word);
             li.SubItems.Add(it.Count.ToString());
             li.SubItems.Add(it.Time.ToString("yyyy-MM-dd HH:mm"));
+            string st = "";
+            try { st = VocabStore.StateOf(it.Word, Vocab.LangOf(it.Word)); } catch { }
+            li.SubItems.Add(st.Length > 0 ? "yes" : "");
             lvh.Items.Add(li);
         }
+    }
+
+    // A lookup is only a lookup; memorising it is a separate, reversible step.
+    void PromoteHist(bool add)
+    {
+        var words = lvh.SelectedItems.Cast<ListViewItem>().Select(x => x.Text).ToList();
+        PromoteWords(words, add);
+    }
+
+    void PromoteToday()
+    {
+        var words = History.Search("").Where(x => x.Time.Date == DateTime.Now.Date).Select(x => x.Word).Distinct().ToList();
+        PromoteWords(words, true);
+    }
+
+    void PromoteWords(List<string> words, bool add)
+    {
+        if (words == null || words.Count == 0) return;
+        foreach (var w in words)
+        {
+            try
+            {
+                string lang = Vocab.LangOf(w);
+                VocabStore.SetSaved(w, lang, add);
+                VocabStore.SetState(w, lang, add ? VocabStore.ToLearn : "");
+            }
+            catch { }
+        }
+        RefreshHist();
+    }
+
+    // Used by the ui-check run to photograph the history and settings pages.
+    public void ShotPage(int i)
+    {
+        Select(i);
+        if (i == 1) RefreshHist();
+        Application.DoEvents();
+    }
+
+    public string DumpHistory()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("history page: " + lvh.Items.Count + " rows, columns: " + string.Join(" | ", lvh.Columns.Cast<ColumnHeader>().Select(c => c.Text)));
+        foreach (ListViewItem li in lvh.Items)
+        {
+            var cells = new List<string>();
+            foreach (ListViewItem.ListViewSubItem s2 in li.SubItems) cells.Add(s2.Text);
+            sb.AppendLine("  " + string.Join(" | ", cells));
+        }
+        return sb.ToString();
+    }
+
+    public string DumpSettings()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("settings page, the four popup controls:");
+        foreach (var c in new Control[] { cbPopFont, nudPopSize, bPopColor, cbPopCompact })
+        {
+            if (c == null) { sb.AppendLine("  MISSING control"); continue; }
+            string val = c is CheckBox ? (((CheckBox)c).Checked ? "checked" : "unchecked")
+                : c is NumericUpDown ? ((NumericUpDown)c).Value.ToString()
+                : c is ComboBox ? ((ComboBox)c).Text
+                : c.Text;
+            sb.AppendLine("  " + c.GetType().Name + " at " + c.Left + "," + c.Top + " size " + c.Width + "x" + c.Height + " value=" + val + " visible=" + c.Visible);
+        }
+        return sb.ToString();
     }
 
     void ExportHistory()
