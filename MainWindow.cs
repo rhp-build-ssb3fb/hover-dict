@@ -638,6 +638,7 @@ class MainWindow : Form
             }
         }
         catch { }
+        Resize += (o, e) => ApplyNarrow();
         var bt = new System.Windows.Forms.Timer { Interval = 900 };
         bt.Tick += (o, e) => { bt.Stop(); SaveBounds(); };
         ResizeEnd += (o, e) => { bt.Stop(); bt.Start(); };
@@ -692,7 +693,9 @@ class MainWindow : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using (var p = new Pen(Th.Accent, 2)) e.Graphics.DrawRectangle(p, 1, 1, Width - 3, Height - 3);
+        using (var po = new Pen(Color.FromArgb(222, 226, 232), 1)) e.Graphics.DrawRectangle(po, 0, 0, Width - 1, Height - 1);
+        using (var pi = new Pen(Color.FromArgb(104, 110, 120), 1)) e.Graphics.DrawRectangle(pi, 1, 1, Width - 3, Height - 3);
+        using (var pb = new Pen(Color.FromArgb(168, 174, 184), 1)) e.Graphics.DrawRectangle(pb, 2, 2, Width - 5, Height - 5);
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -929,11 +932,13 @@ class MainWindow : Form
         Mi(help, "About HoverDict", () => MessageBox.Show("HoverDict v" + App.Ver + "\r\nHover translate dictionary. Works offline.\r\n\r\nData: Wiktionary via kaikki.org (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), Arabic WordNet (CC BY-SA 3.0), CMU Pronouncing Dictionary (BSD), WordNet 3.0.\r\n\r\nData folder: " + Settings.Dir, "About HoverDict"));
         Mi(help, "Keyboard shortcuts", () => MessageBox.Show("Ctrl+Alt+D  read the word under the pointer now\r\nCtrl+T  new tab\r\nCtrl+W  close tab\r\nCtrl+M  compact mode\r\nCtrl+wheel  bigger or smaller text\r\nEsc  close the hover card", "Shortcuts"));
 
-        flow.Controls.Add(MenuBtn("File", 44, (o, e) => ShowMenu((Control)o, file), "File menu"));
-        flow.Controls.Add(MenuBtn("Edit", 44, (o, e) => ShowMenu((Control)o, edit), "Edit menu"));
-        flow.Controls.Add(MenuBtn("View", 46, (o, e) => ShowMenu((Control)o, view), "View menu"));
-        flow.Controls.Add(MenuBtn("Tools", 48, (o, e) => ShowMenu((Control)o, tools), "Tools menu"));
-        flow.Controls.Add(MenuBtn("Help", 44, (o, e) => ShowMenu((Control)o, help), "Help menu"));
+        menuBtns.Clear();
+        menuBtns.Add(MenuBtn("File", 44, (o, e) => ShowMenu((Control)o, file), "File menu: new tab, close tab, export or import your word list, exit"));
+        menuBtns.Add(MenuBtn("Edit", 44, (o, e) => ShowMenu((Control)o, edit), "Edit menu: copy the word or the definition, clear the search box, clear the history"));
+        menuBtns.Add(MenuBtn("View", 46, (o, e) => ShowMenu((Control)o, view), "View menu: full or compact mode, theme, bigger or smaller text"));
+        menuBtns.Add(MenuBtn("Tools", 48, (o, e) => ShowMenu((Control)o, tools), "Tools menu: diagnostics, pause hover, dictionaries, packs"));
+        menuBtns.Add(MenuBtn("Help", 44, (o, e) => ShowMenu((Control)o, help), "Help menu: About and keyboard shortcuts"));
+        foreach (var mb in menuBtns) flow.Controls.Add(mb);
 
         var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 300, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, BackColor = Side, Padding = new Padding(0, 2, 6, 0) };
         var bMin = MenuBtn("\u2013", 30, (o, e) => WindowState = FormWindowState.Minimized, "Minimize");
@@ -946,11 +951,34 @@ class MainWindow : Form
         right.Controls.Add(MenuBtn("\u2699", 26, (o, e) => Select(3), "Settings"));
         right.Controls.Add(MenuBtn("\u2728", 26, (o, e) => { if (HoverToggle != null) HoverToggle(); }, "Turn hover translation on or off (the wand)"));
         right.Controls.Add(MenuBtn("\u2605", 26, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites"));
+        right.Controls.Add(MenuBtn("\u25BE", 22, (o, e) => { tb.Visible = !tb.Visible; }, "Hide or show the icon toolbar under this bar"));
         right.Controls.Add(btnMode);
         menuBar.Controls.Add(right);
     }
 
     public Action HoverToggle;
+
+    bool narrowApplied;
+    readonly List<Button> menuBtns = new List<Button>();
+    static readonly string[] MenuNames = { "File", "Edit", "View", "Tools", "Help" };
+    static readonly string[] MenuIcons = { "\u2261", "\u270E", "\u25A3", "\u2692", "?" };
+    static readonly int[] MenuWide = { 44, 44, 46, 48, 44 };
+
+    void ApplyNarrow()
+    {
+        try
+        {
+            bool n = ClientSize.Width < 640;
+            if (n == narrowApplied || menuBtns.Count == 0) return;
+            narrowApplied = n;
+            for (int i = 0; i < menuBtns.Count && i < MenuNames.Length; i++)
+            {
+                menuBtns[i].Text = n ? MenuIcons[i] : MenuNames[i];
+                menuBtns[i].Width = n ? 26 : MenuWide[i];
+            }
+        }
+        catch { }
+    }
 
     static string PlainText(Result r)
     {
