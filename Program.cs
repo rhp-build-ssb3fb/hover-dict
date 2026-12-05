@@ -149,6 +149,8 @@ class Popup : Form
         IBtn("\u2922", Col(34, 148, 138), W - 166, 36, (o, e) => { if (OnOpenMain != null) OnOpenMain(); }, "Open in the main window");
         IBtn("A+", Col(92, 104, 126), W - 200, 36, (o, e) => SetZoom(Zoom + 0.1), "Bigger text (Ctrl + wheel)");
         IBtn("A\u2212", Col(92, 104, 126), W - 234, 36, (o, e) => SetZoom(Zoom - 0.1), "Smaller text (Ctrl + wheel)");
+        IBtn("\U0001F4CB", Col(52, 140, 128), W - 268, 36, (o, e) => { try { if (Cur != null && !string.IsNullOrEmpty(Cur.Word)) Clipboard.SetText(Cur.Word); } catch { } }, "Copy the word");
+        IBtn("\U0001F4C4", Col(96, 116, 140), W - 302, 36, (o, e) => { try { var t = Plain(Cur); if (t != null) Clipboard.SetText(t); } catch { } }, "Copy the definition");
         foreach (Control hc in head.Controls)
         {
             var hb = hc as Button;
@@ -180,6 +182,7 @@ class Popup : Form
         KeyDown += (o, e) =>
         {
             if (e.KeyCode == Keys.Escape) Hide();
+            else if (e.Control && e.KeyCode == Keys.C) { e.SuppressKeyPress = true; try { if (Cur != null && !string.IsNullOrEmpty(Cur.Word)) Clipboard.SetText(Cur.Word); } catch { } }
             else if (e.Control && (e.KeyCode == Keys.Oemplus || e.KeyCode == Keys.Add)) SetZoom(Zoom + 0.15);
             else if (e.Control && (e.KeyCode == Keys.OemMinus || e.KeyCode == Keys.Subtract)) SetZoom(Zoom - 0.15);
         };
@@ -198,6 +201,17 @@ class Popup : Form
     }
 
     static Color Col(int r, int g, int b) { return Color.FromArgb(r, g, b); }
+
+    static string Plain(Result r)
+    {
+        if (r == null) return null;
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrEmpty(r.Word)) sb.AppendLine(r.Word);
+        if (!string.IsNullOrEmpty(r.Translation)) sb.AppendLine(r.Translation);
+        foreach (var e in r.Offline.Take(4)) if (e != null && !string.IsNullOrEmpty(e.Text)) sb.AppendLine(e.Text);
+        var t = sb.ToString().Trim();
+        return t.Length == 0 ? null : t;
+    }
 
     IconBtn IBtn(string glyph, Color tint, int x, int y, EventHandler click, string tip)
     {
@@ -607,6 +621,64 @@ class App : ApplicationContext
         }
     }
 
+    void FlashCapture()
+    {
+        try
+        {
+            if (!S.ShowCaptureBox) return;
+            var r = Grab.LastRect;
+            if (r.Width < 8 || r.Height < 8) return;
+            ControlPaint.DrawReversibleFrame(r, Color.White, FrameStyle.Dashed);
+            var t = new System.Windows.Forms.Timer { Interval = 600 };
+            t.Tick += (o, e) => { t.Stop(); t.Dispose(); try { ControlPaint.DrawReversibleFrame(r, Color.White, FrameStyle.Dashed); } catch { } };
+            t.Start();
+        }
+        catch { }
+    }
+
+    void ExportCsv()
+    {
+        try
+        {
+            var all = VocabStore.All();
+            var d = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "hoverdict-saved-words.csv" };
+            if (d.ShowDialog() != DialogResult.OK) return;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("word,state,definition,lang,added");
+            foreach (var v in all)
+            {
+                var def = (v.Def ?? "").Replace("\"", "\"\"").Replace("\r", " ").Replace("\n", " ");
+                sb.AppendLine("\"" + (v.Word ?? "").Replace("\"", "\"\"") + "\",\"" + (v.State ?? "") + "\",\"" + def + "\",\"" + (v.Lang ?? "") + "\"," + v.Added);
+            }
+            File.WriteAllText(d.FileName, sb.ToString(), new System.Text.UTF8Encoding(true));
+            MessageBox.Show("Exported " + all.Count + " words.");
+        }
+        catch (Exception ex) { Log.Err("export", ex); MessageBox.Show("Export failed: " + ex.Message); }
+    }
+
+    void ImportList()
+    {
+        try
+        {
+            var d = new OpenFileDialog { Filter = "Word list (*.txt;*.csv)|*.txt;*.csv|All files (*.*)|*.*" };
+            if (d.ShowDialog() != DialogResult.OK) return;
+            int n = 0;
+            foreach (var raw in File.ReadAllLines(d.FileName))
+            {
+                var w = raw.Trim();
+                if (w.Length == 0) continue;
+                if (w.IndexOf(',') > 0) w = w.Split(',')[0].Trim().Trim('"');
+                if (w.Length < 2 || w.Length > 40) continue;
+                if (VocabStore.IsSaved(w)) continue;
+                VocabStore.SetSaved(w, null, true);
+                n++;
+            }
+            MessageBox.Show("Added " + n + " words to the saved list.");
+            if (win != null) win.RefreshStates();
+        }
+        catch (Exception ex) { Log.Err("import", ex); MessageBox.Show("Import failed: " + ex.Message); }
+    }
+
     bool TriggerDown()
     {
         switch (S.Trigger)
@@ -621,10 +693,15 @@ class App : ApplicationContext
     static double Dist(Point a, Point b) { return Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y)); }
 
     bool lastLmb;
+    DateTime pauseUntil = DateTime.MinValue;
+    bool lastHot;
 
     void Tick()
     {
         var p = Cursor.Position;
+        bool hot = (GetAsyncKeyState(0x11) & 0x8000) != 0 && (GetAsyncKeyState(0x12) & 0x8000) != 0 && (GetAsyncKeyState(0x44) & 0x8000) != 0;
+        bool hotNow = hot && !lastHot;
+        lastHot = hot;
         bool lmb = (GetAsyncKeyState(0x01) & 0x8000) != 0;
         bool click = lmb && !lastLmb;
         lastLmb = lmb;
@@ -641,6 +718,8 @@ class App : ApplicationContext
             }
         }
         if (!S.Enabled) return;
+        if (DateTime.UtcNow < pauseUntil) return;
+        if (hotNow) { fired = true; var _q = DoLookup(p); return; }
         if (Dist(p, last) > 3) { last = p; since = DateTime.UtcNow; fired = false; return; }
         if (fired) return;
         if (pop.Visible && pop.Bounds.Contains(p) && S.Trigger == "none") return;
@@ -655,7 +734,7 @@ class App : ApplicationContext
         int my = ++gen;
         Ctx c = null;
         try { Grab.Avoid = pop.Visible ? pop.Bounds : Rectangle.Empty; } catch { }
-        try { if (S.Ocr) c = await Grab.WordAt(p); } catch { }
+        try { if (S.Ocr) c = await Grab.WordAt(p); } catch (Exception ex) { Log.Err("capture", ex); }
         try { Grab.Avoid = Rectangle.Empty; } catch { }
         if (c == null && Dist(Cursor.Position, p) <= 4)
         {
@@ -663,10 +742,10 @@ class App : ApplicationContext
             await Task.Delay(160);
             if (my != gen || Dist(Cursor.Position, p) > 4) return;
             try { Grab.Avoid = pop.Visible ? pop.Bounds : Rectangle.Empty; } catch { }
-            try { if (S.Ocr) c = await Grab.WordAt(p); } catch { }
+            try { if (S.Ocr) c = await Grab.WordAt(p); } catch (Exception ex) { Log.Err("capture", ex); }
             try { Grab.Avoid = Rectangle.Empty; } catch { }
         }
-        if (c == null) return;
+        if (c == null) { FlashCapture(); return; }
         var word = Util.Clean(c.Word);
         if (word == null || my != gen) return;
         var phrases = new List<string>();
@@ -810,6 +889,20 @@ class App : ApplicationContext
         openMain.Font = new Font(openMain.Font, FontStyle.Bold);
         m.Items.Add(openMain);
         m.Items.Add(Radio("Enabled", S.Enabled, () => S.Enabled = !S.Enabled));
+        if (DateTime.UtcNow < pauseUntil)
+        {
+            var res = new ToolStripMenuItem("Hover paused - resume now");
+            res.Click += (o, e) => { pauseUntil = DateTime.MinValue; Rebuild(); };
+            m.Items.Add(res);
+        }
+        else
+        {
+            var pause = new ToolStripMenuItem("Pause hover");
+            pause.DropDownItems.Add(new ToolStripMenuItem("10 minutes", null, (o, e) => { pauseUntil = DateTime.UtcNow.AddMinutes(10); Rebuild(); }));
+            pause.DropDownItems.Add(new ToolStripMenuItem("30 minutes", null, (o, e) => { pauseUntil = DateTime.UtcNow.AddMinutes(30); Rebuild(); }));
+            pause.DropDownItems.Add(new ToolStripMenuItem("1 hour", null, (o, e) => { pauseUntil = DateTime.UtcNow.AddHours(1); Rebuild(); }));
+            m.Items.Add(pause);
+        }
         var trig = new ToolStripMenuItem("Trigger key");
         trig.DropDownItems.Add(Radio("Hold Ctrl", S.Trigger == "ctrl", () => S.Trigger = "ctrl"));
         trig.DropDownItems.Add(Radio("Hold Alt", S.Trigger == "alt", () => S.Trigger = "alt"));
@@ -842,6 +935,26 @@ class App : ApplicationContext
             if (File.Exists(f)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f) { UseShellExecute = true });
         };
         m.Items.Add(saved);
+        var exp = new ToolStripMenuItem("Export saved words to CSV...");
+        exp.Click += (o, e) => ExportCsv();
+        m.Items.Add(exp);
+        var imp = new ToolStripMenuItem("Import a word list...");
+        imp.Click += (o, e) => ImportList();
+        m.Items.Add(imp);
+        var clr = new ToolStripMenuItem("Clear lookup history");
+        clr.Click += (o, e) =>
+        {
+            if (MessageBox.Show("Clear the lookup history?", "HoverDict", MessageBoxButtons.YesNo) == DialogResult.Yes)
+            {
+                History.Clear();
+                if (win != null) win.RefreshStates();
+                Rebuild();
+            }
+        };
+        m.Items.Add(clr);
+        var diag = new ToolStripMenuItem("Diagnostics...");
+        diag.Click += (o, e) => { try { var f = new DiagForm(S); f.Show(); } catch (Exception ex) { Log.Err("diagnostics", ex); } };
+        m.Items.Add(diag);
         m.Items.Add(Radio("Look up copied text (clipboard popup)", S.ClipWatch, () => { S.ClipWatch = !S.ClipWatch; clipInit = false; }));
         var rem = new ToolStripMenuItem("Word reminder (from favourites)");
         foreach (var mins in new[] { 0, 30, 60, 120, 240 })
@@ -878,5 +991,110 @@ class App : ApplicationContext
         exit.Click += (o, e) => { tray.Visible = false; Application.Exit(); };
         m.Items.Add(exit);
         tray.ContextMenuStrip = m;
+        try
+        {
+            var st = !S.Enabled ? "hover off" : (DateTime.UtcNow < pauseUntil ? "paused" : "hover on");
+            var tip = "HoverDict v" + Ver + " - " + st + " - " + Dicts.Count + " entries";
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        }
+        catch { }
     }
+}
+
+class DiagForm : Form
+{
+    readonly Settings S;
+    readonly TextBox txt = new TextBox();
+    readonly CheckBox cb = new CheckBox();
+    string extra = "";
+
+    public DiagForm(Settings s)
+    {
+        S = s;
+        Text = "HoverDict diagnostics";
+        Size = new Size(720, 560);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = Color.FromArgb(30, 33, 40);
+        ForeColor = Color.White;
+        Font = new Font("Segoe UI", 10f);
+        txt.Multiline = true;
+        txt.ReadOnly = true;
+        txt.ScrollBars = ScrollBars.Vertical;
+        txt.Dock = DockStyle.Fill;
+        txt.BackColor = Color.FromArgb(24, 26, 32);
+        txt.ForeColor = Color.White;
+        txt.BorderStyle = BorderStyle.None;
+        txt.Font = new Font("Consolas", 10f);
+        var bar = new Panel { Dock = DockStyle.Bottom, Height = 84, BackColor = Color.FromArgb(38, 42, 51) };
+        cb.Text = "Show the capture area when nothing is read";
+        cb.Location = new Point(10, 8);
+        cb.Size = new Size(420, 24);
+        cb.ForeColor = Color.White;
+        cb.Checked = S.ShowCaptureBox;
+        cb.CheckedChanged += (o, e) => { S.ShowCaptureBox = cb.Checked; S.Save(); };
+        bar.Controls.Add(cb);
+        bar.Controls.Add(Mk("Test capture now", 10, (o, e) => Test()));
+        bar.Controls.Add(Mk("Copy report", 160, (o, e) => { try { Clipboard.SetText(txt.Text); } catch { } }));
+        bar.Controls.Add(Mk("Open log", 310, (o, e) => Open(Log.FilePath)));
+        bar.Controls.Add(Mk("Open data folder", 460, (o, e) => Open(Settings.Dir)));
+        Controls.Add(txt);
+        Controls.Add(bar);
+        Fill();
+    }
+
+    static Button Mk(string t, int x, EventHandler h)
+    {
+        var b = new Button { Text = t, Location = new Point(x, 42), Size = new Size(142, 30), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(52, 120, 246) };
+        b.FlatAppearance.BorderSize = 0;
+        b.Click += h;
+        return b;
+    }
+
+    static void Open(string p)
+    {
+        try
+        {
+            if (!File.Exists(p)) { MessageBox.Show("Nothing there yet:\r\n" + p); return; }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(p) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    async void Test()
+    {
+        try
+        {
+            var p = Cursor.Position;
+            extra += "\r\n--- test capture at " + p.X + "," + p.Y + " ---\r\n";
+            txt.Text = Report() + extra;
+            var c = await Grab.WordAt(p);
+            extra += c == null
+                ? "nothing read (area " + Grab.LastRect.Width + "x" + Grab.LastRect.Height + ")\r\n"
+                : "word: " + c.Word + "\r\nline: " + string.Join(" ", c.Line) + "\r\n";
+            txt.Text = Report() + extra;
+        }
+        catch (Exception ex)
+        {
+            extra += "test failed: " + ex.Message + "\r\n";
+            txt.Text = Report() + extra;
+        }
+    }
+
+    string Report()
+    {
+        var sb = new System.Text.StringBuilder();
+        var langs = Grab.EngineLangs();
+        sb.AppendLine("HoverDict v" + App.Ver);
+        sb.AppendLine("Screen text reader languages: " + (langs.Count == 0 ? "(none installed - Windows language pack missing)" : string.Join(", ", langs)));
+        sb.AppendLine("Dictionary entries: " + Dicts.Count);
+        sb.AppendLine("Saved words: " + VocabStore.All().Count);
+        sb.AppendLine("Hover: " + (S.Enabled ? "on" : "off") + ", trigger " + S.Trigger + ", delay " + S.DwellMs + " ms, OCR " + (S.Ocr ? "on" : "off"));
+        sb.AppendLine("Last capture: " + (Grab.LastAt == DateTime.MinValue ? "none yet" : Grab.LastAt.ToString("HH:mm:ss") + "  word \"" + Grab.LastWord + "\"  area " + Grab.LastRect.Width + "x" + Grab.LastRect.Height));
+        sb.AppendLine("Last line read: " + (string.IsNullOrEmpty(Grab.LastText) ? "-" : Grab.LastText));
+        sb.AppendLine("Settings: " + Path.Combine(Settings.Dir, "settings.json"));
+        sb.AppendLine("Log: " + Log.FilePath + (string.IsNullOrEmpty(Log.Last) ? "" : "   last: " + Log.Last));
+        return sb.ToString();
+    }
+
+    void Fill() { txt.Text = Report(); }
 }
