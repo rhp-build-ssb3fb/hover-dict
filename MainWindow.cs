@@ -1765,6 +1765,7 @@ class MainWindow : Form
             int extra = Math.Max(0, hint.Height - 44);
             lv.Top = 60 + extra;
             lv.Height = Math.Max(120, 220 - extra);
+            lv.Width = Math.Max(400, pDicts.ClientSize.Width - 32);
         };
         fitHint();
         pDicts.Resize += (s2, e2) => fitHint();
