@@ -690,7 +690,7 @@ class ResultView : Panel
         {
             // The headword is known and the entry text is still being read. Say so quietly instead of
             // showing an empty entry or claiming there is no result.
-            flow.Controls.Add(Mk(Dicts.EmptyLine(m.Pending), 10.5f, Dim, FontStyle.Italic, 2));
+            flow.Controls.Add(Mk(Dicts.EmptyLine(), 10.5f, Dim, FontStyle.Italic, 2));
             return;
         }
         int i = 0;
@@ -712,7 +712,7 @@ class ResultView : Panel
         card.Controls.Add(HeadLine(m));
         if (m.Senses.Count == 0 && string.IsNullOrEmpty(m.HeadAr))
         {
-            card.Controls.Add(Mk(Dicts.EmptyLine(m.Pending), 10f, Dim, FontStyle.Italic, 2));
+            card.Controls.Add(Mk(Dicts.EmptyLine(), 10f, Dim, FontStyle.Italic, 2));
             return;
         }
         string ar = !string.IsNullOrEmpty(m.HeadAr) ? m.HeadAr : m.Senses.SelectMany(x => x.Ar).FirstOrDefault();
