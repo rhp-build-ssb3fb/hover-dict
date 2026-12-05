@@ -261,6 +261,286 @@ class ResultView : Panel
     }
 }
 
+class PackInfo
+{
+    public string Id = "", Name = "", Version = "", Licence = "", Lang = "", Kinds = "", Note = "", Url = "", Sha256 = "", Type = "hdpack";
+    public long Size;
+}
+
+class PackManager : Form
+{
+    const string CatalogUrl = "https://github.com/rhp-build-ssb3fb/hover-dict/releases/download/packs/index.json";
+    static readonly System.Net.Http.HttpClient http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+    readonly ListView lv = new ListView();
+    readonly Label status = new Label(), note = new Label();
+    readonly ProgressBar pb = new ProgressBar();
+    readonly Button bGet = new Button(), bDel = new Button(), bRef = new Button(), bClose = new Button();
+    readonly List<PackInfo> cat = new List<PackInfo>();
+    readonly Action reload;
+    bool busy;
+
+    static string Str(System.Text.Json.JsonElement e, string k)
+    {
+        System.Text.Json.JsonElement v;
+        if (!e.TryGetProperty(k, out v)) return "";
+        if (v.ValueKind == System.Text.Json.JsonValueKind.String) return v.GetString() ?? "";
+        if (v.ValueKind == System.Text.Json.JsonValueKind.Array) return string.Join(",", v.EnumerateArray().Select(x => x.ToString()));
+        return v.ToString();
+    }
+
+    static PackInfo FromJson(System.Text.Json.JsonElement e)
+    {
+        var p = new PackInfo { Id = Str(e, "id"), Name = Str(e, "name"), Version = Str(e, "version"), Licence = Str(e, "licence"), Lang = Str(e, "lang"), Kinds = Str(e, "kinds"), Note = Str(e, "licence_note"), Url = Str(e, "url"), Sha256 = Str(e, "sha256"), Type = Str(e, "type") };
+        if (p.Type.Length == 0) p.Type = "hdpack";
+        long sz;
+        long.TryParse(Str(e, "size"), out sz);
+        p.Size = sz;
+        return p;
+    }
+
+    public PackManager(Action reload)
+    {
+        this.reload = reload;
+        Text = "Pack manager";
+        Size = new Size(940, 560);
+        MinimumSize = new Size(700, 420);
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = Th.Bg;
+        ForeColor = Th.UiText;
+        Font = new Font("Segoe UI", 10f);
+        var hint = new Label { Text = "Optional dictionary packs. Each pack is one folder you can install, update or delete. Packs live in %APPDATA%\\VidLingoDictionaries\\packs and are shared with VidLingo.", Dock = DockStyle.Top, Height = 48, Padding = new Padding(12, 10, 12, 0), ForeColor = Th.Dim };
+        lv.View = View.Details;
+        lv.FullRowSelect = true;
+        lv.HideSelection = false;
+        lv.MultiSelect = false;
+        lv.BackColor = Th.Field;
+        lv.ForeColor = Th.UiText;
+        lv.BorderStyle = BorderStyle.None;
+        lv.Columns.Add("Pack", 300);
+        lv.Columns.Add("Language", 70);
+        lv.Columns.Add("Contents", 110);
+        lv.Columns.Add("Licence", 110);
+        lv.Columns.Add("Installed", 90);
+        lv.Columns.Add("Available", 90);
+        lv.Columns.Add("Size", 70);
+        lv.Columns.Add("Status", 110);
+        lv.Dock = DockStyle.Fill;
+        lv.SelectedIndexChanged += (o, e) => OnSel();
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 130, BackColor = Th.Bg };
+        note.Location = new Point(12, 6);
+        note.Size = new Size(880, 50);
+        note.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        note.ForeColor = Th.Dim;
+        pb.Location = new Point(12, 58);
+        pb.Size = new Size(880, 10);
+        pb.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        status.Location = new Point(12, 70);
+        status.Size = new Size(880, 22);
+        status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        status.ForeColor = Th.Dim;
+        Action<Button, string, int, int> setup = (b, t, x, w) =>
+        {
+            b.Text = t; b.Location = new Point(x, 94); b.Size = new Size(w, 30);
+            b.FlatStyle = FlatStyle.Flat; b.BackColor = Th.Field; b.ForeColor = Th.UiText;
+            b.FlatAppearance.BorderColor = Th.Sep;
+        };
+        setup(bGet, "Download / Update", 12, 170);
+        setup(bDel, "Delete", 192, 100);
+        setup(bRef, "Refresh list", 302, 120);
+        setup(bClose, "Close", 432, 100);
+        bGet.Click += (o, e) => { var _ = Install(); };
+        bDel.Click += (o, e) => Delete();
+        bRef.Click += (o, e) => { var _ = LoadCatalog(); };
+        bClose.Click += (o, e) => Close();
+        bottom.Controls.AddRange(new Control[] { note, pb, status, bGet, bDel, bRef, bClose });
+        Controls.Add(lv);
+        Controls.Add(bottom);
+        Controls.Add(hint);
+        bDel.Enabled = false;
+        bGet.Enabled = false;
+        cat.Add(new PackInfo
+        {
+            Id = "koreader-en-ar",
+            Name = "English to Arabic with inflected forms (koreader-dicts, StarDict)",
+            Version = "2026.09.11",
+            Url = "https://github.com/DanielGregorini/koreader-dicts/releases/latest/download/en-ar.zip",
+            Size = 12266650,
+            Licence = "CC-BY-SA-4.0",
+            Lang = "en-ar",
+            Kinds = "words",
+            Type = "upstream-zip",
+            Note = "Compiled by koreader-dicts from Arabic WordNet, WordNet 3.0 and English Wiktionary (CC BY-SA 4.0 and the WordNet licence). Mostly overlaps the bundled data but also finds inflected forms (took, taken)."
+        });
+        Shown += (o, e) => { Refresh(); var _ = LoadCatalog(); };
+    }
+
+    Dictionary<string, PackInfo> Installed()
+    {
+        var res = new Dictionary<string, PackInfo>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (!Directory.Exists(Dicts.PackRoot)) return res;
+            foreach (var dir in Directory.GetDirectories(Dicts.PackRoot))
+            {
+                var p = new PackInfo { Id = Path.GetFileName(dir), Name = Path.GetFileName(dir), Version = "?" };
+                var mf = Path.Combine(dir, "manifest.json");
+                try
+                {
+                    if (File.Exists(mf))
+                        using (var d = System.Text.Json.JsonDocument.Parse(File.ReadAllText(mf)))
+                        {
+                            var r = d.RootElement;
+                            var n = Str(r, "name"); if (n.Length > 0) p.Name = n;
+                            var v = Str(r, "version"); if (v.Length > 0) p.Version = v;
+                            p.Licence = Str(r, "licence"); p.Lang = Str(r, "lang"); p.Note = Str(r, "licence_note");
+                        }
+                }
+                catch { }
+                res[p.Id] = p;
+            }
+        }
+        catch { }
+        return res;
+    }
+
+    static string Mb(long b) { return b <= 0 ? "" : (b / 1048576.0).ToString("0.0") + " MB"; }
+
+    void Refresh()
+    {
+        var inst = Installed();
+        lv.Items.Clear();
+        foreach (var c in cat)
+        {
+            PackInfo i;
+            bool have = inst.TryGetValue(c.Id, out i);
+            string st = !have ? "Not installed" : (i.Version == c.Version ? "Up to date" : "Update available");
+            var it = new ListViewItem(new[] { c.Name, c.Lang, c.Kinds, c.Licence, have ? i.Version : "", c.Version, Mb(c.Size), st }) { Tag = c };
+            lv.Items.Add(it);
+        }
+        foreach (var kv in inst)
+            if (!cat.Any(c => string.Equals(c.Id, kv.Key, StringComparison.OrdinalIgnoreCase)))
+                lv.Items.Add(new ListViewItem(new[] { kv.Value.Name, kv.Value.Lang, "", kv.Value.Licence, kv.Value.Version, "", "", "Installed" }) { Tag = kv.Value });
+        OnSel();
+    }
+
+    PackInfo Sel() { return lv.SelectedItems.Count > 0 ? lv.SelectedItems[0].Tag as PackInfo : null; }
+
+    void OnSel()
+    {
+        var s = Sel();
+        var inst = Installed();
+        bool have = s != null && inst.ContainsKey(s.Id);
+        bGet.Enabled = !busy && s != null && !string.IsNullOrEmpty(s.Url);
+        bDel.Enabled = !busy && have;
+        note.Text = s == null ? "" : (s.Name + "\r\nLicence: " + s.Licence + (s.Note.Length > 0 ? "\r\n" + s.Note : ""));
+    }
+
+    async System.Threading.Tasks.Task LoadCatalog()
+    {
+        status.Text = "Loading the pack list...";
+        try
+        {
+            var js = await http.GetStringAsync(CatalogUrl);
+            using (var d = System.Text.Json.JsonDocument.Parse(js))
+            {
+                var root = d.RootElement;
+                var arr = root.ValueKind == System.Text.Json.JsonValueKind.Array ? root : (root.TryGetProperty("packs", out var pk) ? pk : root);
+                if (arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var e in arr.EnumerateArray())
+                    {
+                        var p = FromJson(e);
+                        if (p.Id.Length == 0) continue;
+                        cat.RemoveAll(x => string.Equals(x.Id, p.Id, StringComparison.OrdinalIgnoreCase));
+                        cat.Add(p);
+                    }
+            }
+            status.Text = "Pack list updated.";
+        }
+        catch { status.Text = "Could not reach the pack list (offline?). Showing the built-in list and installed packs."; }
+        Refresh();
+    }
+
+    async System.Threading.Tasks.Task Install()
+    {
+        var s = Sel();
+        if (s == null || busy || string.IsNullOrEmpty(s.Url)) return;
+        if (s.Licence.StartsWith("GPL", StringComparison.OrdinalIgnoreCase) || s.Licence.StartsWith("AGPL", StringComparison.OrdinalIgnoreCase))
+        {
+            var ok = MessageBox.Show(this, s.Name + "\r\n\r\nLicence: " + s.Licence + "\r\n" + s.Note + "\r\n\r\nInstall this pack?", "Licence notice", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+            if (ok != DialogResult.OK) return;
+        }
+        busy = true; OnSel();
+        string tmp = Path.Combine(Path.GetTempPath(), "hd-pack-" + Guid.NewGuid().ToString("N"));
+        string zip = tmp + ".zip";
+        try
+        {
+            using (var resp = await http.GetAsync(s.Url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead))
+            {
+                resp.EnsureSuccessStatusCode();
+                long total = resp.Content.Headers.ContentLength ?? s.Size;
+                using (var src = await resp.Content.ReadAsStreamAsync())
+                using (var dst = File.Create(zip))
+                {
+                    var buf = new byte[81920];
+                    long got = 0;
+                    int n;
+                    while ((n = await src.ReadAsync(buf, 0, buf.Length)) > 0)
+                    {
+                        await dst.WriteAsync(buf, 0, n);
+                        got += n;
+                        if (total > 0) pb.Value = (int)Math.Min(100, got * 100 / total);
+                        status.Text = "Downloading " + s.Name + ": " + Mb(got) + (total > 0 ? " of " + Mb(total) : "");
+                    }
+                }
+            }
+            status.Text = "Installing...";
+            if (s.Sha256.Length > 0)
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var fs = File.OpenRead(zip))
+                {
+                    var h = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+                    if (h != s.Sha256.ToLowerInvariant()) throw new Exception("checksum mismatch, the download is damaged");
+                }
+            }
+            System.IO.Compression.ZipFile.ExtractToDirectory(zip, tmp);
+            var fin = Path.Combine(Dicts.PackRoot, s.Id);
+            Directory.CreateDirectory(Dicts.PackRoot);
+            if (Directory.Exists(fin)) Directory.Delete(fin, true);
+            Directory.Move(tmp, fin);
+            var mf = Path.Combine(fin, "manifest.json");
+            if (!File.Exists(mf))
+            {
+                var man = new Dictionary<string, object> { { "format", 1 }, { "id", s.Id }, { "name", s.Name }, { "version", s.Version }, { "licence", s.Licence }, { "licence_note", s.Note }, { "source_url", s.Url }, { "lang", s.Lang }, { "files", new object[0] } };
+                File.WriteAllText(mf, System.Text.Json.JsonSerializer.Serialize(man), new System.Text.UTF8Encoding(false));
+            }
+            pb.Value = 100;
+            status.Text = "Installed " + s.Name + ". Reloading dictionaries...";
+            try { reload(); } catch { }
+        }
+        catch (Exception ex) { status.Text = "Failed: " + ex.Message; try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { } }
+        try { if (File.Exists(zip)) File.Delete(zip); } catch { }
+        busy = false;
+        Refresh();
+    }
+
+    void Delete()
+    {
+        var s = Sel();
+        if (s == null || busy) return;
+        if (MessageBox.Show(this, "Delete the pack \"" + s.Name + "\" from this computer? You can download it again later.", "Delete pack", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        try
+        {
+            var dir = Path.Combine(Dicts.PackRoot, s.Id);
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            status.Text = "Deleted " + s.Name + ".";
+            try { reload(); } catch { }
+        }
+        catch (Exception ex) { status.Text = "Could not delete: " + ex.Message; }
+        Refresh();
+    }
+}
+
 class MainWindow : Form
 {
     readonly Settings S;
@@ -788,7 +1068,7 @@ class MainWindow : Form
         view.Zoom = S.Zoom;
         if (!live && (S.Online || enter)) { lblCount.Text = "..."; view.Render(new Result { Word = w, Loading = true }); }
         Result r;
-        try { r = await global::Lookup.Run(w, live ? S.Offline() : S, new[] { w }); }
+        try { r = await global::Lookup.Run(w, live ? S.Offline() : S, new[] { w }, live ? 12 : 40); }
         catch { r = new Result { Word = w }; }
         if (my != gen) return;
         try { r = WithRelated(r, w, live ? 15 : 8); } catch { }
@@ -835,6 +1115,7 @@ class MainWindow : Form
         lbFolders.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
         pDicts.Controls.Add(lbFolders);
         var row = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100, Padding = new Padding(12, 8, 0, 0), BackColor = Bg };
+        row.Controls.Add(Btn("Pack manager...", 160, (o, e) => { using (var pmx = new PackManager(reload)) pmx.ShowDialog(this); RefreshDicts(); }, "Download, update or delete optional dictionary packs (shared with VidLingo)"));
         row.Controls.Add(Btn("Choose folder...", 140, (o, e) => AddFolder(), "Pick your main dictionaries folder, anywhere. HoverDict scans it and all subfolders, loads every dictionary and reloads when files change"));
         row.Controls.Add(Btn("Remove folder", 130, (o, e) => RemoveFolder(), "Stop watching the selected folder (files are not deleted)"));
         row.Controls.Add(Btn("Add dictionary...", 160, (o, e) => AddDict(), "Copy one or more dictionary files into HoverDict's own folder"));
@@ -1272,7 +1553,7 @@ class MainWindow : Form
         pSet.Controls.Add(cbStart);
         var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 476), AutoSize = true, ForeColor = Dim };
         pSet.Controls.Add(note);
-        var attr = new Label { Text = "Offline data: Wiktionary (Arabic and English editions) via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton), Tatoeba EN-AR sentence pairs (CC BY 2.0 FR), Arabic WordNet (CC BY-SA 3.0), CMUdict (BSD). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
+        var attr = new Label { Text = "Offline data: Wiktionary (Arabic and English editions) via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton), Tatoeba EN-AR sentence pairs (CC BY 2.0 FR), Arabic WordNet (CC BY-SA 3.0), CMUdict (BSD). Optional packs (Pack manager): FreeDict English-Arabic (GPL-2.0-or-later, separate optional pack), koreader-dicts EN-AR StarDict (CC BY-SA 4.0). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
         pSet.AutoScroll = true;
         Lbl("Theme", 580);
