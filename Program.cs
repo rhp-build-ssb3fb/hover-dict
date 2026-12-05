@@ -67,6 +67,82 @@ static class UiCheckRun
         return rc;
     }
 
+    // What he does: open the app and type while the dictionaries are still loading, then type again
+    // when everything is in. Every keystroke is timed to the first entry on screen and to the whole
+    // list, and the worst gap in the message pump is recorded as the cursor stall.
+    static int LiveSearchBody(string png, string dump)
+    {
+        try
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+        }
+        catch { }
+        var s = new Settings();
+        Th.Set(s.Theme, s.CustomBg, s.CustomAccent);
+        Diag.Path = dump;
+        try { File.WriteAllText(dump, "uicheck: start phase=livesearch\r\n"); } catch { }
+        var dirs = Environment.GetEnvironmentVariable("HOVERDICT_MDX_DIRS");
+        if (!string.IsNullOrEmpty(dirs))
+            s.DictFolders = dirs.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Where(Directory.Exists).ToList();
+        Dicts.Roots = s.DictFolders;
+        try { History.Load(); } catch { }
+        // The loader on a background thread, the window on this one: exactly the app's own order.
+        System.Threading.Tasks.Task.Run(() => { try { Dicts.Load(); } catch (Exception ex) { Diag.Step("livesearch: load threw " + ex.Message); } Dicts.Dirty = true; });
+        var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
+        w.StartPosition = FormStartPosition.Manual;
+        w.Location = new Point(0, 0);
+        w.Size = new Size(1044, 788);
+        w.Show();
+        for (int i = 0; i < 6; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(20); }
+        Diag.Step("livesearch: window up, busy=" + Dicts.Busy + " entries " + Dicts.Count);
+
+        Func<string, string> typeOne = (q) =>
+        {
+            try { w.ClearQuery(); } catch { }
+            for (int i = 0; i < 4; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            w.TypeQuery(q);
+            long first = -1, full = -1, worst = 0, prev = 0;
+            while (sw.ElapsedMilliseconds < 8000)
+            {
+                Application.DoEvents();
+                long now = sw.ElapsedMilliseconds;
+                if (now - prev > worst) worst = now - prev;
+                prev = now;
+                if (first < 0 && w.Drawn > 0) first = now;
+                if (w.SearchDone) { full = now; break; }
+                System.Threading.Thread.Sleep(2);
+            }
+            return first + "|" + full + "|" + worst + "|" + w.Drawn;
+        };
+        foreach (var q in new[] { "c", "car", "carburetor" })
+        {
+            var r = typeOne(q).Split('|');
+            Diag.Step("livesearch: loading busy=" + Dicts.Busy + " '" + q + "' first entry " + r[0] + " ms, list " + r[1]
+                + " ms, worst pump gap " + r[2] + " ms, entries on screen " + r[3] + ", index " + Dicts.Count);
+        }
+        var tw = System.Diagnostics.Stopwatch.StartNew();
+        while (Dicts.Busy && tw.ElapsedMilliseconds < 240000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+        Diag.Step("livesearch: all dictionaries in at " + tw.ElapsedMilliseconds + " ms, index " + Dicts.Count + " entries");
+        foreach (var q in new[] { "c", "car", "carburetor" })
+        {
+            var r = typeOne(q).Split('|');
+            Diag.Step("livesearch: ready '" + q + "' first entry " + r[0] + " ms, list " + r[1]
+                + " ms, worst pump gap " + r[2] + " ms, entries on screen " + r[3]);
+        }
+        try
+        {
+            var bmp = new Bitmap(w.Width, w.Height);
+            w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
+            bmp.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            Diag.Step("livesearch: shot saved");
+        }
+        catch (Exception ex) { Diag.Step("livesearch: shot failed " + ex.Message); }
+        return 0;
+    }
+
     static bool Want(string p) { return phase == "all" || phase == p; }
 
     // The startup the user feels: the window first, the dictionaries after it. Timed from process
@@ -164,6 +240,7 @@ static class UiCheckRun
     static int Body(string png, string dump)
     {
         if (Want("startup")) return StartupBody(png, dump);
+        if (Want("livesearch")) return LiveSearchBody(png, dump);
         try
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -610,7 +687,7 @@ static class UiCheckRun
                     {
                         var mb = new Bitmap(w.Width, w.Height);
                         w.DrawToBitmap(mb, new Rectangle(0, 0, w.Width, w.Height));
-                        mb.Save(png.Replace(".png", "-search.png"), System.Drawing.Imaging.ImageFormat.Png);
+                        mb.Save(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(png), "search-results.png"), System.Drawing.Imaging.ImageFormat.Png);
                         Diag.Step("searchtiming: shot saved, count line '" + w.CountLine + "'");
                     }
                     catch (Exception ex) { Diag.Step("searchtiming: shot failed " + ex.Message); }
