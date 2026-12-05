@@ -283,6 +283,7 @@ public static class Dicts
 {
     static Dictionary<string, List<Entry>> map = new Dictionary<string, List<Entry>>();
     public static int Count;
+    public static bool CacheUsed;
     public static string DirPath => Path.Combine(Settings.Dir, "dicts");
     public static string PackRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VidLingoDictionaries", "packs");
 
@@ -492,7 +493,7 @@ public static class Dicts
         try { Directory.CreateDirectory(DirPath); EnsureBuiltin(); } catch { }
         string fp = "";
         try { fp = Fingerprint(); } catch { }
-        if (fp.Length > 0 && TryCache(m, fp)) { Finish(m); return; }
+        if (fp.Length > 0 && TryCache(m, fp)) { CacheUsed = true; Finish(m); return; }
         try
         {
             Directory.CreateDirectory(DirPath);
@@ -976,12 +977,7 @@ public static class Dicts
             if (s < 0 || e > rb.Length || e <= s) continue;
             string text = enc.GetString(rb, (int)s, (int)(e - s)).Trim('\0', '\r', '\n', ' ');
             if (text.StartsWith("@@@LINK=")) text = "See: " + text.Substring(8).Trim();
-            var head = keys[i].Value;
-            if (head.IndexOf('[') >= 0 || head.IndexOf(']') >= 0)
-            {
-                var cleaned = head.Replace("[", "").Replace("]", "").Trim();
-                if (cleaned.Length > 0) head = cleaned;
-            }
+            var head = CleanHead(keys[i].Value);
             Add(m, head, PlainHtml(text), title);
         }
     }
@@ -1301,6 +1297,29 @@ public static class Dicts
             if (kv.Key.StartsWith(n) && kv.Key != n) { res.Add(kv.Value[0]); if (res.Count >= max) break; }
         }
         return res;
+    }
+
+    public static string[] AllKeys() { return sortedKeys ?? new string[0]; }
+
+    // Statistics for the self test: how many entries exist and how many carry an example sentence.
+    public static void ExampleStats(out int total, out int withExample)
+    {
+        total = 0; withExample = 0;
+        foreach (var kv in map)
+            foreach (var e in kv.Value)
+            {
+                total++;
+                if (!string.IsNullOrEmpty(e.Example)) withExample++;
+            }
+    }
+
+    // MDict keys often come wrapped in [[ ]] or carry stray brackets; strip them so a lookup finds the word.
+    public static string CleanHead(string head)
+    {
+        if (string.IsNullOrEmpty(head)) return head;
+        if (head.IndexOf('[') < 0 && head.IndexOf(']') < 0) return head;
+        var cleaned = head.Replace("[", "").Replace("]", "").Trim();
+        return cleaned.Length > 0 ? cleaned : head;
     }
 
     public static List<Entry> Find(string w)
