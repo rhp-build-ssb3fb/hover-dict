@@ -25,6 +25,18 @@ class Btn3D : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
+        // A button that carries an icon image draws only the image: the PNG is the whole look.
+        if (Image != null)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.Clear(Parent != null ? Parent.BackColor : BackColor);
+            int side = Math.Min(Image.Width, Math.Min(Width - 4, Height - 4));
+            int x = (Width - side) / 2, y = (Height - side) / 2;
+            if (down) { x++; y++; }
+            g.DrawImage(Image, new Rectangle(x, y, side, side));
+            return;
+        }
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
         var b = BackColor;
         Color top = Adj(b, hot ? 26 : 16), bot = Adj(b, -16);
@@ -277,13 +289,14 @@ class ResultView : Panel
             var pos = FirstPos(first.Text);
             if (pos.Length > 0) host.Controls.Add(Mk("[" + pos + "]", 10.5f, PosC, FontStyle.Bold));
         }
-        if (!string.IsNullOrEmpty(r.Translation)) host.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
         if (first != null)
         {
             var meaning = FirstMeaning(first.Text);
             if (meaning.Length > 0) host.Controls.Add(Mk(meaning, 12f, Util.IsArabic(meaning) ? TransC : TextC));
         }
         if (first != null && !string.IsNullOrEmpty(first.Example)) host.Controls.Add(Mk("\u201C" + first.Example + "\u201D", 11f, Dim, FontStyle.Italic));
+        // The Arabic line comes last, the way the popup shows it.
+        if (!string.IsNullOrEmpty(r.Translation)) host.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
         if (first != null) host.Controls.Add(ActionRow(head ?? "", first.Text));
         int n = first != null ? 1 : 0;
         if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
@@ -1646,7 +1659,7 @@ class MainWindow : Form
             tt.SetToolTip(b, "Search for " + word);
             sugBar.Controls.Add(b);
         }
-        sugBar.Visible = list.Count > 0;
+        sugBar.Visible = list.Count > 0 && !compactLayout;
         sugBar.ResumeLayout(true);
     }
 
