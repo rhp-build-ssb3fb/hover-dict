@@ -24,9 +24,57 @@ static class Program
     }
 }
 
+class IconBtn : Button
+{
+    public Color Tint = Color.FromArgb(60, 66, 80);
+    public bool Hot, Active;
+
+    public IconBtn()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        TabStop = false;
+        Font = new Font("Segoe UI Emoji", 9f);
+        ForeColor = Color.White;
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { Hot = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { Hot = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent != null ? Parent.BackColor : Th.Bg);
+        var c = Active ? Th.Accent : Tint;
+        if (Hot) c = Color.FromArgb(Math.Min(255, c.R + 30), Math.Min(255, c.G + 30), Math.Min(255, c.B + 30));
+        var r = new Rectangle(1, 1, Math.Max(2, Width - 3), Math.Max(2, Height - 3));
+        using (var path = RRect(r, 7))
+        using (var br = new SolidBrush(c))
+            g.FillPath(br, path);
+        TextRenderer.DrawText(g, Text, Font, r, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
+    static GraphicsPath RRect(Rectangle r, int rad)
+    {
+        var p = new GraphicsPath();
+        int d = rad * 2;
+        if (d > r.Width) d = r.Width;
+        if (d > r.Height) d = r.Height;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
 class Popup : Form
 {
-    const int W = 440;
+    const int W = 360;
     Dictionary<string, string> tr;
     public Point Anchor;
     public bool Pinned;
@@ -41,7 +89,11 @@ class Popup : Form
     readonly Panel head = new Panel();
     readonly TextBox box = new TextBox();
     readonly Label lblCount = new Label();
-    readonly Button bSave = new Button();
+    readonly IconBtn bSave = new IconBtn();
+    IconBtn bWand;
+    readonly Button bSpecial = new Button();
+    public Func<bool> HoverOn;
+    public Action OnToggleHover;
     readonly Panel scroll = new Panel();
     readonly ToolTip tt = new ToolTip { InitialDelay = 250, AutoPopDelay = 8000 };
     readonly FlowLayoutPanel flow = new FlowLayoutPanel();
@@ -66,7 +118,7 @@ class Popup : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = Bg;
         Padding = new Padding(12);
-        head.Size = new Size(W, 70);
+        head.Size = new Size(W, 102);
         box.Location = new Point(0, 0);
         box.Size = new Size(W - 36, 30);
         box.Font = new Font("Segoe UI", 12f);
@@ -79,18 +131,24 @@ class Popup : Form
             else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; Hide(); }
         };
         head.Controls.Add(box);
-        head.Controls.Add(Btn("\u2715", W - 30, 0, (o, e) => Hide()));
+        IBtn("\u2715", Col(206, 72, 72), W - 30, 0, (o, e) => Hide(), "Close (Esc)");
         lblCount.AutoSize = true;
         lblCount.Location = new Point(0, 42);
         lblCount.ForeColor = Dim;
         lblCount.Font = new Font("Segoe UI Semibold", 10f);
         head.Controls.Add(lblCount);
-        head.Controls.Add(Btn("\u2605", W - 30, 36, (o, e) => { if (OnSave != null) OnSave(); }, bSave));
-        head.Controls.Add(Btn("\U0001F50A", W - 64, 36, (o, e) => { if (OnSpeak != null) OnSpeak(); }));
-        head.Controls.Add(Btn("\U0001F4CC", W - 166, 36, (o, e) => { UserPinned = !UserPinned; }));
-        head.Controls.Add(Btn("\u2922", W - 200, 36, (o, e) => { if (OnOpenMain != null) OnOpenMain(); }));
-        head.Controls.Add(Btn("A+", W - 98, 36, (o, e) => SetZoom(Zoom + 0.15)));
-        head.Controls.Add(Btn("A\u2212", W - 132, 36, (o, e) => SetZoom(Zoom - 0.15)));
+        bSave.Tint = Col(212, 158, 44);
+        bSave.Location = new Point(W - 30, 36);
+        bSave.Size = new Size(30, 28);
+        bSave.Click += (o, e) => { if (OnSave != null) OnSave(); };
+        tt.SetToolTip(bSave, "Save this word to your words list");
+        head.Controls.Add(bSave);
+        IBtn("\U0001F50A", Col(40, 128, 226), W - 64, 36, (o, e) => { if (OnSpeak != null) OnSpeak(); }, "Pronounce the word");
+        bWand = IBtn("\u2728", Col(126, 92, 216), W - 98, 36, (o, e) => { if (OnToggleHover != null) OnToggleHover(); RefreshWand(); }, "Magic wand: turn hover translation on or off");
+        IBtn("\U0001F4CC", Col(120, 100, 190), W - 132, 36, (o, e) => { UserPinned = !UserPinned; }, "Pin: keep this panel open");
+        IBtn("\u2922", Col(34, 148, 138), W - 166, 36, (o, e) => { if (OnOpenMain != null) OnOpenMain(); }, "Open in the main window");
+        IBtn("A+", Col(92, 104, 126), W - 200, 36, (o, e) => SetZoom(Zoom + 0.1), "Bigger text (Ctrl + wheel)");
+        IBtn("A\u2212", Col(92, 104, 126), W - 234, 36, (o, e) => SetZoom(Zoom - 0.1), "Smaller text (Ctrl + wheel)");
         foreach (Control hc in head.Controls)
         {
             var hb = hc as Button;
@@ -98,6 +156,10 @@ class Popup : Form
             string tip = hb.Text == "\u2715" ? "Close (Esc)" : hb.Text == "\u2605" ? "Save this word" : hb.Text == "\U0001F50A" ? "Pronounce the word" : hb.Text == "\U0001F4CC" ? "Pin: keep this panel open" : hb.Text == "\u2922" ? "Open in the main window" : hb.Text == "A+" ? "Bigger text (Ctrl +)" : hb.Text == "A\u2212" ? "Smaller text (Ctrl -)" : null;
             if (tip != null) tt.SetToolTip(hb, tip);
         }
+        StateChip(bKnown, "Known", VocabStore.Known, 0, 86, "I know this word");
+        StateChip(bLearn, "To learn", VocabStore.ToLearn, 90, 86, "Mark this word for review (Review later)");
+        StateChip(bNever, "Don't learn", VocabStore.DontLearn, 180, 86, "Never show this word again");
+        StateChip(bSpecial, "Special", VocabStore.Special, 270, 84, "Special word");
         flow.FlowDirection = FlowDirection.TopDown;
         flow.WrapContents = false;
         flow.AutoSize = true;
@@ -130,9 +192,29 @@ class Popup : Form
 
     void SetZoom(double z)
     {
-        Zoom = Math.Max(0.7, Math.Min(2.4, z));
+        Zoom = Math.Max(0.6, Math.Min(2.6, z));
         if (OnZoom != null) OnZoom(Zoom);
         if (Cur != null) Present(Cur, Anchor, false);
+    }
+
+    static Color Col(int r, int g, int b) { return Color.FromArgb(r, g, b); }
+
+    IconBtn IBtn(string glyph, Color tint, int x, int y, EventHandler click, string tip)
+    {
+        var b = new IconBtn();
+        b.Text = glyph;
+        b.Tint = tint;
+        b.Location = new Point(x, y);
+        b.Size = new Size(30, 28);
+        b.Click += click;
+        if (!string.IsNullOrEmpty(tip)) tt.SetToolTip(b, tip);
+        head.Controls.Add(b);
+        return b;
+    }
+
+    public void RefreshWand()
+    {
+        try { if (bWand != null) bWand.Active = HoverOn != null && HoverOn(); } catch { }
     }
 
     Button Btn(string t, int x, int y, EventHandler click, Button reuse = null)
@@ -193,13 +275,63 @@ class Popup : Form
         }
     }
 
+    readonly Button bKnown = new Button(), bLearn = new Button(), bNever = new Button();
+    public Action OnStateChanged;
+
+    void StateChip(Button b, string text, string state, int x, int w, string tip)
+    {
+        b.Text = text;
+        b.Location = new Point(x, 68);
+        b.Size = new Size(w, 28);
+        b.FlatStyle = FlatStyle.Flat;
+        b.BackColor = Th.Field;
+        b.ForeColor = Th.UiText;
+        b.FlatAppearance.BorderColor = Th.Sep;
+        b.Font = new Font("Segoe UI", 8.5f);
+        b.Click += (o, e) =>
+        {
+            if (Cur == null) return;
+            var lang = Vocab.LangOf(Cur.Word);
+            var now = VocabStore.StateOf(Cur.Word, lang);
+            VocabStore.SetState(Cur.Word, lang, now == state ? "" : state);
+            RefreshChips();
+            if (OnStateChanged != null) OnStateChanged();
+        };
+        tt.SetToolTip(b, tip);
+        head.Controls.Add(b);
+    }
+
+    public void RefreshChips()
+    {
+        try
+        {
+            string st = Cur == null ? "" : VocabStore.StateOf(Cur.Word);
+            bool saved = Cur != null && VocabStore.IsSaved(Cur.Word);
+            Mark(bKnown, st == VocabStore.Known);
+            Mark(bLearn, st == VocabStore.ToLearn);
+            Mark(bNever, st == VocabStore.DontLearn);
+            Mark(bSpecial, st == VocabStore.Special);
+            bSave.Text = saved ? "\u2605" : "\u2606";
+            bSave.Active = saved;
+        }
+        catch { }
+    }
+
+    static void Mark(Button b, bool on)
+    {
+        if (b == null) return;
+        b.BackColor = on ? Th.Accent : Th.Field;
+        b.ForeColor = on ? Color.White : Th.UiText;
+    }
+
     public void Present(Result r, Point anchor, bool reposition = true)
     {
         Cur = r;
         Anchor = anchor;
         tr = r.Tr;
         if (!box.Focused) box.Text = r.Word;
-        bSave.Text = "\u2605";
+        RefreshChips();
+        RefreshWand();
         int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
         lblCount.Text = r.Loading ? "..." : n + (n == 1 ? " match" : " matches");
         scroll.SuspendLayout();
@@ -241,9 +373,9 @@ class Popup : Form
         if (n == 0 && !r.Loading) flow.Controls.Add(Mk("No result (offline). Check the connection or add a dictionary.", 10.5f, Dim));
         flow.ResumeLayout(true);
         var pref = flow.GetPreferredSize(Size.Empty);
-        int sh = Math.Min(pref.Height + 4, 460);
+        int sh = Math.Min(pref.Height + 4, 560);
         scroll.ResumeLayout(true);
-        ClientSize = new Size(W + 24 + (pref.Height + 4 > 460 ? 20 : 0), 70 + sh + 24);
+        ClientSize = new Size(W + 24 + (pref.Height + 4 > 560 ? 20 : 0), 102 + sh + 24);
         Region = new Region(Round(new Rectangle(0, 0, Width, Height), 12));
         if (reposition)
         {
@@ -270,7 +402,7 @@ class Popup : Form
         return p;
     }
 
-    public void MarkSaved() { bSave.Text = "\u2714"; }
+    public void MarkSaved() { RefreshChips(); }
 }
 
 class App : ApplicationContext
@@ -334,10 +466,14 @@ class App : ApplicationContext
         Dicts.Roots = S.DictFolders;
         System.Threading.Tasks.Task.Run(() => { Dicts.Load(); Dicts.Dirty = true; });
         History.Load();
+        try { VocabStore.Load(); } catch { }
         pop.Zoom = S.Zoom;
         pop.OnZoom = z => { S.Zoom = z; S.Save(); };
         pop.OnSpeak = () => Speak(pop.Cur);
         pop.OnSave = () => SaveWord(pop.Cur);
+        pop.OnStateChanged = () => { try { win.RefreshStates(); } catch { } };
+        pop.HoverOn = () => S.Enabled;
+        pop.OnToggleHover = () => { S.Enabled = !S.Enabled; S.Save(); Rebuild(); };
         pop.OnOpenMain = () => { if (pop.Cur != null) win.Lookup(pop.Cur.Word); };
         win = new MainWindow(S, () => Rebuild(), () => { Dicts.Load(); Rebuild(); }, Speak, SaveWord, z => pop.Zoom = z);
         pop.OnSearch = async t =>
@@ -349,14 +485,9 @@ class App : ApplicationContext
             var r = await Lookup.Run(w, S, new[] { w });
             if (my == gen) { pop.Present(r, pop.Anchor, false); if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(w); }
         };
-        var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.FillEllipse(new SolidBrush(Color.FromArgb(52, 120, 246)), 1, 1, 30, 30);
-            g.DrawString("A", new Font("Segoe UI", 14f, FontStyle.Bold), Brushes.White, 6, 4);
-        }
-        tray.Icon = Icon.FromHandle(bmp.GetHicon());
+        var appIcon = AppIcon();
+        tray.Icon = appIcon;
+        try { win.Icon = appIcon; } catch { }
         tray.Text = "HoverDict v" + Ver;
         tray.Visible = true;
         tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) win.ShowMain(); };
@@ -370,6 +501,27 @@ class App : ApplicationContext
         tray.BalloonTipClicked += (o, e) => { if (!string.IsNullOrEmpty(remWord)) win.Lookup(remWord); };
         win.ShowMain();
         tray.ShowBalloonTip(4000, "HoverDict v" + Ver, "Hold Ctrl and rest the mouse on a word. Right-click the tray icon for options.", ToolTipIcon.Info);
+    }
+
+    static Icon AppIcon()
+    {
+        try
+        {
+            using (var st = typeof(Program).Assembly.GetManifestResourceStream("icon.ico"))
+                if (st != null) return new Icon(st);
+        }
+        catch { }
+        try
+        {
+            var p = Application.ExecutablePath;
+            if (!string.IsNullOrEmpty(p) && File.Exists(p))
+            {
+                var ic = Icon.ExtractAssociatedIcon(p);
+                if (ic != null) return ic;
+            }
+        }
+        catch { }
+        return SystemIcons.Application;
     }
 
     void Aux()
@@ -605,10 +757,28 @@ class App : ApplicationContext
         {
             Directory.CreateDirectory(Settings.Dir);
             string meaning = r.Translation ?? (r.Offline.Count > 0 ? r.Offline[0].Text : (r.Defs.Count > 0 ? r.Defs[0].Text : ""));
+            meaning = (meaning ?? "").Replace("\n", " ");
             var sf = Path.Combine(Settings.Dir, "saved.tsv");
-            bool have = File.Exists(sf) && File.ReadLines(sf).Any(l => l.TrimStart('\uFEFF').Split('\t')[0].Equals(r.Word, StringComparison.OrdinalIgnoreCase));
-            if (!have) File.AppendAllText(sf, r.Word + "\t" + meaning.Replace("\n", " ") + "\t" + DateTime.Now.ToString("yyyy-MM-dd") + "\r\n", new System.Text.UTF8Encoding(true));
+            bool have = VocabStore.IsSaved(r.Word) || (File.Exists(sf) && File.ReadLines(sf).Any(l => l.TrimStart('\uFEFF').Split('\t')[0].Equals(r.Word, StringComparison.OrdinalIgnoreCase)));
+            VocabStore.SetSaved(r.Word, Vocab.LangOf(r.Word), !have, meaning);
+            try
+            {
+                if (have)
+                {
+                    if (File.Exists(sf))
+                    {
+                        var keep = File.ReadLines(sf).Where(l => !l.TrimStart('\uFEFF').Split('\t')[0].Equals(r.Word, StringComparison.OrdinalIgnoreCase)).ToList();
+                        File.WriteAllLines(sf, keep, new System.Text.UTF8Encoding(true));
+                    }
+                }
+                else
+                {
+                    File.AppendAllText(sf, r.Word + "\t" + meaning + "\t" + DateTime.Now.ToString("yyyy-MM-dd") + "\r\n", new System.Text.UTF8Encoding(true));
+                }
+            }
+            catch { }
             pop.MarkSaved();
+            try { win.RefreshStates(); } catch { }
         }
         catch { }
     }
