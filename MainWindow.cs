@@ -1761,6 +1761,10 @@ class MainWindow : Form
             int hw = Math.Max(160, pDicts.ClientSize.Width - 32);
             hint.Width = hw;
             hint.Height = TextRenderer.MeasureText(hint.Text, hint.Font, new Size(hw, 0), TextFormatFlags.WordBreak).Height + 8;
+            // The list keeps its bottom edge and gives up whatever height the paragraph needs.
+            int extra = Math.Max(0, hint.Height - 44);
+            lv.Top = 60 + extra;
+            lv.Height = Math.Max(120, 220 - extra);
         };
         fitHint();
         pDicts.Resize += (s2, e2) => fitHint();
