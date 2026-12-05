@@ -205,5 +205,10 @@ static class Selftest
 
         // ---- offline by default ---------------------------------------------------
         Check("offline-default", s.Online == false, "online sources " + (s.Online ? "ON" : "off") + " in a fresh settings object");
+
+        // ---- one PNG icon set, drawn once and reused by both windows --------------
+        int icons = Icons.WriteAll();
+        string idir = Path.Combine(Settings.Dir, "icons");
+        Check("icons-png", icons == 40 && File.Exists(Path.Combine(idir, "dict-16.png")) && File.Exists(Path.Combine(idir, "dict-24.png")) && File.Exists(Path.Combine(idir, "star-24.png")), icons + " PNG files at 16 and 24 px in " + idir);
     }
 }
