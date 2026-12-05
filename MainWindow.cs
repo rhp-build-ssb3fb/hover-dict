@@ -282,7 +282,7 @@ class MainWindow : Form
     readonly CheckBox cbEnabled = new CheckBox(), cbOcr = new CheckBox(), cbStart = new CheckBox();
     readonly ComboBox cbTrig = new ComboBox(), cbLang = new ComboBox();
     readonly NumericUpDown nudDwell = new NumericUpDown();
-    Panel side, strip;
+    Panel side, strip, hdr;
     readonly ToolTip tt = new ToolTip { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 8000 };
     readonly System.Windows.Forms.Timer liveT = new System.Windows.Forms.Timer { Interval = 220 };
     readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
@@ -351,7 +351,7 @@ class MainWindow : Form
         liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
         idleT.Tick += (o, e) => { idleT.Stop(); DoSearch(false, false); };
         ApplyMode();
-        Th.Changed += old => { Th.Recolor(this, old, Th.Snapshot()); RebuildTabs(); if (cur != null) view.Render(cur); RefreshStar(); };
+        Th.Changed += old => { Th.Recolor(this, old, Th.Snapshot()); if (hdr != null) hdr.Invalidate(); RebuildTabs(); if (cur != null) view.Render(cur); RefreshStar(); };
         FormClosing += (o, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         Activated += (o, e) => LoadSettings();
         AllowDrop = true;
@@ -457,7 +457,39 @@ class MainWindow : Form
         tb.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text"));
         Controls.Add(side);
         Controls.Add(tb);
+        BuildHeader();
+        Controls.Add(hdr);
         Controls.Add(strip);
+    }
+
+    void BuildHeader()
+    {
+        hdr = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = Bg };
+        hdr.Paint += (o, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using (var f = new Font("Segoe UI Semibold", 21f))
+            {
+                var sz = g.MeasureString("HoverDict", f);
+                var r = new RectangleF((hdr.Width - sz.Width) / 2f, (hdr.Height - sz.Height) / 2f, sz.Width, sz.Height);
+                using (var br = new LinearGradientBrush(r, Color.FromArgb(52, 150, 246), Color.FromArgb(196, 80, 220), 0f))
+                    g.DrawString("HoverDict", f, br, r.Location);
+            }
+            using (var gf = new Font("Segoe UI Symbol", 22f))
+            using (var gb = new SolidBrush(Th.Accent))
+                g.DrawString("\u2699", gf, gb, 14, 8);
+            int bx = hdr.Width - 40;
+            using (var bb = new SolidBrush(Color.FromArgb(214, 60, 60)))
+                g.FillPolygon(bb, new[] { new Point(bx, 12), new Point(bx + 20, 12), new Point(bx + 20, 42), new Point(bx + 10, 33), new Point(bx, 42) });
+            using (var p = new Pen(Th.Side, 1))
+                g.DrawLine(p, 0, hdr.Height - 1, hdr.Width, hdr.Height - 1);
+        };
+        hdr.MouseMove += (o, e) => hdr.Cursor = (e.X < 56 || e.X > hdr.Width - 60) ? Cursors.Hand : Cursors.Default;
+        hdr.MouseClick += (o, e) => { if (e.X < 56) Select(3); else if (e.X > hdr.Width - 60) Select(4); };
+        hdr.Resize += (o, e) => hdr.Invalidate();
+        tt.SetToolTip(hdr, "Gear: settings. Bookmark: your favourites");
     }
 
     void Select(int i)
@@ -1215,7 +1247,7 @@ class MainWindow : Form
         pSet.Controls.Add(cbStart);
         var note = new Label { Text = "Settings apply immediately. Data folder: " + Settings.Dir, Location = new Point(24, 476), AutoSize = true, ForeColor = Dim };
         pSet.Controls.Add(note);
-        var attr = new Label { Text = "Offline data: Wiktionary (Arabic and English editions) via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton), Tatoeba EN-AR sentence pairs (CC BY 2.0 FR). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
+        var attr = new Label { Text = "Offline data: Wiktionary (Arabic and English editions) via kaikki.org (CC BY-SA 4.0), WordNet 3.0 (Princeton), Tatoeba EN-AR sentence pairs (CC BY 2.0 FR), Arabic WordNet (CC BY-SA 3.0), CMUdict (BSD). Online extras: dictionaryapi.dev, MyMemory, Tatoeba (CC BY 2.0 FR).", Location = new Point(24, 506), Size = new Size(700, 50), ForeColor = Dim };
         pSet.Controls.Add(attr);
         pSet.AutoScroll = true;
         Lbl("Theme", 580);
