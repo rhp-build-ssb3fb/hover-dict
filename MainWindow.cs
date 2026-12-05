@@ -82,6 +82,7 @@ class ResultView : Panel
     int builtN;
     Label moreLbl;
     public int Drawn { get { return builtN; } }
+    public int PendingShown;
     public Action OnMore;
     // The results are a printed dictionary page: entries separated by a thin rule, no boxes.
     // The old card form is kept behind HOVERDICT_CARDS=1 so the two can be photographed side by side.
@@ -394,6 +395,7 @@ class ResultView : Panel
     internal class CardModel
     {
         public string Head = "", Phonetic = "", HeadAr = "";
+        public bool Pending;
         public List<Sense> Senses = new List<Sense>();
         public List<string> Sources = new List<string>();
         public List<string[]> Examples = new List<string[]>();
@@ -599,6 +601,8 @@ class ResultView : Panel
         foreach (var e in r.Offline.OrderByDescending(x => Util.IsArabic(x.Text) ? 1 : 0))
         {
             var m = Get(string.IsNullOrEmpty(e.Head) ? r.Word : e.Head);
+            // A headword from the headword index whose entry text has not been read yet.
+            if (string.IsNullOrEmpty(e.Text) && string.IsNullOrEmpty(e.Dict)) { m.Pending = true; continue; }
             if (string.IsNullOrEmpty(m.Phonetic)) m.Phonetic = FirstPhonetic(e.Text);
             var src = e.Dict ?? "";
             if (src.Length > 0 && !m.Sources.Contains(src)) m.Sources.Add(src);
@@ -617,7 +621,7 @@ class ResultView : Panel
         foreach (var h in order)
         {
             var m = byHead[h];
-            if (m.Senses.Count > 0 || !string.IsNullOrEmpty(m.HeadAr)) list.Add(m);
+            if (m.Senses.Count > 0 || !string.IsNullOrEmpty(m.HeadAr) || m.Pending) list.Add(m);
         }
         return list;
     }
@@ -675,6 +679,13 @@ class ResultView : Panel
         var pos = string.Join(", ", m.Senses.Select(x => x.Pos).Where(x => !string.IsNullOrEmpty(x)).Distinct());
         if (pos.Length > 0) row.Controls.Add(Mk(pos, 10.5f, PosC, FontStyle.Bold, 0));
         flow.Controls.Add(row);
+        if (m.Senses.Count == 0 && string.IsNullOrEmpty(m.HeadAr))
+        {
+            // The headword is known and the entry text is still being read. Say so quietly instead of
+            // showing an empty entry or claiming there is no result.
+            flow.Controls.Add(Mk("loading the entry\u2026", 10.5f, Dim, FontStyle.Italic, 2));
+            return;
+        }
         int i = 0;
         foreach (var sen in m.Senses.Take(maxSenses))
         {
@@ -692,6 +703,11 @@ class ResultView : Panel
     void CardControls(Control card, CardModel m)
     {
         card.Controls.Add(HeadLine(m));
+        if (m.Senses.Count == 0 && string.IsNullOrEmpty(m.HeadAr))
+        {
+            card.Controls.Add(Mk("loading the entry\u2026", 10f, Dim, FontStyle.Italic, 2));
+            return;
+        }
         string ar = !string.IsNullOrEmpty(m.HeadAr) ? m.HeadAr : m.Senses.SelectMany(x => x.Ar).FirstOrDefault();
         if (!string.IsNullOrEmpty(ar)) card.Controls.Add(Mk(ar, 13.5f, TransC, FontStyle.Regular, 2));
         bool all = expandedCards.Contains(m.Head);
@@ -744,6 +760,7 @@ class ResultView : Panel
             {
                 var m = models[builtN];
                 builtN++; added++;
+                if (m.Pending) PendingShown++;
                 if (Plain)
                 {
                     if (builtN > 1) flow.Controls.Add(Rule());
@@ -784,7 +801,7 @@ class ResultView : Panel
         SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
-        models = null; builtN = 0; moreLbl = null;
+        models = null; builtN = 0; moreLbl = null; PendingShown = 0;
         if (Compact)
         {
             int nc = RenderCompact(r);
@@ -1134,6 +1151,7 @@ class MainWindow : Form
     int recentQAt;
     long keystrokeAt;
     public int Drawn;
+    public int PendingCards;
     public string CountLine { get { return lblCount.Text; } }
     public int FillAll() { return view.FillAll(); }
     public long MsFirstCard, MsFull;
@@ -1975,6 +1993,7 @@ class MainWindow : Form
         view.OnMore = () =>
         {
             Drawn = view.Drawn;
+            PendingCards = view.PendingShown;
             lblCount.Text = Drawn + (Drawn == 1 ? " match" : " matches");
         };
         pDict.Controls.Add(view);
