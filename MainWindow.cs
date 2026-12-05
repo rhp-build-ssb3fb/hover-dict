@@ -453,6 +453,7 @@ class MainWindow : Form
         tb.Controls.Add(Btn("\U0001F552", 42, (o, e) => Select(1), "History of searched words"));
         tb.Controls.Add(Btn("\U0001F4DA", 42, (o, e) => Select(2), "Dictionaries and watched folders"));
         tb.Controls.Add(Btn("\u2699", 42, (o, e) => Select(3), "Settings"));
+        tb.Controls.Add(Btn("\U0001F310", 42, (o, e) => WebMenu((Control)o), "Look this word up on the web: Cambridge, Oxford, Merriam-Webster, Wiktionary, Wikipedia, pictures"));
         tb.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text"));
         tb.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text"));
         Controls.Add(side);
@@ -460,6 +461,30 @@ class MainWindow : Form
         BuildHeader();
         Controls.Add(hdr);
         Controls.Add(strip);
+    }
+
+    void WebMenu(Control anchor)
+    {
+        string w = cur != null && !string.IsNullOrWhiteSpace(cur.Word) ? cur.Word : (box.Text ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(w)) return;
+        string q = Uri.EscapeDataString(w.Trim());
+        var ms = new ContextMenuStrip();
+        var items = new[]
+        {
+            new[] { "Cambridge Dictionary", "https://dictionary.cambridge.org/dictionary/english/" + q },
+            new[] { "Oxford Learner's Dictionaries", "https://www.oxfordlearnersdictionaries.com/definition/english/" + q },
+            new[] { "Merriam-Webster", "https://www.merriam-webster.com/dictionary/" + q },
+            new[] { "Wiktionary", "https://en.wiktionary.org/wiki/" + q },
+            new[] { "Wikipedia", "https://en.wikipedia.org/wiki/" + q },
+            new[] { "Pictures (Google Images)", "https://www.google.com/search?tbm=isch&q=" + q },
+            new[] { "Google Translate", "https://translate.google.com/?sl=auto&tl=ar&text=" + q }
+        };
+        foreach (var it in items)
+        {
+            var url = it[1];
+            ms.Items.Add(it[0], null, (o2, e2) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { } });
+        }
+        ms.Show(anchor, new Point(0, anchor.Height));
     }
 
     void BuildHeader()
