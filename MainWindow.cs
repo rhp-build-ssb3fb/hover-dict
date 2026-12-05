@@ -1285,6 +1285,13 @@ class MainWindow : Form
         RebuildTabs();
     }
 
+    // The tab caption: the word that was looked up, or "Search" when the tab is empty.
+    public static string TabLabel(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return "Search";
+        return title.Length > 16 ? title.Substring(0, 15) + "\u2026" : title;
+    }
+
     void RebuildTabs()
     {
         tabBar.SuspendLayout();
@@ -1293,7 +1300,7 @@ class MainWindow : Form
         {
             int k = i;
             var t = tabs[i];
-            var title = t.Title.Length == 0 ? "Search" : (t.Title.Length > 16 ? t.Title.Substring(0, 15) + "\u2026" : t.Title);
+            var title = TabLabel(t.Title);
             var pn = new Panel { Size = new Size(150, 30), Margin = new Padding(0, 0, 4, 0), BackColor = k == active ? Color.FromArgb(52, 120, 246) : Field };
             var bt = new Button { Text = title, Location = new Point(0, 0), Size = new Size(118, 30), FlatStyle = FlatStyle.Flat, ForeColor = k == active ? Color.White : Th.UiText, BackColor = pn.BackColor, TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
             bt.FlatAppearance.BorderSize = 0;
