@@ -534,13 +534,17 @@ public static class Dicts
                     else if (ext == ".dict" || ext == ".dz" || ext == ".dct" || ext == ".dic" || ext == ".bgl" || ext == ".mdx" || ext == ".lsd" || ext == ".ld2" || ext == ".ldx") LoadOther(m, f, name);
                     else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
                     {
+                        bool tat = name.StartsWith("builtin-tatoeba");
                         foreach (var line in File.ReadLines(f))
                         {
                             if (line.Length == 0 || line[0] == '#') continue;
                             int i = line.IndexOf('\t');
                             if (i < 0 && ext == ".csv") i = line.IndexOf(',');
                             if (i <= 0) continue;
-                            Add(m, line.Substring(0, i), line.Substring(i + 1).Trim().Replace("\\n", "\n"), name);
+                            var key = line.Substring(0, i).Trim();
+                            var val = line.Substring(i + 1).Trim().Replace("\\n", "\n");
+                            if (tat) { TatLine(m, key, val, name); continue; }
+                            Add(m, key, val, name);
                         }
                     }
                 }
@@ -550,6 +554,7 @@ public static class Dicts
         catch { }
         try { LoadPacks(m); } catch { }
         try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
+        try { AttachExamples(m); } catch { }
         Finish(m);
         try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); } catch { }
     }
@@ -559,13 +564,43 @@ public static class Dicts
     static string Fingerprint()
     {
         var sb = new System.Text.StringBuilder();
-        sb.Append("hd-index-4|");
+        sb.Append("hd-index-5|");
         foreach (var f in Files())
         {
             try { var fi = new FileInfo(f); sb.Append(f).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('\n'); }
             catch { sb.Append(f).Append("|?\n"); }
         }
         return sb.ToString();
+    }
+
+    // English-Arabic sentence pairs from Tatoeba. A single-word key becomes the example sentence
+    // of that headword; a key that holds a whole sentence stays a searchable entry.
+    static readonly Dictionary<string, string[]> exPool = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+
+    static void TatLine(Dictionary<string, List<Entry>> m, string key, string val, string name)
+    {
+        if (key.Length == 0) return;
+        if (key.IndexOf(' ') >= 0) { Add(m, key, val, name); return; }
+        if (key.Length > 25 || exPool.ContainsKey(key)) return;
+        var parts = val.Split('\n');
+        var en = parts.Length > 0 ? parts[0].Trim() : "";
+        var ar = parts.Length > 1 ? parts[1].Trim() : "";
+        if (en.Length < 8) return;
+        exPool[key] = new[] { en, ar };
+    }
+
+    static void AttachExamples(Dictionary<string, List<Entry>> m)
+    {
+        int n = 0;
+        foreach (var kv in exPool)
+        {
+            List<Entry> l;
+            if (!m.TryGetValue(kv.Key, out l) || l == null || l.Count == 0) continue;
+            var ex = kv.Value[1].Length > 0 ? kv.Value[0] + " \u2014 " + kv.Value[1] : kv.Value[0];
+            foreach (var e in l)
+                if (string.IsNullOrEmpty(e.Example)) { e.Example = ex; n++; break; }
+        }
+        Diag.Step("examples attached to " + n + " headwords");
     }
 
     static void Finish(Dictionary<string, List<Entry>> m)
