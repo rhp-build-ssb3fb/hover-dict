@@ -85,6 +85,7 @@ static class UiCheckRun
             try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
             try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
             try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
+            try { w.Show(); Application.DoEvents(); Diag.Step("uicheck: shown visible"); } catch (Exception ex) { Diag.Step("show failed: " + ex.Message); }
             try
             {
                 var cb0 = new Bitmap(w.Width, w.Height);
