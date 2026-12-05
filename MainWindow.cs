@@ -312,24 +312,38 @@ class ResultView : Panel
 
     static bool ArChar(char c) { return (c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') || (c >= '\uFB50' && c <= '\uFEFF'); }
 
+    static int Script(char c)
+    {
+        if ((c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') || (c >= '\uFB50' && c <= '\uFEFF')) return 1;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '\u00C0' && c <= '\u024F') || (c >= '\u0370' && c <= '\u03FF')) return 2;
+        return 0;
+    }
+
+    // Split a line at script changes only. Punctuation, spaces and digits stay with the run they
+    // sit in, otherwise an Arabic list separated by commas falls apart into one word per line.
     static List<KeyValuePair<string, bool>> Runs(string line)
     {
         var res = new List<KeyValuePair<string, bool>>();
         var sb = new System.Text.StringBuilder();
-        int last = -1;
+        int cur = 0;
+        Action flush = () =>
+        {
+            var t = sb.ToString().Trim();
+            if (t.Length > 0) res.Add(new KeyValuePair<string, bool>(t, cur == 1));
+            sb.Clear();
+        };
         foreach (var ch in line)
         {
-            int k = ArChar(ch) ? 1 : 0;
-            if (last >= 0 && k != last && sb.Length > 0)
+            int sc = Script(ch);
+            if (sc != 0)
             {
-                res.Add(new KeyValuePair<string, bool>(sb.ToString().Trim(), last == 1));
-                sb.Clear();
+                if (cur == 0) cur = sc;
+                else if (sc != cur) { flush(); cur = sc; }
             }
             sb.Append(ch);
-            last = k;
         }
-        if (sb.Length > 0) res.Add(new KeyValuePair<string, bool>(sb.ToString().Trim(), last == 1));
-        return res.Where(x => x.Key.Length > 0).ToList();
+        flush();
+        return res;
     }
 
     class Sense
