@@ -1732,17 +1732,24 @@ class MainWindow : Form
         UpdateSug(w);
         view.Zoom = S.Zoom;
         if (!live && (S.Online || enter)) { lblCount.Text = "..."; view.Render(new Result { Word = w, Loading = true }); }
+        var swSearch = System.Diagnostics.Stopwatch.StartNew();
         Result r;
         try { r = await global::Lookup.Run(w, live ? S.Offline() : S, new[] { w }, live ? 12 : 40); }
         catch { r = new Result { Word = w }; }
+        long msLook = swSearch.ElapsedMilliseconds;
         if (my != gen) return;
         try { r = WithRelated(r, w, live ? 15 : 8); } catch { }
+        long msRelated = swSearch.ElapsedMilliseconds - msLook;
         cur = r;
         tabs[active].Query = w;
         tabs[active].Title = w;
         tabs[active].R = r;
         RebuildTabs();
+        long msBeforeRender = swSearch.ElapsedMilliseconds;
         int n = view.Render(r);
+        Diag.Step("perf: search '" + w + "' live=" + live + " lookup " + msLook + " ms, related " + msRelated
+            + " ms, render " + (swSearch.ElapsedMilliseconds - msBeforeRender) + " ms, cards " + n
+            + ", total " + swSearch.ElapsedMilliseconds + " ms");
         lblCount.Text = n + (n == 1 ? " match" : " matches");
         RefreshStar();
         if (live) return;
