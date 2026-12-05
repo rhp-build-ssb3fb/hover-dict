@@ -728,6 +728,12 @@ class MainWindow : Form
         base.WndProc(ref m);
     }
 
+    // A thin vertical rule that groups the icon toolbar into clusters.
+    static Panel Sep()
+    {
+        return new Panel { Width = 1, Height = 30, BackColor = Th.Sep, Margin = new Padding(7, 2, 7, 2) };
+    }
+
     void BuildNav()
     {
         strip = new Panel { Height = 0, Visible = false };
@@ -740,7 +746,7 @@ class MainWindow : Form
             nav[i].Click += (o, e) => Select(k);
             side.Controls.Add(nav[i]);
         }
-        btnMode = new Button { Text = "\u25AD", Width = 26, Height = 22, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false, Margin = new Padding(2, 0, 2, 0) };
+        btnMode = new Button { Text = "\u21D4", Width = 26, Height = 22, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false, Margin = new Padding(2, 0, 2, 0) };
         btnMode.FlatAppearance.BorderSize = 0;
         btnMode.Click += (o, e) => SetCompact(!S.Compact);
         tt.SetToolTip(btnMode, "Compact mode: a small window with just the search and the results. Ctrl+M");
@@ -749,10 +755,12 @@ class MainWindow : Form
         tb.Controls.Add(Btn("\U0001F50D", 42, (o, e) => Select(0), "Dictionary: search and read definitions"));
         tb.Controls.Add(starBtn);
         tb.Controls.Add(Btn("\U0001F50A", 42, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
+        tb.Controls.Add(Sep());
         tb.Controls.Add(Btn("\U0001F4D1", 42, (o, e) => Select(4), "Favourites: your saved words"));
         tb.Controls.Add(Btn("\U0001F3AF", 42, (o, e) => Select(5), "Quiz: test yourself on your favourite words"));
         tb.Controls.Add(Btn("\U0001F552", 42, (o, e) => Select(1), "History of searched words"));
         tb.Controls.Add(Btn("\U0001F4DA", 42, (o, e) => Select(2), "Dictionaries and watched folders"));
+        tb.Controls.Add(Sep());
         tb.Controls.Add(Btn("\u2699", 42, (o, e) => Select(3), "Settings"));
         tb.Controls.Add(Btn("\U0001F310", 42, (o, e) => WebMenu((Control)o), "Look this word up on the web: Cambridge, Oxford, Merriam-Webster, Wiktionary, Wikipedia, pictures"));
         tb.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text"));
@@ -963,7 +971,7 @@ class MainWindow : Form
         right.Controls.Add(MenuBtn("\u2699", 26, (o, e) => Select(3), "Settings"));
         right.Controls.Add(MenuBtn("\u2728", 26, (o, e) => { if (HoverToggle != null) HoverToggle(); }, "Turn hover translation on or off (the wand)"));
         right.Controls.Add(MenuBtn("\u2605", 26, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites"));
-        right.Controls.Add(MenuBtn("\u25BE", 22, (o, e) => { tb.Visible = !tb.Visible; }, "Hide or show the icon toolbar under this bar"));
+        right.Controls.Add(MenuBtn("\u2630", 22, (o, e) => { tb.Visible = !tb.Visible; }, "Hide or show the icon toolbar under this bar"));
         right.Controls.Add(btnMode);
         menuBar.Controls.Add(right);
     }
@@ -1431,7 +1439,7 @@ class MainWindow : Form
         compactApplied = c;
         if (btnMode != null)
         {
-            btnMode.Text = c ? "\u25A3" : "\u25AD";
+            btnMode.Text = c ? "\u2194" : "\u21D4";
             tt.SetToolTip(btnMode, c ? "Switch to full mode (tabs, history, settings). Ctrl+M" : "Switch to compact mode (small window). Ctrl+M");
         }
     }
