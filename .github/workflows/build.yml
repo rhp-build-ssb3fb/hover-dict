@@ -3,7 +3,12 @@ on:
   push:
     branches: [main]
     paths: [VERSION]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'publish a versioned release'
+        required: false
+        default: 'no'
 permissions:
   contents: write
 jobs:
@@ -96,6 +101,26 @@ jobs:
           if (-not $p.WaitForExit(240000)) { $p.Kill() }
           "hoverlive exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
           if (Test-Path "$PWD\shots\ui-hoverlive.txt") { Get-Content "$PWD\shots\ui-hoverlive.txt" }
+      - name: Design shot, plain dictionary page
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main-plain.png", "--ui-dump", "$PWD\shots\ui-design-plain.txt", "--phase", "design") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          "design plain exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
+          if (Test-Path "$PWD\shots\ui-design-plain.txt") { Get-Content "$PWD\shots\ui-design-plain.txt" }
+      - name: Design shot, old card form
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $env:HOVERDICT_CARDS = "1"
+          $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main-cards.png", "--ui-dump", "$PWD\shots\ui-design-cards.txt", "--phase", "design") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          Remove-Item Env:\HOVERDICT_CARDS -ErrorAction SilentlyContinue
+          "design cards exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
+          if (Test-Path "$PWD\shots\ui-design-cards.txt") { Get-Content "$PWD\shots\ui-design-cards.txt" }
       - name: Search timing, old path then new
         continue-on-error: true
         shell: pwsh
@@ -194,6 +219,8 @@ jobs:
             shots/ui-hoverlive.txt
             shots/main-search.png
             shots/main-search-old.png
+            shots/main-plain.png
+            shots/main-cards.png
             shots/ui-search.txt
             shots/ui-search-old.txt
             shots/main-startup-warm.png
@@ -228,7 +255,7 @@ jobs:
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
           gh release delete-asset ui main-results.png -y 2>/dev/null || true
-          for f in shots/main-hover.png shots/ui-hover.txt shots/main-hoverlive.png shots/hoverlive-popup.png shots/ui-hoverlive.txt shots/main-search.png shots/main-search-old.png shots/ui-search.txt shots/ui-search-old.txt shots/main-startup-cold.png shots/main-startup-warm.png shots/ui-startup-cold.txt shots/ui-startup-warm.txt shots/main.png shots/main-results.png shots/main-popup.png shots/main-popup-compact.png shots/main-icons.png shots/main-history.png shots/main-settings.png shots/ui-pages.txt shots/main-mdx.png shots/main-mdx-dicts.png shots/ui-mdx.txt shots/main-perf.png shots/ui-perf.txt shots/main-600.png shots/main-320.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/ui-icons.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main-hover.png shots/ui-hover.txt shots/main-hoverlive.png shots/hoverlive-popup.png shots/ui-hoverlive.txt shots/main-search.png shots/main-search-old.png shots/main-plain.png shots/main-cards.png shots/ui-search.txt shots/ui-search-old.txt shots/main-startup-cold.png shots/main-startup-warm.png shots/ui-startup-cold.txt shots/ui-startup-warm.txt shots/main.png shots/main-results.png shots/main-popup.png shots/main-popup-compact.png shots/main-icons.png shots/main-history.png shots/main-settings.png shots/ui-pages.txt shots/main-mdx.png shots/main-mdx-dicts.png shots/ui-mdx.txt shots/main-perf.png shots/ui-perf.txt shots/main-600.png shots/main-320.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/ui-icons.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
@@ -310,6 +337,7 @@ jobs:
           Get-ChildItem dist
 
       - name: Release
+        if: ${{ github.event_name == 'push' || inputs.release == 'yes' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
