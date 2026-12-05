@@ -925,7 +925,7 @@ class Popup : Form
 
     Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
     {
-        bool rtl = Util.IsArabic(t);
+        bool rtl = Util.MostlyArabic(t);
         string fam = string.IsNullOrEmpty(cfg.PopFont) ? "Segoe UI" : cfg.PopFont;
         double scale = cfg.PopFontScale <= 0.2 ? 1.0 : cfg.PopFontScale;
         var f = new Font(fam, (float)(size * Zoom * scale), st);
@@ -967,21 +967,13 @@ class Popup : Form
         }
     }
 
-    // One label per script run, so an English definition keeps its brackets on one line and the
-    // Arabic sits on its own line, the way the main window's cards do it.
+    // One line, one label. Splitting a mixed line into a label per script run put every run on its
+    // own row and left the brackets on the wrong side; the label lays the runs out itself, in the
+    // order the line reads, once the base direction is right.
     void AddRun(string text, float size, int pad)
     {
-        try
-        {
-            var runs = ResultView.Runs(text);
-            if (runs.Count == 0) { flow.Controls.Add(Mk(text, size, Util.IsArabic(text) ? TransC : Body(), FontStyle.Regular, pad)); return; }
-            foreach (var run in runs)
-            {
-                bool ar = run.Value;
-                flow.Controls.Add(Mk(run.Key, ar ? size + 1f : size, ar ? TransC : Body(), FontStyle.Regular, pad));
-            }
-        }
-        catch { flow.Controls.Add(Mk(text, size, Util.IsArabic(text) ? TransC : Body(), FontStyle.Regular, pad)); }
+        try { flow.Controls.Add(Mk(text, size, Util.MostlyArabic(text) ? TransC : Body(), FontStyle.Regular, pad)); }
+        catch { }
     }
 
     readonly Button bKnown = new Button(), bLearn = new Button(), bNever = new Button();
