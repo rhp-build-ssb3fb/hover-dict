@@ -155,6 +155,38 @@ static class UiCheckRun
                 }
                 catch (Exception ex) { Diag.Step("narrow shot failed: " + ex.Message); }
             }
+            if (Want("layout"))
+            {
+                var lb = new System.Text.StringBuilder();
+                bool ok = true;
+                foreach (int wid in new[] { 1044, 600, 320 })
+                {
+                    w.Size = new Size(wid, 700);
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var order = w.BarOrder();
+                    lb.AppendLine("width " + wid + " -> " + string.Join(" ", order.Select(kv => kv.Key + "@" + kv.Value)));
+                    int last = int.MinValue; string lastn = "";
+                    foreach (var kv in order)
+                    {
+                        if (kv.Value < last) { ok = false; lb.AppendLine("  FAIL: " + kv.Key + " sits above " + lastn); }
+                        last = kv.Value; lastn = kv.Key;
+                    }
+                    if (wid <= 600 && order.Any(kv => kv.Key == "icons")) { ok = false; lb.AppendLine("  FAIL: the icon bar is still showing at " + wid); }
+                    if (wid >= 1044 && !order.Any(kv => kv.Key == "icons")) { ok = false; lb.AppendLine("  FAIL: the icon bar is missing at " + wid); }
+                    if (!order.Any(kv => kv.Key == "menu")) { ok = false; lb.AppendLine("  FAIL: the menu strip is missing at " + wid); }
+                    if (wid <= 340)
+                    {
+                        if (!w.CompactLayout) { ok = false; lb.AppendLine("  FAIL: compact layout did not engage at " + wid); }
+                        if (order.Any(kv => kv.Key == "bookmarks" || kv.Key == "tabs")) { ok = false; lb.AppendLine("  FAIL: a wide bar is still showing at " + wid); }
+                    }
+                    if (wid >= 1044 && w.CompactLayout) { ok = false; lb.AppendLine("  FAIL: compact layout is on at " + wid); }
+                    lb.AppendLine("  compact=" + w.CompactLayout);
+                }
+                lb.AppendLine(ok ? "LAYOUT PASS" : "LAYOUT FAIL");
+                try { File.AppendAllText(dump, lb.ToString()); } catch { }
+                Diag.Step("layout check " + (ok ? "pass" : "fail"));
+                if (!ok) return 1;
+            }
             if (Want("popup"))
             {
                 try
