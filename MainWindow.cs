@@ -1134,6 +1134,32 @@ class MainWindow : Form
         catch (Exception ex) { Log.Err("shot", ex); }
     }
 
+    public void ShotResult()
+    {
+        try
+        {
+            Select(0);
+            var r = new Result { Word = "car", Phonetic = "/kɑːr/", Translation = "سيارة" };
+            r.Offline.Add(new Entry { Dict = "Wiktionary (CC BY-SA)", Head = "car", Text = "[noun] a road vehicle with four wheels\n\"he parked the car outside\"" });
+            r.Offline.Add(new Entry { Dict = "WordNet 3.0", Head = "car", Text = "[noun] a motor vehicle with four wheels" });
+            r.Examples.Add(new[] { "I bought a new car.", "اشتريت عربية جديدة." });
+            r.Examples.Add(new[] { "The car is parked outside.", "العربية واقفة بره." });
+            r.Defs.Add(new DefItem { Pos = "noun", Text = "a road vehicle with four wheels", Example = "he parked the car outside" });
+            SetBox("car");
+            cur = r;
+            tabs[active].Query = "car";
+            tabs[active].Title = "car";
+            tabs[active].R = r;
+            RebuildTabs();
+            int n = view.Render(r);
+            lblCount.Text = n + (n == 1 ? " match" : " matches");
+            RefreshStar();
+            Application.DoEvents();
+            Diag.Step("shot-result: rendered " + n);
+        }
+        catch (Exception ex) { Diag.Step("shot-result failed: " + ex); }
+    }
+
     public string DumpTree()
     {
         var sb = new System.Text.StringBuilder();
