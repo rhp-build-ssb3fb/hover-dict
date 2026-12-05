@@ -651,7 +651,9 @@ class ResultView : Panel
         foreach (var h in order)
         {
             var m = byHead[h];
-            if (m.Senses.Count > 0 || !string.IsNullOrEmpty(m.HeadAr) || m.Pending) list.Add(m);
+            // A headword whose only content is its pronunciation still earns a card: the phonetic is
+            // shown on the headword line and the card says plainly that there is no definition.
+            if (m.Senses.Count > 0 || !string.IsNullOrEmpty(m.HeadAr) || !string.IsNullOrEmpty(m.Phonetic) || m.Pending) list.Add(m);
         }
         return list;
     }
