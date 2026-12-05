@@ -976,7 +976,13 @@ public static class Dicts
             if (s < 0 || e > rb.Length || e <= s) continue;
             string text = enc.GetString(rb, (int)s, (int)(e - s)).Trim('\0', '\r', '\n', ' ');
             if (text.StartsWith("@@@LINK=")) text = "See: " + text.Substring(8).Trim();
-            Add(m, keys[i].Value, PlainHtml(text), title);
+            var head = keys[i].Value;
+            if (head.IndexOf('[') >= 0 || head.IndexOf(']') >= 0)
+            {
+                var cleaned = head.Replace("[", "").Replace("]", "").Trim();
+                if (cleaned.Length > 0) head = cleaned;
+            }
+            Add(m, head, PlainHtml(text), title);
         }
     }
 
