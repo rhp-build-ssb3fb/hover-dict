@@ -399,12 +399,12 @@ class ResultView : Panel
         public List<string[]> Examples = new List<string[]>();
         public void Add(Sense s)
         {
-            var k = DefKey(s.Text);
-            if (k.Length > 0)
+            if ((s.Text ?? "").Length > 0)
             {
                 foreach (var x in Senses)
                 {
-                    if (DefKey(x.Text) != k) continue;
+                    if (!SameDef(x.Text, s.Text)) continue;
+                    if (s.Text.Length > x.Text.Length) x.Text = s.Text;
                     MergeAr(x.Ar, s.Ar);
                     if (x.Example.Length == 0) x.Example = s.Example;
                     if (x.Pos.Length == 0) x.Pos = s.Pos;
@@ -460,10 +460,33 @@ class ResultView : Panel
     static void MergeAr(List<string> into, IEnumerable<string> more)
     {
         var all = new List<string>();
-        foreach (var a in into) { var t = (a ?? "").Trim(); if (t.Length > 0 && !all.Contains(t)) all.Add(t); }
-        foreach (var a in more) { var t = (a ?? "").Trim(); if (t.Length > 0 && !all.Contains(t)) all.Add(t); }
+        Action<string> take = delegate (string raw)
+        {
+            foreach (var piece in (raw ?? "").Split(new[] { '\u060C', ',', ';', '\u061B' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var t = piece.Trim().Trim('(', ')', '[', ']', ':', '.').Trim();
+                if (t.Length > 0 && !all.Contains(t)) all.Add(t);
+            }
+        };
+        foreach (var a in into) take(a);
+        foreach (var a in more) take(a);
         into.Clear();
         if (all.Count > 0) into.Add(string.Join("\u060C ", all));
+    }
+
+    // Same sense when the definitions read the same, or when the shorter one is a whole-word prefix
+    // of the longer: the Arabic WordNet gloss stops at "a motor vehicle with four wheels" where the
+    // other source carries on "; usually propelled by an internal combustion engine".
+    static bool SameDef(string a, string b)
+    {
+        var ka = DefKey(a); var kb = DefKey(b);
+        if (ka.Length == 0 || kb.Length == 0) return false;
+        if (ka == kb) return true;
+        var shortK = ka.Length <= kb.Length ? ka : kb;
+        var longK = ka.Length <= kb.Length ? kb : ka;
+        if (shortK.Length < 12) return false;
+        if (longK.Length > shortK.Length * 3) return false;
+        return longK.StartsWith(shortK, StringComparison.Ordinal) && (longK[shortK.Length] == ' ' || longK[shortK.Length] == ';' || longK[shortK.Length] == ',');
     }
 
     // One line of the stored entry is one sense. The packs write a line as
@@ -519,11 +542,11 @@ class ResultView : Panel
                 pending.AddRange(ar);
                 continue;
             }
-            var key = DefKey(english);
             Sense same = null;
-            if (key.Length > 0) foreach (var x in list) if (DefKey(x.Text) == key) { same = x; break; }
+            foreach (var x in list) if (SameDef(x.Text, english)) { same = x; break; }
             if (same != null)
             {
+                if (english.Length > same.Text.Length) same.Text = english;
                 MergeAr(same.Ar, ar);
                 if (same.Example.Length == 0 && cur != null && cur.Example.Length > 0) same.Example = cur.Example;
                 cur = same;
