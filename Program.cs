@@ -514,6 +514,9 @@ static class UiCheckRun
                 {
                     try { w.Hide(); } catch { }
                     try { File.Delete(Log.FilePath); } catch { }
+                    // The real app runs inside Application.Run, which installs this context. Without
+                    // it the hover's continuations land on a pool thread and cannot touch the window.
+                    try { System.Threading.SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext()); } catch { }
                     app = new App();
                     var tw = System.Diagnostics.Stopwatch.StartNew();
                     while (Dicts.Busy && tw.ElapsedMilliseconds < 180000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
@@ -613,6 +616,28 @@ static class UiCheckRun
                     catch (Exception ex) { Diag.Step("searchtiming: shot failed " + ex.Message); }
                 }
                 catch (Exception ex) { Diag.Step("searchtiming failed: " + ex); }
+            }
+            if (Want("design"))
+            {
+                // One word with several senses, drawn by the app: the same picture in the plain
+                // dictionary form and, with HOVERDICT_CARDS=1, in the old card form.
+                try
+                {
+                    var tw = System.Diagnostics.Stopwatch.StartNew();
+                    while (Dicts.Busy && tw.ElapsedMilliseconds < 180000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                    w.StartPosition = FormStartPosition.Manual;
+                    w.Location = new Point(0, 0);
+                    w.Size = new Size(1044, 788);
+                    w.Show();
+                    for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    w.ShotQuery("car");
+                    for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                    var db = new Bitmap(w.Width, w.Height);
+                    w.DrawToBitmap(db, new Rectangle(0, 0, w.Width, w.Height));
+                    db.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("design: shot saved plain=" + ResultView.Plain + ", cards " + w.Drawn + ", count line '" + w.CountLine + "'");
+                }
+                catch (Exception ex) { Diag.Step("design failed: " + ex); }
             }
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("HoverDict " + App.Ver + " ui-check phase=" + phase);
@@ -1067,30 +1092,48 @@ class Popup : Form
             FitToContent(reposition);
             return;
         }
-        if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 10.5f, Dim));
-        foreach (var e in r.Offline.Take(3))
+        // The popup is a small dictionary entry, not a card: the word bold at the top, the senses
+        // under it, three at most because the space is short, and nothing drawn around them.
+        var model = ResultView.Models(r).FirstOrDefault();
+        if (model != null)
         {
-            flow.Controls.Add(Mk("\u2022 " + e.Head, 13f, HeadC, FontStyle.Bold));
-            AddLines(e.Text);
-            if (!string.IsNullOrEmpty(e.Example)) flow.Controls.Add(Mk(e.Example, 10.5f, Dim, FontStyle.Italic, 14));
-            flow.Controls.Add(Mk("[" + e.Dict + "]", 8.5f, Dim, FontStyle.Regular, 14));
-            flow.Controls.Add(Sep(Avail()));
+            var hrow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MaximumSize = new Size(Math.Max(140, Avail()), 0),
+                BackColor = Bg,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            hrow.Controls.Add(Mk(model.Head, 15.5f, HeadC, FontStyle.Bold, 0));
+            var phon = !string.IsNullOrEmpty(model.Phonetic) ? model.Phonetic : (r.Phonetic ?? "");
+            if (!string.IsNullOrEmpty(phon)) hrow.Controls.Add(Mk(phon, 10.5f, Dim, FontStyle.Regular, 0));
+            var posw = string.Join(", ", model.Senses.Select(x => x.Pos).Where(x => !string.IsNullOrEmpty(x)).Distinct());
+            if (posw.Length > 0) hrow.Controls.Add(Mk(posw, 10.5f, PosC, FontStyle.Bold, 0));
+            flow.Controls.Add(hrow);
+            int si = 0;
+            foreach (var sen in model.Senses.Take(3))
+            {
+                si++;
+                if (!string.IsNullOrEmpty(sen.Text)) flow.Controls.Add(Mk(si + ".  " + sen.Text, 12f, Body(), FontStyle.Regular, 0));
+                foreach (var a in sen.Ar) flow.Controls.Add(Mk(a, 14f, TransC, FontStyle.Regular, 20));
+                if (!string.IsNullOrEmpty(sen.Example)) flow.Controls.Add(Mk("\u201C" + sen.Example + "\u201D", 11f, Dim, FontStyle.Italic, 28));
+            }
+            if (model.Senses.Count > 3)
+                flow.Controls.Add(Mk("+ " + (model.Senses.Count - 3) + " more in the main window", 10f, Dim, FontStyle.Regular, 0));
+            var src = string.Join(" \u00B7 ", model.Sources.Where(x => !string.IsNullOrEmpty(x)).Distinct());
+            if (src.Length > 0) flow.Controls.Add(Mk(src, 9f, Dim, FontStyle.Regular, 0));
         }
-        if (r.Offline.Count > 3)
-            flow.Controls.Add(Mk("+ " + (r.Offline.Count - 3) + " more in the main window", 10f, Dim, FontStyle.Regular, 14));
-        if (r.Translation != null)
-        {
-            flow.Controls.Add(Mk("\u2022 " + r.Word, 13f, HeadC, FontStyle.Bold));
-            flow.Controls.Add(Mk(r.Translation, 14f, TransC, FontStyle.Regular, 14));
-            flow.Controls.Add(Sep(Avail()));
-        }
+        else if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic, 10.5f, Dim));
+        if (r.Translation != null) flow.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 0));
         foreach (var d in r.Defs)
         {
-            flow.Controls.Add(Mk("[" + d.Pos + "]", 10.5f, PosC, FontStyle.Bold));
-            flow.Controls.Add(Mk(d.Text, 11.5f, TextC, FontStyle.Regular, 14));
-            AddTr(d.Text, 24);
-            if (!string.IsNullOrEmpty(d.Example)) flow.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 10.5f, Dim, FontStyle.Italic, 14));
-            AddTr(d.Example, 24);
+            var line = (!string.IsNullOrEmpty(d.Pos) ? d.Pos + ".  " : "") + d.Text;
+            flow.Controls.Add(Mk(line, 12f, Body(), FontStyle.Regular, 0));
+            AddTr(d.Text, 20);
+            if (!string.IsNullOrEmpty(d.Example)) flow.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 28));
         }
         if (r.Examples.Count > 0)
         {
