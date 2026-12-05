@@ -11,8 +11,15 @@ using System.Windows.Forms;
 static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        string shot = null, dump = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--screenshot" && i + 1 < args.Length) shot = args[++i];
+            else if (args[i] == "--ui-dump" && i + 1 < args.Length) dump = args[++i];
+        }
+        if (shot != null) { Environment.Exit(UiCheckRun.Go(shot, dump ?? (shot + ".png.txt"))); return; }
         bool created;
         using (var mtx = new Mutex(true, "HoverDictSingleInstance", out created))
         {
@@ -20,6 +27,63 @@ static class Program
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.Run(new App());
+        }
+    }
+}
+
+static class UiCheckRun
+{
+    public static int Go(string png, string dump)
+    {
+        try
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            var s = new Settings();
+            Th.Set(s.Theme, s.CustomBg, s.CustomAccent);
+            Dicts.Roots = s.DictFolders;
+            try { Dicts.Load(); } catch (Exception ex) { Log.Err("uicheck-dicts", ex); }
+            try { History.Load(); } catch { }
+            var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
+            w.StartPosition = FormStartPosition.Manual;
+            w.Location = new Point(0, 0);
+            w.Size = new Size(1200, 820);
+            w.Show();
+            for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+            w.ShotQuery("car");
+            for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+            var bmp = new Bitmap(w.Width, w.Height);
+            using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(30, 33, 40));
+            w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
+            bmp.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("HoverDict " + App.Ver + " ui-check");
+            sb.AppendLine("dictionary entries: " + Dicts.Count);
+            sb.AppendLine("window: " + w.Width + "x" + w.Height);
+            sb.AppendLine(w.DumpTree());
+            try
+            {
+                var pop = new Popup();
+                var r = new Result { Word = "car", Translation = "\u0633\u064A\u0627\u0631\u0629" };
+                r.Offline.Add(new Entry { Dict = "wiktionary", Head = "car", Text = "[noun] a road vehicle with four wheels\n\"he parked the car outside\"" });
+                r.Offline.Add(new Entry { Dict = "wordnet", Head = "car", Text = "[noun] a motor vehicle with four wheels" });
+                pop.Present(r, new Point(300, 300), true);
+                pop.Show();
+                for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                var pb = new Bitmap(pop.Width, pop.Height);
+                pop.DrawToBitmap(pb, new Rectangle(0, 0, pop.Width, pop.Height));
+                pb.Save(png.Replace(".png", "-popup.png"), System.Drawing.Imaging.ImageFormat.Png);
+                sb.AppendLine("popup: " + pop.Width + "x" + pop.Height);
+            }
+            catch (Exception ex) { sb.AppendLine("popup shot failed: " + ex.Message); }
+            try { File.WriteAllText(dump, sb.ToString()); } catch { }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            try { File.WriteAllText(dump, "ui-check failed: " + ex); } catch { }
+            return 1;
         }
     }
 }
