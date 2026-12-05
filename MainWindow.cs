@@ -1755,7 +1755,16 @@ class MainWindow : Form
 
     void BuildDicts()
     {
-        var hint = new Label { Text = "Dictionary files in your dictionaries folder. Supported: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict/.dict.dz), XDXF (.xdxf). You can also drop files or a folder on this window. MDict (.mdx) is read, including files that only encrypt their index; Babylon .bgl and SQLite are not supported yet. Add a folder below and HoverDict scans it, including subfolders, and reloads when files change.", Location = new Point(16, 8), Size = new Size(700, 50), ForeColor = Dim };
+        var hint = new Label { Text = "Dictionary files in your dictionaries folder. Supported: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict/.dict.dz), XDXF (.xdxf). You can also drop files or a folder on this window. MDict (.mdx) is read, including files that only encrypt their index; Babylon .bgl and SQLite are not supported yet. Add a folder below and HoverDict scans it, including subfolders, and reloads when files change.", Location = new Point(16, 8), ForeColor = Dim, AutoSize = false };
+        Action fitHint = () =>
+        {
+            int hw = Math.Max(160, pDicts.ClientSize.Width - 32);
+            hint.Width = hw;
+            hint.Height = TextRenderer.MeasureText(hint.Text, hint.Font, new Size(hw, 0), TextFormatFlags.WordBreak).Height + 8;
+        };
+        fitHint();
+        pDicts.Resize += (s2, e2) => fitHint();
+        if (Util.IsArabic(hint.Text)) hint.RightToLeft = RightToLeft.Yes;
         hint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
         pDicts.Controls.Add(hint);
         lv.View = View.Details;
