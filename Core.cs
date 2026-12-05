@@ -1000,6 +1000,16 @@ public static class Dicts
 
     static void Finish(Dictionary<string, List<Entry>> m)
     {
+        // A headword from the headword index that no file ever filled would otherwise sit on screen
+        // saying "loading the entry" for good. Once every file is in, a placeholder has no owner.
+        try
+        {
+            var dead = new List<string>();
+            foreach (var kv in m) if (IsPending(kv.Value)) dead.Add(kv.Key);
+            foreach (var d in dead) m.Remove(d);
+            if (dead.Count > 0) Diag.Step("perf: dropped " + dead.Count + " headwords with no entry");
+        }
+        catch (Exception ex) { Log.Note("index", "placeholder sweep failed: " + ex.Message); }
         var keys = m.Keys.ToArray();
         Array.Sort(keys, StringComparer.Ordinal);
         sortedKeys = keys;
