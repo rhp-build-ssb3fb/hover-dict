@@ -625,7 +625,18 @@ class ResultView : Panel
             // line is a phonetic on the headword, never a sense: ParseSenses drops both. What is left
             // over is not a definition, so the entry shows what it has and the card says the rest.
             List<string> leftover;
-            foreach (var sn in ParseSenses(e, src, out leftover)) m.Add(sn);
+            var parsed = ParseSenses(e, src, out leftover);
+            foreach (var sn in parsed) m.Add(sn);
+            if (leftover.Count > 0)
+            {
+                // A source gave Arabic and no English sense: that is the meaning of the word, so it
+                // sits under the headword as a translation, and the numbered senses start at 1 from
+                // the first English one.
+                var all = new List<string>();
+                if (!string.IsNullOrEmpty(m.HeadAr)) all.AddRange(m.HeadAr.Split(new[] { "\u060C " }, StringSplitOptions.RemoveEmptyEntries));
+                MergeAr(all, leftover);
+                m.HeadAr = string.Join("\u060C ", all);
+            }
         }
         if (r.Defs.Count > 0 || r.Examples.Count > 0 || r.Translation != null)
         {
@@ -705,6 +716,8 @@ class ResultView : Panel
             flow.Controls.Add(Mk(Dicts.EmptyLine(), 10.5f, Dim, FontStyle.Italic, 2));
             return;
         }
+        // The Arabic of an entry that gave no English sense, printed under the headword before the list.
+        if (!string.IsNullOrEmpty(m.HeadAr)) flow.Controls.Add(Mk(m.HeadAr, 14f, TransC, FontStyle.Regular, 26));
         int i = 0;
         foreach (var sen in m.Senses.Take(maxSenses))
         {
