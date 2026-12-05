@@ -6,6 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>HoverDict</AssemblyName>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
     <LangVersion>latest</LangVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -18,5 +19,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="data\*.gz" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="icon.ico" LogicalName="icon.ico" />
   </ItemGroup>
 </Project>
