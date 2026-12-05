@@ -61,14 +61,30 @@ static class UiCheckRun
             Dicts.Roots = s.DictFolders;
             try { Dicts.Load(); } catch (Exception ex) { Log.Err("uicheck-dicts", ex); }
             try { History.Load(); } catch { }
+            Diag.Path = dump;
+            AppDomain.CurrentDomain.UnhandledException += (o, e) => Diag.Step("unhandled: " + e.ExceptionObject);
+            Application.ThreadException += (o, e) => Diag.Step("thread-exception: " + e.Exception);
             try { File.WriteAllText(dump, "uicheck: start\r\n"); } catch { }
+            try
+            {
+                var probe = new Form { Width = 420, Height = 220, Text = "probe", BackColor = Color.White };
+                probe.CreateControl();
+                for (int i = 0; i < 5; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                var pbm = new Bitmap(probe.Width, probe.Height);
+                probe.DrawToBitmap(pbm, new Rectangle(0, 0, probe.Width, probe.Height));
+                pbm.Save(Path.Combine(Path.GetDirectoryName(png), "probe.png"), System.Drawing.Imaging.ImageFormat.Png);
+                Diag.Step("probe: window rendered ok");
+                probe.Hide();
+                probe.Dispose();
+            }
+            catch (Exception ex) { Diag.Step("probe failed: " + ex); }
             var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
             w.StartPosition = FormStartPosition.Manual;
             w.Location = new Point(0, 0);
             w.Size = new Size(1200, 820);
             try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
-            try { w.Show(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: show failed " + ex.Message + "\r\n"); } catch { } w.CreateControl(); }
-            try { File.AppendAllText(dump, "uicheck: shown " + w.Width + "x" + w.Height + "\r\n"); } catch { }
+            try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
+            try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
             for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
             w.ShotQuery("car");
             for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
