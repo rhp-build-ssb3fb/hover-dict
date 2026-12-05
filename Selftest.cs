@@ -34,12 +34,8 @@ static class Selftest
     public static int Run(string reportPath)
     {
         try { Body(reportPath); }
-        catch (Exception ex)
-        {
-            Bad("harness", ex.GetType().Name + ": " + ex.Message);
-            try { Write(reportPath); } catch { }
-            return 1;
-        }
+        catch (Exception ex) { Bad("harness", ex.GetType().Name + ": " + ex.Message); }
+        try { Write(reportPath); } catch { }
         return fails == 0 ? 0 : 1;
     }
 
