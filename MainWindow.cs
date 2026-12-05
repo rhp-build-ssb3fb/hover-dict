@@ -574,7 +574,7 @@ class MainWindow : Form
     readonly Label qWord = new Label(), qInfo = new Label();
     readonly Button[] qOpt = new Button[4];
     readonly Random rnd = new Random();
-    string qAnswer, qSpeak, favFilter = "all";
+    string qAnswer, qSpeak, favFilter = "all", favMode = "saved";
     int qTotal, qCorrect;
     readonly ComboBox cbTheme = new ComboBox(), cbVoice = new ComboBox();
     readonly NumericUpDown nudRate = new NumericUpDown();
@@ -1163,6 +1163,18 @@ class MainWindow : Form
     List<string[]> LoadSaved()
     {
         var l = new List<string[]>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var v in VocabStore.All())
+            {
+                if (!v.Saved || string.IsNullOrEmpty(v.Word)) continue;
+                if (!seen.Add(v.Word)) continue;
+                var date = v.Updated > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(v.Updated).LocalDateTime.ToString("yyyy-MM-dd") : "";
+                l.Add(new[] { v.Word, v.Def ?? "", date });
+            }
+        }
+        catch { }
         var f = Path.Combine(Settings.Dir, "saved.tsv");
         try
         {
@@ -1170,7 +1182,7 @@ class MainWindow : Form
                 foreach (var line in File.ReadAllLines(f))
                 {
                     var p = line.TrimStart('\uFEFF').Split('\t');
-                    if (p.Length >= 1 && p[0].Length > 0) l.Add(p);
+                    if (p.Length >= 1 && p[0].Length > 0 && seen.Add(p[0])) l.Add(p);
                 }
         }
         catch { }
@@ -1190,9 +1202,39 @@ class MainWindow : Form
         starBtn.ForeColor = s ? Color.FromArgb(255, 200, 87) : Color.White;
     }
 
+    static string StateName(string s)
+    {
+        if (s == VocabStore.Known) return "Known";
+        if (s == VocabStore.ToLearn) return "To learn";
+        if (s == VocabStore.DontLearn) return "Don't learn";
+        if (s == VocabStore.Special) return "Special";
+        return "";
+    }
+
+    public void RefreshStates()
+    {
+        try { RefreshSaved(); RefreshStar(); } catch { }
+    }
+
     void RefreshSaved()
     {
         lvs.Items.Clear();
+        if (favMode != "saved")
+        {
+            foreach (var v in VocabStore.WithState(favMode))
+            {
+                bool ar = Util.IsArabic(v.Word);
+                if (favFilter == "en" && ar) continue;
+                if (favFilter == "ar" && !ar) continue;
+                var li = new ListViewItem(v.Word);
+                li.Tag = v.Word;
+                li.SubItems.Add(v.Def ?? "");
+                li.SubItems.Add(v.Updated > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(v.Updated).LocalDateTime.ToString("yyyy-MM-dd") : "");
+                li.SubItems.Add(StateName(v.State));
+                lvs.Items.Add(li);
+            }
+            return;
+        }
         var all = LoadSaved();
         for (int ix = 0; ix < all.Count; ix++)
         {
@@ -1201,9 +1243,10 @@ class MainWindow : Form
             if (favFilter == "en" && ar) continue;
             if (favFilter == "ar" && !ar) continue;
             var li = new ListViewItem(p[0]);
-            li.Tag = ix;
+            li.Tag = p[0];
             li.SubItems.Add(p.Length > 1 ? p[1] : "");
             li.SubItems.Add(p.Length > 2 ? p[2] : "");
+            li.SubItems.Add(StateName(VocabStore.StateOf(p[0])));
             lvs.Items.Add(li);
         }
     }
@@ -1211,20 +1254,22 @@ class MainWindow : Form
     void DeleteSaved()
     {
         if (lvs.SelectedItems.Count == 0) return;
-        int idx = (int)lvs.SelectedItems[0].Tag;
-        var l = LoadSaved();
-        if (idx < l.Count)
+        var word = lvs.SelectedItems[0].Text;
+        if (string.IsNullOrEmpty(word)) return;
+        try { VocabStore.SetSaved(word, Vocab.LangOf(word), false); } catch { }
+        try
         {
-            l.RemoveAt(idx);
-            try { File.WriteAllLines(Path.Combine(Settings.Dir, "saved.tsv"), l.Select(p => string.Join("\t", p)), new System.Text.UTF8Encoding(true)); } catch { }
+            var l = LoadSaved().Where(p => !string.Equals(p[0], word, StringComparison.OrdinalIgnoreCase)).ToList();
+            File.WriteAllLines(Path.Combine(Settings.Dir, "saved.tsv"), l.Select(p => string.Join("\t", p)), new System.Text.UTF8Encoding(true));
         }
+        catch { }
         RefreshSaved();
         RefreshStar();
     }
 
     void BuildSaved()
     {
-        var top = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = Bg };
+        var top = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Bg };
         var b1 = Btn("Open", 90, (o, e) => { if (lvs.SelectedItems.Count > 0) Lookup(lvs.SelectedItems[0].Text); }, "Look up the selected word");
         b1.Location = new Point(12, 10);
         var b2 = Btn("Delete", 90, (o, e) => DeleteSaved(), "Remove the selected word from favourites");
@@ -1240,14 +1285,25 @@ class MainWindow : Form
             fb.Location = new Point(340 + q * 96, 10);
             top.Controls.Add(fb);
         }
+        var lblMode = new Label { Text = "Show:", Location = new Point(14, 56), Size = new Size(44, 20), ForeColor = Dim };
+        top.Controls.Add(lblMode);
+        string[][] md = { new[] { "saved", "Saved" }, new[] { VocabStore.Known, "Known" }, new[] { VocabStore.ToLearn, "To learn" }, new[] { VocabStore.DontLearn, "Don't learn" }, new[] { VocabStore.Special, "Special" } };
+        for (int q = 0; q < 5; q++)
+        {
+            var code = md[q][0];
+            var mb = Btn(md[q][1], q >= 3 ? 104 : 92, (o, e) => { favMode = code; RefreshSaved(); }, "Show words in this state (shared with VidLingo)");
+            mb.Location = new Point(60 + q * 100, 50);
+            top.Controls.Add(mb);
+        }
         lvs.View = View.Details;
         lvs.FullRowSelect = true;
         lvs.BackColor = Field;
         lvs.ForeColor = Th.UiText;
         lvs.BorderStyle = BorderStyle.None;
         lvs.Columns.Add("Word", 220);
-        lvs.Columns.Add("Meaning", 480);
-        lvs.Columns.Add("Saved", 110);
+        lvs.Columns.Add("Meaning", 400);
+        lvs.Columns.Add("Saved", 100);
+        lvs.Columns.Add("State", 100);
         lvs.Dock = DockStyle.Fill;
         lvs.Font = new Font("Segoe UI", 11f);
         lvs.DoubleClick += (o, e) => { if (lvs.SelectedItems.Count > 0) Lookup(lvs.SelectedItems[0].Text); };
