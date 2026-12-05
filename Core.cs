@@ -582,8 +582,9 @@ public static class Dicts
                 {
                     part.Clear();
                     try { ParseFile(f, name, part); } catch (Exception ex) { Diag.Step("perf: parse failed " + Path.GetFileName(f) + ": " + ex.Message); }
-                    try { if (sig.Length > 0) { var cp = FileCachePath(f); if (cp != null) SaveBlob(cp, sig, part); } } catch { }
-                    if (tat) { try { SaveExPool(sig); } catch { } }
+                    try { if (sig.Length > 0) { var cp = FileCachePath(f); if (cp != null) SaveBlob(cp, sig, part); } }
+                    catch (Exception ex) { Log.Note("cache", "write failed for " + Path.GetFileName(f) + ": " + ex.Message); }
+                    if (tat) { try { SaveExPool(sig); } catch (Exception ex) { Log.Note("cache", "write failed for the example pool: " + ex.Message); } }
                 }
                 parts[i] = part;
                 BusyFile = name;
@@ -597,7 +598,8 @@ public static class Dicts
             try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
             Finish(m);
             Diag.Step("perf: index ready " + sw.ElapsedMilliseconds + " ms, entries " + Count);
-            try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); } catch { }
+            try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); }
+            catch (Exception ex) { Log.Note("cache", "write failed for the index: " + ex.Message); }
         }
         finally { Busy = false; BusyFile = ""; }
     }
@@ -673,7 +675,18 @@ public static class Dicts
         catch { return ""; }
     }
 
-    static string CachePath { get { return Path.Combine(Settings.Dir, "index.cache"); } }
+    // The index cache lives in local app data: it is rebuilt from the dictionaries in seconds and
+    // must never travel with a roaming profile.
+    static string CacheDir
+    {
+        get
+        {
+            try { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HoverDict", "index-cache"); }
+            catch { return Path.Combine(Settings.Dir, "index-cache"); }
+        }
+    }
+
+    static string CachePath { get { return Path.Combine(CacheDir, "index.cache"); } }
 
     static string FileCachePath(string f)
     {
@@ -684,7 +697,7 @@ public static class Dicts
                 var h = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(f).ToLowerInvariant()));
                 var sb = new System.Text.StringBuilder();
                 foreach (var b in h) sb.Append(b.ToString("x2"));
-                var dir = Path.Combine(Settings.Dir, "index-cache");
+                var dir = CacheDir;
                 Directory.CreateDirectory(dir);
                 return Path.Combine(dir, sb.ToString() + ".bin");
             }
@@ -692,7 +705,7 @@ public static class Dicts
         catch { return null; }
     }
 
-    static string ExPoolPath { get { return Path.Combine(Settings.Dir, "index-cache", "ex-pool.bin"); } }
+    static string ExPoolPath { get { return Path.Combine(CacheDir, "ex-pool.bin"); } }
 
     static void SaveExPool(string sig)
     {
@@ -782,7 +795,7 @@ public static class Dicts
             }
             return m.Count > 0;
         }
-        catch { m.Clear(); return false; }
+        catch (Exception ex) { m.Clear(); Log.Note("cache", "read failed " + path + ": " + ex.Message); return false; }
     }
 
     static void SaveCache(Dictionary<string, List<Entry>> m, string fp) { SaveBlob(CachePath, fp, m); }
@@ -790,6 +803,8 @@ public static class Dicts
     static void SaveBlob(string path, string sig, Dictionary<string, List<Entry>> m)
     {
         if (path == null) return;
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var tmp = path + ".tmp";
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
         using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
