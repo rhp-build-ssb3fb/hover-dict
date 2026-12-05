@@ -618,9 +618,12 @@ class MainWindow : Form
         Text = "HoverDict v" + App.Ver;
         SetStyle(ControlStyles.ResizeRedraw, true);
         FormBorderStyle = FormBorderStyle.None;
-        Padding = new Padding(6);
+        Padding = new Padding(10);
         Size = new Size(980, 680);
-        MinimumSize = new Size(720, 480);
+        MinimumSize = new Size(560, 380);
+        ShowInTaskbar = true;
+        MinimizeBox = true;
+        MaximizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
         try
         {
@@ -698,7 +701,7 @@ class MainWindow : Form
         {
             long lp = m.LParam.ToInt64();
             var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
-            int g = 7;
+            int g = 10;
             bool l = p.X < g, r = p.X >= ClientSize.Width - g, t = p.Y < g, b = p.Y >= ClientSize.Height - g;
             int hit = 0;
             if (t && l) hit = 13; else if (t && r) hit = 14; else if (b && l) hit = 16; else if (b && r) hit = 17;
@@ -1091,8 +1094,8 @@ class MainWindow : Form
         bool c = S.Compact;
         side.Visible = !c;
         tabBar.Visible = !c && tabs.Count > 1;
-        if (c && !compactApplied) { MinimumSize = new Size(440, 300); Size = new Size(460, 500); Select(0); }
-        else if (!c && compactApplied) { MinimumSize = new Size(720, 480); Size = new Size(980, 680); }
+        if (c && !compactApplied) { MinimumSize = new Size(380, 280); Size = new Size(460, 500); Select(0); }
+        else if (!c && compactApplied) { MinimumSize = new Size(560, 380); Size = new Size(980, 680); }
         compactApplied = c;
         if (btnMode != null)
         {
