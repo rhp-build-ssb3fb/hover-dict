@@ -225,14 +225,16 @@ class ResultView : Panel
             }
             var row = c as Panel;
             if (row == null) continue;
-            int need = 0;
+            int leftNeed = 0, tailNeed = 0;
             foreach (Control k in row.Controls)
             {
+                int fromRight = row.Width - k.Left;
                 var kl = k as Label;
-                int right = k.Left + k.Width;
-                if (kl != null && !string.IsNullOrEmpty(kl.Text)) right = Math.Max(right, k.Left + TextRenderer.MeasureText(kl.Text, kl.Font).Width + 6);
-                if (right > need) need = right;
+                int textW = kl != null && !string.IsNullOrEmpty(kl.Text) ? TextRenderer.MeasureText(kl.Text, kl.Font).Width : k.Width;
+                if (fromRight < textW + 60) { if (fromRight > tailNeed) tailNeed = fromRight; }
+                else if (k.Left + textW > leftNeed) leftNeed = k.Left + textW;
             }
+            int need = leftNeed + (leftNeed > 0 ? 24 : 0) + tailNeed;
             if (need > natural) natural = need;
         }
         int pad = card.Padding.Left + card.Padding.Right;
@@ -707,6 +709,7 @@ class MainWindow : Form
     readonly FlowLayoutPanel bookBar = new FlowLayoutPanel();
     Panel topRow;
     Button hamb;
+    Label vlab;
     bool autoNarrow;
     bool compactLayout;
     readonly Panel menuBar = new Panel();
@@ -916,6 +919,9 @@ class MainWindow : Form
         autoNarrow = narrow;
         compactLayout = small;
         if (tb != null && !tb.IsDisposed) tb.Visible = !narrow;
+        if (vlab != null && !vlab.IsDisposed) vlab.Visible = !small;
+        // The compact window is allowed to be smaller than the full one.
+        MinimumSize = small ? new Size(300, 170) : new Size(360, 220);
         if (bookBar != null && !bookBar.IsDisposed) bookBar.Visible = !small;
         if (lblCount != null && !lblCount.IsDisposed) lblCount.Visible = !small;
         foreach (var b in menuBtns) if (b != null && !b.IsDisposed) b.Visible = !small;
@@ -1078,7 +1084,7 @@ class MainWindow : Form
         grip.MouseDown += drag;
         tt.SetToolTip(grip, "Drag here to move the window");
         flow.Controls.Add(grip);
-        var vlab = new Label { Text = "HoverDict v" + App.Ver, AutoSize = true, ForeColor = Dim, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 5, 10, 0), Cursor = Cursors.SizeAll };
+        vlab = new Label { Text = "HoverDict v" + App.Ver, AutoSize = true, ForeColor = Dim, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 5, 10, 0), Cursor = Cursors.SizeAll };
         vlab.MouseDown += drag;
         tt.SetToolTip(vlab, "HoverDict version " + App.Ver + ". Drag here to move the window");
         flow.Controls.Add(vlab);
