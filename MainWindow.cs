@@ -209,6 +209,60 @@ class ResultView : Panel
         }
     }
 
+    // Shrink a card to the width its own text needs, so a short definition does not leave
+    // a wide empty strip on the right. Long text keeps the full width.
+    void FitCard(FlowLayoutPanel card)
+    {
+        int natural = 0;
+        foreach (Control c in card.Controls)
+        {
+            var lb = c as Label;
+            if (lb != null && !string.IsNullOrEmpty(lb.Text))
+            {
+                int n = TextRenderer.MeasureText(lb.Text, lb.Font).Width + lb.Margin.Left + lb.Margin.Right;
+                if (n > natural) natural = n;
+                continue;
+            }
+            var row = c as Panel;
+            if (row == null) continue;
+            int need = 0;
+            foreach (Control k in row.Controls)
+            {
+                var kl = k as Label;
+                int right = k.Left + k.Width;
+                if (kl != null && !string.IsNullOrEmpty(kl.Text)) right = Math.Max(right, k.Left + TextRenderer.MeasureText(kl.Text, kl.Font).Width + 6);
+                if (right > need) need = right;
+            }
+            if (need > natural) natural = need;
+        }
+        int pad = card.Padding.Left + card.Padding.Right;
+        int target = Math.Min(cw, Math.Max(240, natural + pad + 2));
+        if (target >= cw - 8) return;
+        int inner = target - pad;
+        foreach (Control c in card.Controls)
+        {
+            var lb = c as Label;
+            if (lb != null)
+            {
+                lb.Width = Math.Max(40, inner - lb.Margin.Left);
+                string t = lb.Text ?? "";
+                var sz = TextRenderer.MeasureText(t, lb.Font, new Size(lb.Width, 0), TextFormatFlags.WordBreak | (Util.IsArabic(t) ? TextFormatFlags.RightToLeft : 0));
+                lb.Height = sz.Height + 2;
+                continue;
+            }
+            var row = c as Panel;
+            if (row == null) continue;
+            int oldW = row.Width;
+            row.Width = inner;
+            foreach (Control k in row.Controls)
+            {
+                int fromRight = oldW - k.Left;
+                k.Left = Math.Max(0, inner - fromRight);
+            }
+        }
+        card.Width = target;
+    }
+
     // The compact block: word, phonetic, pos, the Arabic meaning, one example and the icon row.
     int RenderCompact(Result r)
     {
@@ -281,6 +335,7 @@ class ResultView : Panel
             if (!string.IsNullOrEmpty(e.Example)) card.Controls.Add(Mk(e.Example, 11f, Dim, FontStyle.Italic, 14));
             card.Controls.Add(Mk("[" + e.Dict + "]", 9f, Dim, FontStyle.Regular, 14));
             card.Controls.Add(ActionRow(e.Head, e.Text));
+            FitCard(card);
             host = flow; cw = W; lbg = Th.Bg;
             flow.Controls.Add(card);
         }
@@ -720,6 +775,8 @@ class MainWindow : Form
         side.SendToBack();
         tb.SendToBack();
         strip.SendToBack();
+        // The back-most top bar takes the top edge, so the menu strip is sent back last.
+        menuBar.SendToBack();
         Diag.Step("ctor:controls");
         Select(0);
         Diag.Step("ctor:select");
