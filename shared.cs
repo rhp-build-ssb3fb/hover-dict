@@ -37,9 +37,12 @@ public static class VocabStore
     static readonly Dictionary<string, JsonObject> raw = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
     static bool loaded;
 
+    // The self test points this at a temporary folder so it never touches the user's own words.
+    public static string RootOverride;
+
     public static string Root
     {
-        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VidLingoDictionaries"); }
+        get { return RootOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VidLingoDictionaries"); }
     }
 
     public static string FilePath { get { return Path.Combine(Root, "shared-vocab.json"); } }
