@@ -607,6 +607,13 @@ class ResultView : Panel
             var src = e.Dict ?? "";
             if (src.Length > 0 && !m.Sources.Contains(src)) m.Sources.Add(src);
             foreach (var sn in ParseSenses(e, src)) m.Add(sn);
+            // The entry arrived but nothing parsed out of it: show its own line instead of hiding it
+            // behind a "loading" line that would never clear.
+            if (m.Senses.Count == 0 && !string.IsNullOrEmpty(e.Text))
+            {
+                var raw = FirstMeaning(e.Text);
+                if (raw.Length > 0) m.Add(new Sense { Text = raw, Pos = FirstPos(e.Text), Source = src });
+            }
         }
         if (r.Defs.Count > 0 || r.Examples.Count > 0 || r.Translation != null)
         {
@@ -683,7 +690,7 @@ class ResultView : Panel
         {
             // The headword is known and the entry text is still being read. Say so quietly instead of
             // showing an empty entry or claiming there is no result.
-            flow.Controls.Add(Mk("loading the entry\u2026", 10.5f, Dim, FontStyle.Italic, 2));
+            flow.Controls.Add(Mk(Dicts.EmptyLine(m.Pending), 10.5f, Dim, FontStyle.Italic, 2));
             return;
         }
         int i = 0;
@@ -705,7 +712,7 @@ class ResultView : Panel
         card.Controls.Add(HeadLine(m));
         if (m.Senses.Count == 0 && string.IsNullOrEmpty(m.HeadAr))
         {
-            card.Controls.Add(Mk("loading the entry\u2026", 10f, Dim, FontStyle.Italic, 2));
+            card.Controls.Add(Mk(Dicts.EmptyLine(m.Pending), 10f, Dim, FontStyle.Italic, 2));
             return;
         }
         string ar = !string.IsNullOrEmpty(m.HeadAr) ? m.HeadAr : m.Senses.SelectMany(x => x.Ar).FirstOrDefault();
