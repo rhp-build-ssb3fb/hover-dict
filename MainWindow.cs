@@ -646,20 +646,30 @@ class MainWindow : Form
         BackColor = Bg;
         ForeColor = Th.UiText;
         Font = new Font("Segoe UI", 10f);
+        Diag.Step("ctor:begin");
         BuildNav();
+        Diag.Step("ctor:nav");
         BuildDict();
+        Diag.Step("ctor:dict");
         BuildDicts();
+        Diag.Step("ctor:dicts");
         BuildSettings();
+        Diag.Step("ctor:settings");
         BuildHist();
+        Diag.Step("ctor:hist");
         BuildSaved();
+        Diag.Step("ctor:saved");
         BuildQuiz();
+        Diag.Step("ctor:quiz");
         Controls.Add(pDict); Controls.Add(pHist); Controls.Add(pDicts); Controls.Add(pSet); Controls.Add(pSaved); Controls.Add(pQuiz);
         foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved, pQuiz }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
         foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved, pQuiz }) p.BringToFront();
         side.SendToBack();
         tb.SendToBack();
         strip.SendToBack();
+        Diag.Step("ctor:controls");
         Select(0);
+        Diag.Step("ctor:select");
         liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
         idleT.Tick += (o, e) => { idleT.Stop(); DoSearch(false, false); };
         ApplyMode();
@@ -675,6 +685,7 @@ class MainWindow : Form
             c.DragEnter += OnDragEnter;
             c.DragDrop += OnDragDrop;
         }
+        Diag.Step("ctor:done");
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
