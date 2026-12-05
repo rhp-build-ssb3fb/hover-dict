@@ -1145,6 +1145,7 @@ class MainWindow : Form
             r.Examples.Add(new[] { "I bought a new car.", "اشتريت عربية جديدة." });
             r.Examples.Add(new[] { "The car is parked outside.", "العربية واقفة بره." });
             r.Defs.Add(new DefItem { Pos = "noun", Text = "a road vehicle with four wheels", Example = "he parked the car outside" });
+            r.Offline.Add(new Entry { Dict = "proz.mdx (MDict, real entry)", Head = "event procedure", Text = "[Event Procedure]\n[إجراء حدث]" });
             SetBox("car");
             cur = r;
             tabs[active].Query = "car";
