@@ -164,6 +164,23 @@ jobs:
           "--- cache after both runs: $cache" | Out-File shots\run.log -Append -Encoding utf8
           if (Test-Path $cache) { Get-ChildItem $cache | ForEach-Object { $_.Name + " " + $_.Length } | Out-File shots\run.log -Append -Encoding utf8 } else { "no cache dir" | Out-File shots\run.log -Append -Encoding utf8 }
           if (Test-Path (Join-Path $env:APPDATA "HoverDict\index-cache")) { "stale cache left in roaming app data" | Out-File shots\run.log -Append -Encoding utf8 }
+      - name: Live search while loading, cold then warm
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $cache = Join-Path $env:LOCALAPPDATA "HoverDict\index-cache"
+          Remove-Item $cache -Recurse -Force -ErrorAction SilentlyContinue
+          $env:HOVERDICT_MDX_DIRS = (Resolve-Path fx).Path
+          $exe = "out1\HoverDict.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--screenshot", "$PWD\shots\main-livesearch-cold.png", "--ui-dump", "$PWD\shots\ui-livesearch-cold.txt", "--phase", "livesearch") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(300000)) { $p.Kill() }
+          "livesearch cold exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
+          if (Test-Path "$PWD\shots\ui-livesearch-cold.txt") { Get-Content "$PWD\shots\ui-livesearch-cold.txt" }
+          $p = Start-Process -FilePath $exe -ArgumentList @("--screenshot", "$PWD\shots\main-livesearch-warm.png", "--ui-dump", "$PWD\shots\ui-livesearch-warm.txt", "--phase", "livesearch") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(300000)) { $p.Kill() }
+          "livesearch warm exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
+          if (Test-Path "$PWD\shots\ui-livesearch-warm.txt") { Get-Content "$PWD\shots\ui-livesearch-warm.txt" }
       - name: Performance check
         continue-on-error: true
         shell: pwsh
@@ -219,8 +236,13 @@ jobs:
             shots/ui-hoverlive.txt
             shots/main-search.png
             shots/main-search-old.png
+            shots/search-results.png
             shots/main-plain.png
             shots/main-cards.png
+            shots/main-livesearch-cold.png
+            shots/main-livesearch-warm.png
+            shots/ui-livesearch-cold.txt
+            shots/ui-livesearch-warm.txt
             shots/ui-search.txt
             shots/ui-search-old.txt
             shots/main-startup-warm.png
@@ -255,7 +277,7 @@ jobs:
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
           gh release delete-asset ui main-results.png -y 2>/dev/null || true
-          for f in shots/main-hover.png shots/ui-hover.txt shots/main-hoverlive.png shots/hoverlive-popup.png shots/ui-hoverlive.txt shots/main-search.png shots/main-search-old.png shots/main-plain.png shots/main-cards.png shots/ui-search.txt shots/ui-search-old.txt shots/main-startup-cold.png shots/main-startup-warm.png shots/ui-startup-cold.txt shots/ui-startup-warm.txt shots/main.png shots/main-results.png shots/main-popup.png shots/main-popup-compact.png shots/main-icons.png shots/main-history.png shots/main-settings.png shots/ui-pages.txt shots/main-mdx.png shots/main-mdx-dicts.png shots/ui-mdx.txt shots/main-perf.png shots/ui-perf.txt shots/main-600.png shots/main-320.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/ui-icons.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main-hover.png shots/ui-hover.txt shots/main-hoverlive.png shots/hoverlive-popup.png shots/ui-hoverlive.txt shots/main-search.png shots/main-search-old.png shots/search-results.png shots/main-plain.png shots/main-cards.png shots/main-livesearch-cold.png shots/main-livesearch-warm.png shots/ui-livesearch-cold.txt shots/ui-livesearch-warm.txt shots/ui-search.txt shots/ui-search-old.txt shots/main-startup-cold.png shots/main-startup-warm.png shots/ui-startup-cold.txt shots/ui-startup-warm.txt shots/main.png shots/main-results.png shots/main-popup.png shots/main-popup-compact.png shots/main-icons.png shots/main-history.png shots/main-settings.png shots/ui-pages.txt shots/main-mdx.png shots/main-mdx-dicts.png shots/ui-mdx.txt shots/main-perf.png shots/ui-perf.txt shots/main-600.png shots/main-320.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/ui-layout.txt shots/ui-icons.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
