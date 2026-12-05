@@ -505,6 +505,62 @@ static class UiCheckRun
                 catch (Exception ex) { Diag.Step("hover phase failed: " + ex); }
                 finally { try { if (pop2 != null) { pop2.Hide(); pop2.Dispose(); } } catch { } }
             }
+            if (Want("hoverlive"))
+            {
+                // The whole hover, on the real app object: dwell, capture, lookup, card. The timings
+                // come from the app's own log line, not from this harness's clock.
+                App app = null;
+                try
+                {
+                    try { w.Hide(); } catch { }
+                    try { File.Delete(Log.FilePath); } catch { }
+                    app = new App();
+                    var tw = System.Diagnostics.Stopwatch.StartNew();
+                    while (Dicts.Busy && tw.ElapsedMilliseconds < 180000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                    Diag.Step("hoverlive: index ready after " + tw.ElapsedMilliseconds + " ms, entries " + Dicts.Count);
+                    var mw = app.WinForCheck;
+                    try { mw.StartPosition = FormStartPosition.Manual; mw.Location = new Point(0, 0); mw.Size = new Size(1044, 788); } catch { }
+                    mw.ShowMain();
+                    for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+                    try { mw.ShotQuery("car"); } catch (Exception ex) { Diag.Step("hoverlive: query failed " + ex.Message); }
+                    for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(60); }
+                    var pts = new[] { new Point(40, 265), new Point(60, 265), new Point(120, 265), new Point(40, 300), new Point(200, 300), new Point(300, 340), new Point(400, 265) };
+                    Point hit = Point.Empty; string hw = null;
+                    foreach (var pt in pts)
+                    {
+                        Ctx c = null;
+                        try { c = Grab.WordAt(pt).GetAwaiter().GetResult(); } catch (Exception ex) { Diag.Step("hoverlive: probe threw at " + pt.X + "," + pt.Y + ": " + ex.Message); }
+                        var word = c == null ? null : Util.Clean(c.Word);
+                        Diag.Step("hoverlive: probe " + pt.X + "," + pt.Y + " -> " + (word ?? "nothing"));
+                        if (!string.IsNullOrEmpty(word)) { hit = pt; hw = word; break; }
+                    }
+                    if (hw == null) Diag.Step("hoverlive: no word under the probes, hover not driven");
+                    else
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var task = app.DoLookupCheck(hit);
+                        while (!task.IsCompleted && sw.ElapsedMilliseconds < 45000) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                        Diag.Step("hoverlive: hover for '" + hw + "' finished=" + task.IsCompleted + " in " + sw.ElapsedMilliseconds + " ms");
+                        if (task.IsFaulted && task.Exception != null) Diag.Step("hoverlive: faulted " + task.Exception.GetBaseException().Message);
+                        for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                        var p2 = app.PopForCheck;
+                        Diag.Step("hoverlive: popup visible=" + p2.Visible + " " + p2.Width + "x" + p2.Height + " at " + p2.Bounds);
+                        try
+                        {
+                            var hb2 = new Bitmap(Math.Max(1, p2.Width), Math.Max(1, p2.Height));
+                            p2.DrawToBitmap(hb2, new Rectangle(0, 0, p2.Width, p2.Height));
+                            hb2.Save(png.Replace(".png", "-hoverlive.png"), System.Drawing.Imaging.ImageFormat.Png);
+                            Diag.Step("hoverlive: popup shot saved");
+                        }
+                        catch (Exception ex) { Diag.Step("hoverlive: shot failed " + ex.Message); }
+                        string last = "";
+                        try { foreach (var line in File.ReadAllLines(Log.FilePath)) if (line.Contains("timings:")) last = line; } catch (Exception ex) { Diag.Step("hoverlive: log read failed " + ex.Message); }
+                        Diag.Step("hoverlive: app timings -> " + (last.Length == 0 ? "none written" : last));
+                    }
+                }
+                catch (Exception ex) { Diag.Step("hoverlive failed: " + ex); }
+                finally { try { if (app != null) app.PopForCheck.Hide(); } catch { } }
+            }
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("HoverDict " + App.Ver + " ui-check phase=" + phase);
             sb.AppendLine("dictionary entries: " + Dicts.Count);
@@ -1417,6 +1473,12 @@ class App : ApplicationContext
             + (swHover.ElapsedMilliseconds - msHoverLook) + " ms, entries " + r.Offline.Count);
         if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(word);
     }
+
+    // The check harness drives the hover exactly as the tray does, so the numbers it reads are the
+    // app's own stopwatches: shown, capture, lookup, filled.
+    internal Task DoLookupCheck(Point p) { return DoLookup(p); }
+    internal MainWindow WinForCheck { get { return win; } }
+    internal Popup PopForCheck { get { return pop; } }
 
     public static List<string> VoiceNames()
     {
