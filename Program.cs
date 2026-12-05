@@ -850,12 +850,29 @@ class Popup : Form
                 int c = ln.IndexOf(']');
                 flow.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
                 var rest = ln.Substring(c + 1).Trim();
-                if (rest.Length > 0) { flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : Body(), FontStyle.Regular, 24)); AddTr(rest, 34); }
+                if (rest.Length > 0) { AddRun(rest, 12f, 24); AddTr(rest, 34); }
             }
             else if (ln[0] == '=') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
             else if (ln[0] == '"') { flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
-            else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : Body(), FontStyle.Regular, 14));
+            else AddRun(ln, 12f, 14);
         }
+    }
+
+    // One label per script run, so an English definition keeps its brackets on one line and the
+    // Arabic sits on its own line, the way the main window's cards do it.
+    void AddRun(string text, float size, int pad)
+    {
+        try
+        {
+            var runs = ResultView.Runs(text);
+            if (runs.Count == 0) { flow.Controls.Add(Mk(text, size, Util.IsArabic(text) ? TransC : Body(), FontStyle.Regular, pad)); return; }
+            foreach (var run in runs)
+            {
+                bool ar = run.Value;
+                flow.Controls.Add(Mk(run.Key, ar ? size + 1f : size, ar ? TransC : Body(), FontStyle.Regular, pad));
+            }
+        }
+        catch { flow.Controls.Add(Mk(text, size, Util.IsArabic(text) ? TransC : Body(), FontStyle.Regular, pad)); }
     }
 
     readonly Button bKnown = new Button(), bLearn = new Button(), bNever = new Button();
