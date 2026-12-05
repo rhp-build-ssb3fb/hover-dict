@@ -206,6 +206,12 @@ public class Result
     public List<DefItem> Defs = new List<DefItem>();
 }
 
+public static class Diag
+{
+    public static string Path;
+    public static void Step(string s) { try { if (Path != null) System.IO.File.AppendAllText(Path, s + "\r\n"); } catch { } }
+}
+
 public static class Util
 {
     public static bool IsArabic(string s)
@@ -483,6 +489,10 @@ public static class Dicts
     {
         lock (report) report.Clear();
         var m = new Dictionary<string, List<Entry>>();
+        try { Directory.CreateDirectory(DirPath); EnsureBuiltin(); } catch { }
+        string fp = "";
+        try { fp = Fingerprint(); } catch { }
+        if (fp.Length > 0 && TryCache(m, fp)) { Finish(m); return; }
         try
         {
             Directory.CreateDirectory(DirPath);
@@ -539,12 +549,82 @@ public static class Dicts
         catch { }
         try { LoadPacks(m); } catch { }
         try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
+        Finish(m);
+        try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); } catch { }
+    }
+
+    static string CachePath { get { return Path.Combine(Settings.Dir, "index.cache"); } }
+
+    static string Fingerprint()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("hd-index-4|");
+        foreach (var f in Files())
+        {
+            try { var fi = new FileInfo(f); sb.Append(f).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('\n'); }
+            catch { sb.Append(f).Append("|?\n"); }
+        }
+        return sb.ToString();
+    }
+
+    static void Finish(Dictionary<string, List<Entry>> m)
+    {
         var keys = m.Keys.ToArray();
         Array.Sort(keys, StringComparer.Ordinal);
         sortedKeys = keys;
         phraseKeys = keys.Where(x => x.IndexOf(' ') > 0).ToArray();
         map = m;
         Count = m.Values.Sum(v => v.Count);
+    }
+
+    static bool TryCache(Dictionary<string, List<Entry>> m, string fp)
+    {
+        try
+        {
+            var cp = CachePath;
+            if (!File.Exists(cp)) return false;
+            using (var fs = new FileStream(cp, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            using (var br = new BinaryReader(fs, System.Text.Encoding.UTF8))
+            {
+                if (br.ReadString() != "HDIX4") return false;
+                if (br.ReadString() != fp) return false;
+                int n = br.ReadInt32();
+                for (int i = 0; i < n; i++)
+                {
+                    var k = br.ReadString();
+                    int cnt = br.ReadInt32();
+                    var list = new List<Entry>(cnt);
+                    for (int j = 0; j < cnt; j++)
+                    {
+                        var en = new Entry { Dict = br.ReadString(), Head = br.ReadString(), Text = br.ReadString() };
+                        var ex = br.ReadString();
+                        if (ex.Length > 0) en.Example = ex;
+                        list.Add(en);
+                    }
+                    m[k] = list;
+                }
+            }
+            return m.Count > 0;
+        }
+        catch { m.Clear(); return false; }
+    }
+
+    static void SaveCache(Dictionary<string, List<Entry>> m, string fp)
+    {
+        var cp = CachePath;
+        var tmp = cp + ".tmp";
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+        using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
+        {
+            bw.Write("HDIX4"); bw.Write(fp); bw.Write(m.Count);
+            foreach (var kv in m)
+            {
+                bw.Write(kv.Key); bw.Write(kv.Value.Count);
+                foreach (var en in kv.Value) { bw.Write(en.Dict ?? ""); bw.Write(en.Head ?? ""); bw.Write(en.Text ?? ""); bw.Write(en.Example ?? ""); }
+            }
+        }
+        try { if (File.Exists(cp)) File.Delete(cp); } catch { }
+        File.Move(tmp, cp);
     }
 
     static readonly List<string> report = new List<string>();
