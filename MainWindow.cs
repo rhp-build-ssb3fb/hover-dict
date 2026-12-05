@@ -121,7 +121,7 @@ class ResultView : Panel
 
     Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
     {
-        bool rtl = Util.IsArabic(t);
+        bool rtl = Util.MostlyArabic(t);
         var f = new Font("Segoe UI", (float)(size * Zoom), st);
         int w = cw - indent;
         // A maximum width plus AutoSize is the only shape that reliably wraps a long line inside
@@ -354,7 +354,19 @@ class ResultView : Panel
             if (sc != 0)
             {
                 if (cur == 0) cur = sc;
-                else if (sc != cur) { flush(); cur = sc; }
+                else if (sc != cur)
+                {
+                    // A bracket or space at the boundary belongs with the run that follows it:
+                    // "(Egyptian)" stays whole instead of leaving a stray "(" on the Arabic run.
+                    var txt = sb.ToString();
+                    int cut = txt.Length;
+                    while (cut > 0 && Script(txt[cut - 1]) == 0) cut--;
+                    var carry = txt.Substring(cut);
+                    sb.Clear(); sb.Append(txt.Substring(0, cut));
+                    flush();
+                    sb.Append(carry);
+                    cur = sc;
+                }
             }
             sb.Append(ch);
         }
