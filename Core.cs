@@ -1369,30 +1369,56 @@ public static class Grab
         }
     }
 
-    public static async Task<Ctx> WordAt(Point p)
+    class Hit { public Ctx C; public double Score; }
+
+    static Bitmap Prep(Bitmap src, int s, bool invert)
     {
-        if (engines == null) InitEngines();
-        if (engines.Count == 0) return null;
-        const int W = 520, H = 110, S = 2;
-        var rect = new Rectangle(p.X - W / 2, p.Y - H / 2, W, H);
-        rect.Intersect(SystemInformation.VirtualScreen);
-        if (rect.Width < 20 || rect.Height < 20) return null;
-        byte[] png;
-        using (var small = new Bitmap(rect.Width, rect.Height, PixelFormat.Format32bppArgb))
+        var big = new Bitmap(src.Width * s, src.Height * s, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(big))
         {
-            using (var g2 = Graphics.FromImage(small)) g2.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
-            using (var big = new Bitmap(rect.Width * S, rect.Height * S, PixelFormat.Format32bppArgb))
-            {
-                using (var g = Graphics.FromImage(big))
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(small, 0, 0, big.Width, big.Height);
-                }
-                using (var ms = new MemoryStream()) { big.Save(ms, ImageFormat.Png); png = ms.ToArray(); }
-            }
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(src, new Rectangle(0, 0, big.Width, big.Height));
         }
-        double cx = (p.X - rect.X) * S, cy = (p.Y - rect.Y) * S;
-        var hits = new List<Ctx>();
+        float c = 1.35f;
+        float t = 0.5f * (1f - c);
+        float row = invert ? 1f - t : t;
+        float sign = invert ? -1f : 1f;
+        var m = new ColorMatrix(new[]
+        {
+            new[] { 0.299f * c * sign, 0.299f * c * sign, 0.299f * c * sign, 0f, 0f },
+            new[] { 0.587f * c * sign, 0.587f * c * sign, 0.587f * c * sign, 0f, 0f },
+            new[] { 0.114f * c * sign, 0.114f * c * sign, 0.114f * c * sign, 0f, 0f },
+            new[] { 0f, 0f, 0f, 1f, 0f },
+            new[] { row, row, row, 0f, 1f }
+        });
+        var dst = new Bitmap(big.Width, big.Height, PixelFormat.Format32bppArgb);
+        using (var ia = new ImageAttributes())
+        {
+            ia.SetColorMatrix(m);
+            using (var g = Graphics.FromImage(dst))
+                g.DrawImage(big, new Rectangle(0, 0, big.Width, big.Height), 0, 0, big.Width, big.Height, GraphicsUnit.Pixel, ia);
+        }
+        big.Dispose();
+        return dst;
+    }
+
+    static byte[] Png(Bitmap b)
+    {
+        try { using (var ms = new MemoryStream()) { b.Save(ms, ImageFormat.Png); return ms.ToArray(); } }
+        catch { return null; }
+    }
+
+    static string TrimWord(string w)
+    {
+        if (string.IsNullOrEmpty(w)) return "";
+        char[] cut = { '.', ',', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>', '\u00AB', '\u00BB', '\u060C', '\u061B', '\u061F', '-', '\u2013', '\u2014', '\u2026', '/', '\\', '|', '*', '_', '=', '\u2019', '\u2018', '\u201C', '\u201D' };
+        return w.Trim().Trim(cut);
+    }
+
+    static async Task Read(byte[] png, double cx, double cy, double tol, List<Hit> hits)
+    {
+        if (png == null) return;
         using (var ras = new InMemoryRandomAccessStream())
         {
             var dw = new DataWriter(ras);
@@ -1410,17 +1436,20 @@ public static class Grab
                         var res = await eng.RecognizeAsync(sb);
                         foreach (var line in res.Lines)
                         {
-                            int i = 0;
-                            foreach (var w in line.Words)
+                            var words = line.Words.ToList();
+                            for (int i = 0; i < words.Count; i++)
                             {
-                                var b = w.BoundingRect;
-                                if (cx >= b.X - 4 && cx <= b.X + b.Width + 4 && cy >= b.Y - 4 && cy <= b.Y + b.Height + 4)
-                                {
-                                    var c = new Ctx { Word = w.Text, Idx = i };
-                                    foreach (var ww in line.Words) c.Line.Add(ww.Text);
-                                    hits.Add(c);
-                                }
-                                i++;
+                                var b = words[i].BoundingRect;
+                                double dx = 0, dy = 0;
+                                if (cx < b.X) dx = b.X - cx; else if (cx > b.X + b.Width) dx = cx - (b.X + b.Width);
+                                if (cy < b.Y) dy = b.Y - cy; else if (cy > b.Y + b.Height) dy = cy - (b.Y + b.Height);
+                                double dist = Math.Sqrt(dx * dx + dy * dy);
+                                if (dist > tol) continue;
+                                var w = TrimWord(words[i].Text);
+                                if (w.Length == 0) continue;
+                                var c = new Ctx { Word = w, Idx = i };
+                                foreach (var ww in words) c.Line.Add(ww.Text);
+                                hits.Add(new Hit { C = c, Score = dist });
                             }
                         }
                     }
@@ -1428,8 +1457,44 @@ public static class Grab
                 }
             }
         }
-        var ar = hits.FirstOrDefault(h => Util.IsArabic(h.Word));
-        return ar ?? hits.FirstOrDefault();
+    }
+
+    // Reads the word under the pointer: a wider region, 3x upscale, a normal and an
+    // inverted high-contrast pass, and the nearest word within a few pixels of the
+    // pointer instead of only exact hits.
+    public static async Task<Ctx> WordAt(Point p)
+    {
+        if (engines == null) InitEngines();
+        if (engines.Count == 0) return null;
+        const int W = 460, H = 96, S = 3;
+        var rect = new Rectangle(p.X - W / 2, p.Y - H / 2, W, H);
+        rect.Intersect(SystemInformation.VirtualScreen);
+        if (rect.Width < 20 || rect.Height < 20) return null;
+        Bitmap shot;
+        try
+        {
+            shot = new Bitmap(rect.Width, rect.Height, PixelFormat.Format32bppArgb);
+            using (var g2 = Graphics.FromImage(shot)) g2.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
+        }
+        catch { return null; }
+        var hits = new List<Hit>();
+        double cx = (p.X - rect.X) * S, cy = (p.Y - rect.Y) * S;
+        double tol = S * 3.5;
+        try
+        {
+            using (var normal = Prep(shot, S, false))
+                await Read(Png(normal), cx, cy, tol, hits);
+            if (hits.Count == 0)
+                using (var inverted = Prep(shot, S, true))
+                    await Read(Png(inverted), cx, cy, tol, hits);
+        }
+        catch { }
+        finally { try { shot.Dispose(); } catch { } }
+        if (hits.Count == 0) return null;
+        var best = hits.OrderBy(h => h.Score).ThenByDescending(h => h.C.Word.Length).First();
+        var ar = hits.Where(h => Util.IsArabic(h.C.Word)).OrderBy(h => h.Score).FirstOrDefault();
+        if (ar != null && ar.Score <= best.Score + S * 2) return ar.C;
+        return best.C;
     }
 }
 
