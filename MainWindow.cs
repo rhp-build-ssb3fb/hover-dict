@@ -600,6 +600,9 @@ class MainWindow : Form
     readonly List<TabState> tabs = new List<TabState> { new TabState() };
     int active;
     readonly FlowLayoutPanel tabBar = new FlowLayoutPanel();
+    readonly FlowLayoutPanel bookBar = new FlowLayoutPanel();
+    readonly Panel menuBar = new Panel();
+    public Action OnExportCsv, OnImportList, OnDiagnostics, OnPause, OnPacks;
     readonly ComboBox cbPanel = new ComboBox();
     Result cur;
     bool loading;
@@ -620,14 +623,14 @@ class MainWindow : Form
         FormBorderStyle = FormBorderStyle.None;
         Padding = new Padding(10);
         Size = new Size(980, 680);
-        MinimumSize = new Size(560, 380);
+        MinimumSize = new Size(360, 220);
         ShowInTaskbar = true;
         MinimizeBox = true;
         MaximizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
         try
         {
-            if (S.WinW >= 520 && S.WinH >= 380)
+            if (S.WinW >= 200 && S.WinH >= 150)
             {
                 var b = new Rectangle(S.WinX, S.WinY, S.WinW, S.WinH);
                 foreach (var sc in Screen.AllScreens)
@@ -713,45 +716,21 @@ class MainWindow : Form
 
     void BuildNav()
     {
-        strip = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Side, Cursor = Cursors.SizeAll };
-        var title = new Label { Text = "\u2261  HoverDict v" + App.Ver, ForeColor = Dim, Location = new Point(10, 6), AutoSize = true, Font = new Font("Segoe UI", 9.5f) };
-        strip.Controls.Add(title);
-        MouseEventHandler drag = (o, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 2, 0); } };
-        strip.MouseDown += drag;
-        title.MouseDown += drag;
-        strip.DoubleClick += (o, e) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-        string[] glyphs = { "\u2715", "\u25A1", "\u2013" };
-        for (int i = 0; i < 3; i++)
-        {
-            int k = i;
-            var cb = new Button { Text = glyphs[i], Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false };
-            cb.FlatAppearance.BorderSize = 0;
-            cb.Click += (o, e) =>
-            {
-                if (k == 0) Hide();
-                else if (k == 1) WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-                else WindowState = FormWindowState.Minimized;
-            };
-            tt.SetToolTip(cb, k == 0 ? "Close to the tray (HoverDict keeps running)" : k == 1 ? "Maximize or restore" : "Minimize");
-            strip.Controls.Add(cb);
-        }
-        btnMode = new Button { Text = "\u25AD", Dock = DockStyle.Right, Width = 44, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false };
-        btnMode.FlatAppearance.BorderSize = 0;
-        btnMode.Click += (o, e) => SetCompact(!S.Compact);
-        strip.Controls.Add(btnMode);
-        side = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = Bg };
+        strip = new Panel { Height = 0, Visible = false };
+        side = new Panel { Height = 0, Visible = false };
         var names = new[] { "Dictionary", "History", "Dictionaries", "Settings" };
         for (int i = 0; i < 4; i++)
         {
             int k = i;
-            var b = new Button { Text = names[i], Location = new Point(8 + i * 130, 4), Size = new Size(126, 34), FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Bg, Font = new Font("Segoe UI", 10.5f) };
-            b.FlatAppearance.BorderSize = 0;
-            b.Click += (o, e) => Select(k);
-            nav[i] = b;
-            tt.SetToolTip(b, new[] { "Look up words and read definitions (Ctrl+T opens a new tab)", "Words you searched before", "Manage dictionaries and watched folders", "Hover, language and other options" }[i]);
-            side.Controls.Add(b);
+            nav[i] = new Button { Text = names[i], Size = new Size(1, 1), TabStop = false, FlatStyle = FlatStyle.Flat, BackColor = Bg, ForeColor = Th.UiText };
+            nav[i].Click += (o, e) => Select(k);
+            side.Controls.Add(nav[i]);
         }
-        tb = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, BackColor = Th.Tool, Padding = new Padding(8, 6, 0, 0), WrapContents = false };
+        btnMode = new Button { Text = "\u25AD", Width = 26, Height = 22, FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, TabStop = false, Margin = new Padding(2, 0, 2, 0) };
+        btnMode.FlatAppearance.BorderSize = 0;
+        btnMode.Click += (o, e) => SetCompact(!S.Compact);
+        tt.SetToolTip(btnMode, "Compact mode: a small window with just the search and the results. Ctrl+M");
+        tb = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 42, BackColor = Th.Tool, Padding = new Padding(8, 6, 0, 0), WrapContents = false };
         starBtn = Btn("\u2606", 42, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites");
         tb.Controls.Add(Btn("\U0001F50D", 42, (o, e) => Select(0), "Dictionary: search and read definitions"));
         tb.Controls.Add(starBtn);
@@ -764,11 +743,10 @@ class MainWindow : Form
         tb.Controls.Add(Btn("\U0001F310", 42, (o, e) => WebMenu((Control)o), "Look this word up on the web: Cambridge, Oxford, Merriam-Webster, Wiktionary, Wikipedia, pictures"));
         tb.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text"));
         tb.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text"));
-        Controls.Add(side);
         Controls.Add(tb);
-        BuildHeader();
-        Controls.Add(hdr);
-        Controls.Add(strip);
+        BuildMenu();
+        Controls.Add(menuBar);
+        Controls.SetChildIndex(menuBar, Controls.Count - 1);
     }
 
     void WebMenu(Control anchor)
@@ -834,11 +812,274 @@ class MainWindow : Form
     {
         try
         {
-            if (WindowState != FormWindowState.Normal || Width < 400 || Height < 300) return;
+            if (WindowState != FormWindowState.Normal || Width < 200 || Height < 150) return;
             S.WinX = Left; S.WinY = Top; S.WinW = Width; S.WinH = Height;
             S.Save();
         }
         catch { }
+    }
+
+    class FlatColors : ProfessionalColorTable
+    {
+        public override Color MenuItemSelected { get { return Th.Field; } }
+        public override Color MenuItemSelectedGradientBegin { get { return Th.Field; } }
+        public override Color MenuItemSelectedGradientEnd { get { return Th.Field; } }
+        public override Color MenuItemBorder { get { return Th.Sep; } }
+        public override Color ToolStripDropDownBackground { get { return Th.Card; } }
+        public override Color ImageMarginGradientBegin { get { return Th.Card; } }
+        public override Color ImageMarginGradientMiddle { get { return Th.Card; } }
+        public override Color ImageMarginGradientEnd { get { return Th.Card; } }
+        public override Color SeparatorDark { get { return Th.Sep; } }
+        public override Color SeparatorLight { get { return Th.Sep; } }
+    }
+
+    ContextMenuStrip MkMenu()
+    {
+        var m = new ContextMenuStrip { BackColor = Th.Card, ForeColor = Th.UiText, Font = new Font("Segoe UI", 9f), ShowImageMargin = false, Padding = new Padding(2) };
+        m.Renderer = new ToolStripProfessionalRenderer(new FlatColors());
+        return m;
+    }
+
+    ToolStripMenuItem Mi(ContextMenuStrip m, string text, Action act)
+    {
+        var it = new ToolStripMenuItem(text);
+        it.ForeColor = Th.UiText;
+        if (act != null) it.Click += (o, e) => { try { act(); } catch (Exception ex) { Log.Err("menu", ex); } };
+        m.Items.Add(it);
+        return it;
+    }
+
+    void ShowMenu(Control anchor, ContextMenuStrip m)
+    {
+        try { m.Show(anchor, new Point(0, anchor.Height)); } catch (Exception ex) { Log.Err("menu-show", ex); }
+    }
+
+    Button MenuBtn(string text, int w, EventHandler click, string tip)
+    {
+        var b = new Button { Text = text, Size = new Size(w, 22), FlatStyle = FlatStyle.Flat, ForeColor = Th.UiText, BackColor = Side, Font = new Font("Segoe UI", 8.25f), TabStop = false, Margin = new Padding(0, 0, 2, 0) };
+        b.FlatAppearance.BorderSize = 0;
+        b.Click += click;
+        tt.SetToolTip(b, tip);
+        return b;
+    }
+
+    void BuildMenu()
+    {
+        menuBar.Dock = DockStyle.Top;
+        menuBar.Height = 26;
+        menuBar.BackColor = Side;
+        var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Side, Padding = new Padding(8, 2, 0, 0) };
+        menuBar.Controls.Add(flow);
+        MouseEventHandler drag = (o, e) => { if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 2, 0); } };
+        menuBar.MouseDown += drag;
+        flow.MouseDown += drag;
+        menuBar.Cursor = Cursors.SizeAll;
+        menuBar.DoubleClick += (o, e) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+        var grip = new Label { Text = "\u2261", AutoSize = true, ForeColor = Dim, Font = new Font("Segoe UI", 9f), Margin = new Padding(0, 4, 6, 0), Cursor = Cursors.SizeAll };
+        grip.MouseDown += drag;
+        tt.SetToolTip(grip, "Drag here to move the window");
+        flow.Controls.Add(grip);
+        var vlab = new Label { Text = "HoverDict v" + App.Ver, AutoSize = true, ForeColor = Dim, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 5, 10, 0), Cursor = Cursors.SizeAll };
+        vlab.MouseDown += drag;
+        tt.SetToolTip(vlab, "HoverDict version " + App.Ver + ". Drag here to move the window");
+        flow.Controls.Add(vlab);
+
+        var file = MkMenu();
+        Mi(file, "New tab", () => { Select(0); NewTab(); });
+        Mi(file, "Close tab", () => CloseTab(active));
+        file.Items.Add(new ToolStripSeparator());
+        Mi(file, "Export saved words to CSV...", () => { if (OnExportCsv != null) OnExportCsv(); });
+        Mi(file, "Import a word list...", () => { if (OnImportList != null) OnImportList(); });
+        file.Items.Add(new ToolStripSeparator());
+        Mi(file, "Exit", () => { Application.Exit(); });
+
+        var edit = MkMenu();
+        Mi(edit, "Copy the word", () => { if (cur != null && cur.Word != null) Clipboard.SetText(cur.Word); });
+        Mi(edit, "Copy the definition", () => { var t = PlainText(cur); if (t != null) Clipboard.SetText(t); });
+        edit.Items.Add(new ToolStripSeparator());
+        Mi(edit, "Clear the search box", () => { SetBox(""); DoSearch(false, false); box.Focus(); });
+        Mi(edit, "Clear the lookup history", () => { History.Clear(); RefreshStates(); });
+
+        var view = MkMenu();
+        Mi(view, "Full mode", () => SetCompact(false));
+        Mi(view, "Compact mode", () => SetCompact(true));
+        view.Items.Add(new ToolStripSeparator());
+        var themes = new ToolStripMenuItem("Theme") { ForeColor = Th.UiText };
+        foreach (var th in new[] { new[] { "dark", "Dark" }, new[] { "light", "Light" }, new[] { "verbace", "Verbace-like" }, new[] { "auto", "Follow Windows" } })
+        {
+            var code = th[0];
+            var ti = new ToolStripMenuItem(th[1]) { ForeColor = Th.UiText };
+            ti.Click += (o, e) => { S.Theme = code; S.Save(); Th.Apply(code, S.CustomBg, S.CustomAccent); LoadSettings(); };
+            themes.DropDownItems.Add(ti);
+        }
+        view.Items.Add(themes);
+        view.Items.Add(new ToolStripSeparator());
+        Mi(view, "Bigger text", () => Zoom(0.15));
+        Mi(view, "Smaller text", () => Zoom(-0.15));
+
+        var tools = MkMenu();
+        Mi(tools, "Diagnostics...", () => { if (OnDiagnostics != null) OnDiagnostics(); });
+        Mi(tools, "Pause hover for 30 minutes", () => { if (OnPause != null) OnPause(); });
+        tools.Items.Add(new ToolStripSeparator());
+        Mi(tools, "Open the dictionaries folder", () => { try { Directory.CreateDirectory(Dicts.DirPath); System.Diagnostics.Process.Start("explorer.exe", Dicts.DirPath); } catch (Exception ex) { Log.Err("open-dicts", ex); } });
+        Mi(tools, "Reload dictionaries", () => { reload(); });
+        Mi(tools, "Dictionary packs...", () => { if (OnPacks != null) OnPacks(); });
+
+        var help = MkMenu();
+        Mi(help, "About HoverDict", () => MessageBox.Show("HoverDict v" + App.Ver + "\r\nHover translate dictionary. Works offline.\r\n\r\nData: Wiktionary via kaikki.org (CC BY-SA 4.0), Tatoeba (CC BY 2.0 FR), Arabic WordNet (CC BY-SA 3.0), CMU Pronouncing Dictionary (BSD), WordNet 3.0.\r\n\r\nData folder: " + Settings.Dir, "About HoverDict"));
+        Mi(help, "Keyboard shortcuts", () => MessageBox.Show("Ctrl+Alt+D  read the word under the pointer now\r\nCtrl+T  new tab\r\nCtrl+W  close tab\r\nCtrl+M  compact mode\r\nCtrl+wheel  bigger or smaller text\r\nEsc  close the hover card", "Shortcuts"));
+
+        flow.Controls.Add(MenuBtn("File", 44, (o, e) => ShowMenu((Control)o, file), "File menu"));
+        flow.Controls.Add(MenuBtn("Edit", 44, (o, e) => ShowMenu((Control)o, edit), "Edit menu"));
+        flow.Controls.Add(MenuBtn("View", 46, (o, e) => ShowMenu((Control)o, view), "View menu"));
+        flow.Controls.Add(MenuBtn("Tools", 48, (o, e) => ShowMenu((Control)o, tools), "Tools menu"));
+        flow.Controls.Add(MenuBtn("Help", 44, (o, e) => ShowMenu((Control)o, help), "Help menu"));
+
+        var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 300, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, BackColor = Side, Padding = new Padding(0, 2, 6, 0) };
+        var bMin = MenuBtn("\u2013", 30, (o, e) => WindowState = FormWindowState.Minimized, "Minimize");
+        var bMax = MenuBtn("\u25A1", 30, (o, e) => WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized, "Maximize or restore");
+        var bClose = MenuBtn("\u2715", 30, (o, e) => Hide(), "Close to the tray (HoverDict keeps running)");
+        bMin.Font = new Font("Segoe UI", 9f); bMax.Font = new Font("Segoe UI", 9f); bClose.Font = new Font("Segoe UI", 9f);
+        right.Controls.Add(bMin);
+        right.Controls.Add(bMax);
+        right.Controls.Add(bClose);
+        right.Controls.Add(MenuBtn("\u2699", 26, (o, e) => Select(3), "Settings"));
+        right.Controls.Add(MenuBtn("\u2728", 26, (o, e) => { if (HoverToggle != null) HoverToggle(); }, "Turn hover translation on or off (the wand)"));
+        right.Controls.Add(MenuBtn("\u2605", 26, (o, e) => { if (cur != null) { save(cur); RefreshStar(); } }, "Save this word to your favourites"));
+        right.Controls.Add(btnMode);
+        menuBar.Controls.Add(right);
+    }
+
+    public Action HoverToggle;
+
+    static string PlainText(Result r)
+    {
+        if (r == null) return null;
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrEmpty(r.Word)) sb.AppendLine(r.Word);
+        if (!string.IsNullOrEmpty(r.Translation)) sb.AppendLine(r.Translation);
+        foreach (var e in r.Offline.Take(4)) if (e != null && !string.IsNullOrEmpty(e.Text)) sb.AppendLine(e.Text);
+        var t = sb.ToString().Trim();
+        return t.Length == 0 ? null : t;
+    }
+
+    static string ShortName(string path)
+    {
+        try
+        {
+            var n = Path.GetFileName(path.TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(n)) n = path;
+            return n.Length > 18 ? n.Substring(0, 17) + "\u2026" : n;
+        }
+        catch { return path; }
+    }
+
+    void BuildBookBar()
+    {
+        bookBar.SuspendLayout();
+        foreach (Control c in bookBar.Controls.Cast<Control>().ToList()) { bookBar.Controls.Remove(c); c.Dispose(); }
+        if (S.Pins == null) S.Pins = new List<string>();
+        if (S.RecentPaths == null) S.RecentPaths = new List<string>();
+        var lbl = new Label { Text = "Pinned:", AutoSize = true, ForeColor = Dim, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 5, 6, 0) };
+        bookBar.Controls.Add(lbl);
+        foreach (var pth in S.Pins.ToList())
+        {
+            var path = pth;
+            var b = new Button { Text = ShortName(path), AutoSize = true, Height = 22, FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Th.UiText, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 0, 4, 0), TabStop = false };
+            b.FlatAppearance.BorderSize = 0;
+            b.Click += (o, e) => OpenPin(path);
+            var cm = MkMenu();
+            Mi(cm, "Open it", () => OpenPin(path));
+            Mi(cm, "Remove from the bar", () => RemovePin(path));
+            b.MouseUp += (o, e) => { if (e.Button == MouseButtons.Right) cm.Show(b, new Point(0, b.Height)); };
+            tt.SetToolTip(b, path);
+            bookBar.Controls.Add(b);
+        }
+        var add = new Button { Text = "+ pin a folder", AutoSize = true, Height = 22, FlatStyle = FlatStyle.Flat, BackColor = Side, ForeColor = Th.UiText, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 0, 4, 0), TabStop = false };
+        add.FlatAppearance.BorderSize = 0;
+        add.Click += (o, e) => AddPin();
+        tt.SetToolTip(add, "Pin a folder of dictionaries to this bar");
+        bookBar.Controls.Add(add);
+        var rec = new Button { Text = "recent \u25BE", AutoSize = true, Height = 22, FlatStyle = FlatStyle.Flat, BackColor = Side, ForeColor = Th.UiText, Font = new Font("Segoe UI", 8.25f), Margin = new Padding(0, 0, 4, 0), TabStop = false };
+        rec.FlatAppearance.BorderSize = 0;
+        rec.Click += (o, e) =>
+        {
+            var cm = MkMenu();
+            if (S.RecentPaths.Count == 0) Mi(cm, "Nothing yet", null);
+            foreach (var pth in S.RecentPaths.ToList())
+            {
+                var path = pth;
+                Mi(cm, ShortName(path) + "   (" + path + ")", () => { AddPinPath(path); });
+            }
+            if (S.RecentPaths.Count > 0) { cm.Items.Add(new ToolStripSeparator()); Mi(cm, "Clear the list", () => { S.RecentPaths.Clear(); S.Save(); BuildBookBar(); }); }
+            cm.Show(rec, new Point(0, rec.Height));
+        };
+        tt.SetToolTip(rec, "Folders you removed from the bar");
+        bookBar.Controls.Add(rec);
+        bookBar.ResumeLayout(true);
+    }
+
+    void AddPin()
+    {
+        try
+        {
+            using (var d = new FolderBrowserDialog())
+            {
+                d.Description = "Pick a folder of dictionaries to pin";
+                if (d.ShowDialog() != DialogResult.OK) return;
+                AddPinPath(d.SelectedPath);
+            }
+        }
+        catch (Exception ex) { Log.Err("addpin", ex); }
+    }
+
+    void AddPinPath(string path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            if (!S.Pins.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase))) S.Pins.Add(path);
+            S.RecentPaths.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+            if (Directory.Exists(path) && !S.DictFolders.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase))) S.DictFolders.Add(path);
+            S.Save();
+            Dicts.Roots = S.DictFolders;
+            Dicts.Load();
+            BuildBookBar();
+            reload();
+            MessageBox.Show("Pinned. " + Dicts.Count + " entries loaded.", "HoverDict");
+        }
+        catch (Exception ex) { Log.Err("addpin2", ex); }
+    }
+
+    void RemovePin(string path)
+    {
+        try
+        {
+            S.Pins.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+            if (!S.RecentPaths.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase))) S.RecentPaths.Insert(0, path);
+            while (S.RecentPaths.Count > 10) S.RecentPaths.RemoveAt(S.RecentPaths.Count - 1);
+            S.Save();
+            BuildBookBar();
+        }
+        catch (Exception ex) { Log.Err("removepin", ex); }
+    }
+
+    void OpenPin(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                if (!S.DictFolders.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase))) { S.DictFolders.Add(path); S.Save(); }
+                Dicts.Roots = S.DictFolders;
+                Dicts.Load();
+                reload();
+                MessageBox.Show("Loaded " + Dicts.Count + " entries from " + path, "HoverDict");
+            }
+            else if (File.Exists(path)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            else MessageBox.Show("Not there any more:\r\n" + path);
+        }
+        catch (Exception ex) { Log.Err("openpin", ex); }
     }
 
     public void ShotQuery(string q)
@@ -943,7 +1184,7 @@ class MainWindow : Form
         pDict.Controls.Add(view);
         pDict.Controls.Add(top);
         tabBar.Dock = DockStyle.Top;
-        tabBar.Height = 38;
+        tabBar.Height = 34;
         tabBar.BackColor = Side;
         tabBar.Padding = new Padding(8, 4, 0, 0);
         pDict.Controls.Add(tabBar);
@@ -954,6 +1195,14 @@ class MainWindow : Form
         sugBar.Padding = new Padding(12, 2, 0, 0);
         sugBar.Visible = false;
         pDict.Controls.Add(sugBar);
+        bookBar.Dock = DockStyle.Top;
+        bookBar.Height = 26;
+        bookBar.BackColor = Side;
+        bookBar.WrapContents = false;
+        bookBar.Padding = new Padding(10, 3, 0, 0);
+        pDict.Controls.Add(bookBar);
+        BuildBookBar();
+        bookBar.SendToBack();
         sugBar.SendToBack();
         top.SendToBack();
         tabBar.SendToBack();
@@ -1092,10 +1341,10 @@ class MainWindow : Form
     void ApplyMode()
     {
         bool c = S.Compact;
-        side.Visible = !c;
+        side.Visible = false;
         tabBar.Visible = !c && tabs.Count > 1;
-        if (c && !compactApplied) { MinimumSize = new Size(380, 280); Size = new Size(460, 500); Select(0); }
-        else if (!c && compactApplied) { MinimumSize = new Size(560, 380); Size = new Size(980, 680); }
+        if (c && !compactApplied) { MinimumSize = new Size(300, 170); Size = new Size(430, 460); Select(0); }
+        else if (!c && compactApplied) { MinimumSize = new Size(360, 220); Size = new Size(980, 680); }
         compactApplied = c;
         if (btnMode != null)
         {
