@@ -140,9 +140,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p fx
-          python scripts/make_mdx_fixture.py fx/almawrid-sized.mdx 63086
-          python scripts/make_mdx_fixture.py fx/camen-sized.mdx 12377
-          python scripts/make_mdx_fixture.py fx/proz-sized.mdx 105555
+          python scripts/make_mdx_fixture.py fx/big-1.mdx 63086
+          python scripts/make_mdx_fixture.py fx/big-2.mdx 12377
+          python scripts/make_mdx_fixture.py fx/big-3.mdx 105555
           ls -la fx
       - name: Startup check, cold then warm
         continue-on-error: true
