@@ -318,7 +318,7 @@ class ResultView : Panel
         if (!string.IsNullOrEmpty(r.Translation)) host.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
         if (first != null) host.Controls.Add(ActionRow(head ?? "", first.Text));
         int n = first != null ? 1 : 0;
-        if (n == 0 && !r.Loading && Dicts.Busy) host.Controls.Add(Mk("Still loading the dictionaries (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + "): nothing for this word yet.", 11f, Dim));
+        if (n == 0 && !r.Loading && Dicts.Busy) host.Controls.Add(Mk(Dicts.HeadwordsReady ? "Still loading the dictionaries (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + "): nothing for this word yet." : Dicts.IndexLine(), 11f, Dim, FontStyle.Italic));
         else if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
         if (r.Loading) host.Controls.Add(Mk("Looking up...", 11f, Dim));
         return n;
@@ -823,7 +823,7 @@ class ResultView : Panel
         }
         int n = builtN;
 
-        if (n == 0 && !r.Loading && Dicts.Busy) host.Controls.Add(Mk("Still loading the dictionaries (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + "): nothing for this word yet.", 11f, Dim));
+        if (n == 0 && !r.Loading && Dicts.Busy) host.Controls.Add(Mk(Dicts.HeadwordsReady ? "Still loading the dictionaries (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + "): nothing for this word yet." : Dicts.IndexLine(), 11f, Dim, FontStyle.Italic));
         else if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
         if (r.Loading) host.Controls.Add(Mk("Looking up...", 11f, Dim));
         flow.ResumeLayout(true);
@@ -1811,8 +1811,10 @@ class MainWindow : Form
             if (!Dicts.Busy) return;
             if (box.Text.Trim().Length > 0) return;
             if (cur != null && (cur.Offline.Count > 0 || cur.Defs.Count > 0)) return;
-            lblCount.Text = "Loading dictionaries: " + (Dicts.BusyFile.Length > 0 ? Dicts.BusyFile : "starting")
-                + " (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + ")";
+            lblCount.Text = Dicts.HeadwordsReady
+                ? "Loading dictionaries: " + (Dicts.BusyFile.Length > 0 ? Dicts.BusyFile : "starting")
+                  + " (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + ")"
+                : Dicts.IndexLine();
         }
         catch { }
     }
