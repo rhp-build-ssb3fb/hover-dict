@@ -63,13 +63,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
-          & "out1\HoverDict.exe" --selftest "$PWD\shots\selftest-1.txt"
-          $a = $LASTEXITCODE
-          & "out1\HoverDict.exe" --selftest "$PWD\shots\selftest-2.txt"
-          $b = $LASTEXITCODE
+          function Run-Test($exe, $out) {
+            $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", $out) -PassThru -NoNewWindow
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); return 124 }
+            return $p.ExitCode
+          }
+          $a = Run-Test "out1\HoverDict.exe" "$PWD\shots\selftest-1.txt"
+          $b = Run-Test "out1\HoverDict.exe" "$PWD\shots\selftest-2.txt"
           "selftest exit codes: first=$a second=$b" | Out-File shots\selftest-run.log -Encoding utf8
-          Get-Content shots\selftest-1.txt
-          Get-Content shots\selftest-2.txt
+          if (Test-Path shots\selftest-1.txt) { Get-Content shots\selftest-1.txt }
+          if (Test-Path shots\selftest-2.txt) { Get-Content shots\selftest-2.txt }
           if ($a -ne 0 -or $b -ne 0) { throw "self test failed: exit codes first=$a second=$b" }
       - name: Upload UI screenshots
         if: always()
