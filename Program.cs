@@ -79,12 +79,14 @@ static class UiCheckRun
             var s = new Settings();
             Th.Set(s.Theme, s.CustomBg, s.CustomAccent);
             Dicts.Roots = s.DictFolders;
-            try { Dicts.Load(); } catch (Exception ex) { Log.Err("uicheck-dicts", ex); }
-            try { History.Load(); } catch { }
             Diag.Path = dump;
+            try { File.WriteAllText(dump, "uicheck: start phase=" + phase + "\r\n"); } catch { }
+            var swIndex = System.Diagnostics.Stopwatch.StartNew();
+            try { Dicts.Load(); } catch (Exception ex) { Log.Err("uicheck-dicts", ex); }
+            Diag.Step("perf: index load " + swIndex.ElapsedMilliseconds + " ms, entries " + Dicts.Count);
+            try { History.Load(); } catch { }
             AppDomain.CurrentDomain.UnhandledException += (o, e) => Diag.Step("unhandled: " + e.ExceptionObject);
             Application.ThreadException += (o, e) => Diag.Step("thread-exception: " + e.Exception);
-            try { File.WriteAllText(dump, "uicheck: start phase=" + phase + "\r\n"); } catch { }
             if (Want("chrome"))
             {
                 try
@@ -223,6 +225,33 @@ static class UiCheckRun
                     else Diag.Step("mdx phase: no HOVERDICT_MDX file");
                 }
                 catch (Exception ex) { Diag.Step("mdx shot failed: " + ex.Message); }
+            }
+            if (Want("perf"))
+            {
+                try
+                {
+                    var swp = System.Diagnostics.Stopwatch.StartNew();
+                    w.ShotQuery("car");
+                    Diag.Step("perf: phase search 'car' " + swp.ElapsedMilliseconds + " ms");
+                    swp.Restart();
+                    w.ShotQuery("ca");
+                    Diag.Step("perf: phase search 'ca' " + swp.ElapsedMilliseconds + " ms");
+                    swp.Restart();
+                    w.ShotQuery("absolute");
+                    Diag.Step("perf: phase search 'absolute' " + swp.ElapsedMilliseconds + " ms");
+                    swp.Restart();
+                    var hv = System.Threading.Tasks.Task.Run(() => Lookup.Run("car", new Settings(),
+                        new[] { "car", "the car", "a car", "car on a cable railway" })).GetAwaiter().GetResult();
+                    Diag.Step("perf: phase hover-style lookup 'car' " + swp.ElapsedMilliseconds + " ms, entries " + hv.Offline.Count);
+                    w.ShotQuery("car");
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var pb = new Bitmap(w.Width, w.Height);
+                    using (var g = Graphics.FromImage(pb)) g.Clear(Color.FromArgb(30, 33, 40));
+                    w.DrawToBitmap(pb, new Rectangle(0, 0, w.Width, w.Height));
+                    pb.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("perf: shot saved");
+                }
+                catch (Exception ex) { Diag.Step("perf failed: " + ex.Message); }
             }
             if (Want("layout"))
             {
@@ -1194,9 +1223,13 @@ class App : ApplicationContext
             }
         pop.Pinned = false;
         pop.Present(new Result { Word = word, Loading = true }, p, !pop.UserPinned);
+        var swHover = System.Diagnostics.Stopwatch.StartNew();
         var r = await Lookup.Run(word, S, phrases.ToArray());
+        long msHoverLook = swHover.ElapsedMilliseconds;
         if (my != gen) return;
         pop.Present(r, p, !pop.UserPinned);
+        Diag.Step("perf: hover '" + word + "' lookup " + msHoverLook + " ms, present "
+            + (swHover.ElapsedMilliseconds - msHoverLook) + " ms, entries " + r.Offline.Count);
         if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(word);
     }
 
