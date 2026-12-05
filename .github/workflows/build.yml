@@ -59,6 +59,18 @@ jobs:
           }
           if (Test-Path "shots\ui.txt") { Get-Content "shots\ui.txt" -TotalCount 120 }
           Get-ChildItem shots | Format-Table Name, Length
+      - name: Self test (headless)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          & "out1\HoverDict.exe" --selftest "$PWD\shots\selftest-1.txt"
+          $a = $LASTEXITCODE
+          & "out1\HoverDict.exe" --selftest "$PWD\shots\selftest-2.txt"
+          $b = $LASTEXITCODE
+          "selftest exit codes: first=$a second=$b" | Out-File shots\selftest-run.log -Encoding utf8
+          Get-Content shots\selftest-1.txt
+          Get-Content shots\selftest-2.txt
+          if ($a -ne 0 -or $b -ne 0) { throw "self test failed: exit codes first=$a second=$b" }
       - name: Upload UI screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -68,6 +80,10 @@ jobs:
             shots/main.png
             shots/main-results.png
             shots/main-popup.png
+            shots/main-600.png
+            shots/selftest-1.txt
+            shots/selftest-2.txt
+            shots/selftest-run.log
             shots/ui.txt
             shots/run.log
             shots/probe.png
@@ -79,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
-          for f in shots/main.png shots/main-results.png shots/main-popup.png shots/ui.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main.png shots/main-results.png shots/main-popup.png shots/main-600.png shots/selftest-1.txt shots/selftest-2.txt shots/selftest-run.log shots/ui.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
