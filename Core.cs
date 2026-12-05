@@ -386,6 +386,7 @@ public static class Dicts
 
     static string[] sortedKeys;
     static string[] phraseKeys;
+    static Dictionary<string, List<string>> phraseIndex;
 
     static int Lev(string s, string t, int max)
     {
@@ -441,16 +442,26 @@ public static class Dicts
     public static List<Entry> PhrasesWith(string w, int n)
     {
         var k = Util.Norm(w);
-        var pk = phraseKeys;
+        var idx = phraseIndex;
         var mp = map;
         var res = new List<Entry>();
-        if (pk == null || k.Length < 2) return res;
+        if (k.Length < 2) return res;
         var pat = " " + k + " ";
         var cand = new List<string>();
-        foreach (var c in pk)
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (idx != null)
         {
-            if (c.Length > 70 || c == k) continue;
-            if ((" " + c + " ").Contains(pat)) cand.Add(c);
+            foreach (var tok in k.Split(' '))
+            {
+                if (tok.Length < 2) continue;
+                List<string> l;
+                if (!idx.TryGetValue(tok, out l)) continue;
+                foreach (var c in l)
+                {
+                    if (c.Length > 70 || c == k || seen.Contains(c)) continue;
+                    if ((" " + c + " ").Contains(pat)) { seen.Add(c); cand.Add(c); }
+                }
+            }
         }
         foreach (var c in cand.OrderBy(x => x.Length).ThenBy(x => x, StringComparer.Ordinal).Take(n))
         {
@@ -616,6 +627,24 @@ public static class Dicts
         Array.Sort(keys, StringComparer.Ordinal);
         sortedKeys = keys;
         phraseKeys = keys.Where(x => x.IndexOf(' ') > 0).ToArray();
+        // Token index over the phrase keys. Without it every keystroke walked every phrase key in
+        // the file, which is what made the search crawl on a large index. Short phrases only: a
+        // sentence from an example pack is never the phrase a hover is looking for.
+        var pi = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var k in phraseKeys)
+        {
+            if (k.Length > 70) continue;
+            var toks = k.Split(' ');
+            if (toks.Length > 5) continue;
+            foreach (var t in toks)
+            {
+                if (t.Length < 2) continue;
+                List<string> l;
+                if (!pi.TryGetValue(t, out l)) { l = new List<string>(); pi[t] = l; }
+                l.Add(k);
+            }
+        }
+        phraseIndex = pi;
         map = m;
         Count = m.Values.Sum(v => v.Count);
         Diag.Step("perf: index entries " + Count + ", keys " + keys.Length + ", phrase keys " + phraseKeys.Length);
