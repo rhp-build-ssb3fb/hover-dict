@@ -319,6 +319,17 @@ public static class Dicts
             catch { }
         }
         try { var pr = PackRoot; if (Directory.Exists(pr)) foreach (var pf in Directory.EnumerateFiles(pr, "*.ifo", SearchOption.AllDirectories)) list.Add(pf); } catch { }
+        try
+        {
+            var dl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            if (Directory.Exists(dl))
+                foreach (var f in Directory.EnumerateFiles(dl, "*", new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true }))
+                {
+                    var e = Path.GetExtension(f).ToLowerInvariant();
+                    if (e == ".ifo" || e == ".mdx" || e == ".dsl" || e == ".dz" || e == ".xdxf" || e == ".tsv") list.Add(f);
+                }
+        }
+        catch { }
         return list.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
