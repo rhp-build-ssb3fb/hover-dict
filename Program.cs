@@ -286,6 +286,11 @@ class App : ApplicationContext
     int gen;
     object voice;
     MainWindow win;
+    readonly System.Windows.Forms.Timer aux = new System.Windows.Forms.Timer();
+    readonly Random rnd = new Random();
+    DateTime lastRem = DateTime.Now;
+    string lastClip = "", remWord = "";
+    bool clipInit;
     Windows.Media.Playback.MediaPlayer player;
 
     public static bool StartupOn()
@@ -359,8 +364,95 @@ class App : ApplicationContext
         tick.Interval = 50;
         tick.Tick += (o, e) => Tick();
         tick.Start();
+        aux.Interval = 700;
+        aux.Tick += (o, e) => Aux();
+        aux.Start();
+        tray.BalloonTipClicked += (o, e) => { if (!string.IsNullOrEmpty(remWord)) win.Lookup(remWord); };
         win.ShowMain();
         tray.ShowBalloonTip(4000, "HoverDict v" + Ver, "Hold Ctrl and rest the mouse on a word. Right-click the tray icon for options.", ToolTipIcon.Info);
+    }
+
+    void Aux()
+    {
+        try
+        {
+            if (S.ClipWatch && Clipboard.ContainsText())
+            {
+                var t = (Clipboard.GetText() ?? "").Trim();
+                if (!clipInit) { clipInit = true; lastClip = t; }
+                else if (t != lastClip)
+                {
+                    lastClip = t;
+                    if (t.Length > 0 && t.Length <= 40 && t.Split(' ').Length <= 4 && t.IndexOf('\n') < 0 && t.IndexOf('\r') < 0 && !t.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var _ = ClipLookup(Util.Clean(t) ?? t);
+                    }
+                }
+            }
+            if (S.ReminderMin > 0 && (DateTime.Now - lastRem).TotalMinutes >= S.ReminderMin) { lastRem = DateTime.Now; Remind(); }
+        }
+        catch { }
+    }
+
+    async Task ClipLookup(string w)
+    {
+        int my = ++gen;
+        var p = Cursor.Position;
+        pop.Pinned = false;
+        pop.Present(new Result { Word = w, Loading = true }, p, !pop.UserPinned);
+        var r = await Lookup.Run(w, S, new[] { w });
+        if (my != gen) return;
+        pop.Present(r, p, !pop.UserPinned);
+        if (r.Offline.Count + r.Defs.Count > 0 || r.Translation != null) History.Add(w);
+    }
+
+    void Remind()
+    {
+        var sf = Path.Combine(Settings.Dir, "saved.tsv");
+        if (!File.Exists(sf)) return;
+        var ls = File.ReadAllLines(sf).Select(l => l.TrimStart('\uFEFF').Split('\t')).Where(x => x.Length >= 2 && x[0].Length > 0).ToList();
+        if (ls.Count == 0) return;
+        var pick = ls[rnd.Next(ls.Count)];
+        remWord = pick[0];
+        var mean = pick[1];
+        if (mean.Length > 180) mean = mean.Substring(0, 180) + "...";
+        tray.ShowBalloonTip(9000, "Word reminder: " + pick[0], mean, ToolTipIcon.Info);
+    }
+
+    void Backup()
+    {
+        try
+        {
+            var dst = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "HoverDict-backup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".zip");
+            using (var z = System.IO.Compression.ZipFile.Open(dst, System.IO.Compression.ZipArchiveMode.Create))
+                foreach (var n in new[] { "saved.tsv", "history.tsv", "settings.json" })
+                {
+                    var f = Path.Combine(Settings.Dir, n);
+                    if (File.Exists(f)) System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(z, f, n);
+                }
+            tray.ShowBalloonTip(5000, "Backup saved", dst, ToolTipIcon.Info);
+        }
+        catch (Exception ex) { MessageBox.Show("Backup failed: " + ex.Message); }
+    }
+
+    void Restore()
+    {
+        using (var dlg = new OpenFileDialog { Filter = "HoverDict backup (*.zip)|*.zip" })
+        {
+            if (dlg.ShowDialog() != DialogResult.OK) return;
+            try
+            {
+                using (var z = System.IO.Compression.ZipFile.OpenRead(dlg.FileName))
+                    foreach (var en in z.Entries)
+                    {
+                        if (en.FullName != "saved.tsv" && en.FullName != "history.tsv") continue;
+                        System.IO.Compression.ZipFileExtensions.ExtractToFile(en, Path.Combine(Settings.Dir, en.FullName), true);
+                    }
+                History.Load();
+                MessageBox.Show("Restored favourites and history.");
+            }
+            catch (Exception ex) { MessageBox.Show("Restore failed: " + ex.Message); }
+        }
     }
 
     bool TriggerDown()
@@ -569,6 +661,20 @@ class App : ApplicationContext
             if (File.Exists(f)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f) { UseShellExecute = true });
         };
         m.Items.Add(saved);
+        m.Items.Add(Radio("Look up copied text (clipboard popup)", S.ClipWatch, () => { S.ClipWatch = !S.ClipWatch; clipInit = false; }));
+        var rem = new ToolStripMenuItem("Word reminder (from favourites)");
+        foreach (var mins in new[] { 0, 30, 60, 120, 240 })
+        {
+            var mv = mins;
+            rem.DropDownItems.Add(Radio(mv == 0 ? "Off" : mv < 60 ? mv + " minutes" : (mv / 60) + " hour(s)", S.ReminderMin == mv, () => { S.ReminderMin = mv; lastRem = DateTime.Now; }));
+        }
+        m.Items.Add(rem);
+        var bk = new ToolStripMenuItem("Back up favourites and history to Desktop (zip)");
+        bk.Click += (o, e) => Backup();
+        m.Items.Add(bk);
+        var rs = new ToolStripMenuItem("Restore favourites and history from backup...");
+        rs.Click += (o, e) => Restore();
+        m.Items.Add(rs);
         m.Items.Add(new ToolStripSeparator());
         var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
         bool on = run != null && run.GetValue("HoverDict") != null;
