@@ -85,6 +85,16 @@ static class UiCheckRun
             try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
             try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
             try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
+            try
+            {
+                var cb0 = new Bitmap(w.Width, w.Height);
+                using (var g0 = Graphics.FromImage(cb0)) g0.Clear(Color.FromArgb(30, 33, 40));
+                w.DrawToBitmap(cb0, new Rectangle(0, 0, w.Width, w.Height));
+                cb0.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                Diag.Step("uicheck: chrome shot saved");
+            }
+            catch (Exception ex) { Diag.Step("chrome shot failed: " + ex); }
+            try { File.AppendAllText(dump, "TREE\r\n" + w.DumpTree() + "\r\n"); } catch { }
             for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
             try { w.ShotResult(); } catch (Exception ex) { Diag.Step("shot threw: " + ex.Message); }
             for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
@@ -92,7 +102,7 @@ static class UiCheckRun
             var bmp = new Bitmap(w.Width, w.Height);
             using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(30, 33, 40));
             w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
-            bmp.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            bmp.Save(png.Replace(".png", "-results.png"), System.Drawing.Imaging.ImageFormat.Png);
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("HoverDict " + App.Ver + " ui-check");
             sb.AppendLine("dictionary entries: " + Dicts.Count);
@@ -113,7 +123,7 @@ static class UiCheckRun
                 sb.AppendLine("popup: " + pop.Width + "x" + pop.Height);
             }
             catch (Exception ex) { sb.AppendLine("popup shot failed: " + ex.Message); }
-            try { File.WriteAllText(dump, sb.ToString()); } catch { }
+            try { File.AppendAllText(dump, "\r\n" + sb.ToString()); } catch { }
             return 0;
         }
         catch (Exception ex)
