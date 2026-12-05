@@ -43,6 +43,8 @@ public class Settings
     public string AudioFolder { get; set; } = "";
     public string TtsCommand { get; set; } = "";
     public bool ShowCaptureBox { get; set; } = false;
+    public List<string> Pins { get; set; } = new List<string>();
+    public List<string> RecentPaths { get; set; } = new List<string>();
     public int WinX { get; set; } = int.MinValue;
     public int WinY { get; set; } = int.MinValue;
     public int WinW { get; set; } = 0;
