@@ -570,10 +570,12 @@ public static class Dicts
                 var name = NameFor(f);
                 var part = new Dictionary<string, List<Entry>>();
                 var sig = Signature(f);
+                bool tat = Path.GetFileName(f).StartsWith("builtin-tatoeba", StringComparison.OrdinalIgnoreCase);
                 bool hit = false;
                 if (sig.Length > 0) { try { hit = TryBlob(FileCachePath(f), sig, part); } catch { hit = false; } }
                 if (hit)
                 {
+                    if (tat) { try { LoadExPool(sig); } catch { } }
                     lock (report) report.Add(Path.GetFileName(f) + " | cache | read back from the index cache");
                 }
                 else
@@ -581,6 +583,7 @@ public static class Dicts
                     part.Clear();
                     try { ParseFile(f, name, part); } catch (Exception ex) { Diag.Step("perf: parse failed " + Path.GetFileName(f) + ": " + ex.Message); }
                     try { if (sig.Length > 0) { var cp = FileCachePath(f); if (cp != null) SaveBlob(cp, sig, part); } } catch { }
+                    if (tat) { try { SaveExPool(sig); } catch { } }
                 }
                 parts[i] = part;
                 BusyFile = name;
@@ -689,10 +692,58 @@ public static class Dicts
         catch { return null; }
     }
 
+    static string ExPoolPath { get { return Path.Combine(Settings.Dir, "index-cache", "ex-pool.bin"); } }
+
+    static void SaveExPool(string sig)
+    {
+        try
+        {
+            var path = ExPoolPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var tmp = path + ".tmp";
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+            using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
+            {
+                bw.Write("EXPO1"); bw.Write(sig); bw.Write(exPool.Count);
+                foreach (var kv in exPool) { bw.Write(kv.Key); bw.Write(kv.Value[0] ?? ""); bw.Write(kv.Value[1] ?? ""); }
+            }
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            File.Move(tmp, path);
+        }
+        catch { }
+    }
+
+    static void LoadExPool(string sig)
+    {
+        try
+        {
+            var path = ExPoolPath;
+            if (!File.Exists(path)) return;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            using (var br = new BinaryReader(fs, System.Text.Encoding.UTF8))
+            {
+                if (br.ReadString() != "EXPO1") return;
+                if (br.ReadString() != sig) return;
+                int n = br.ReadInt32();
+                var pool = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < n; i++)
+                {
+                    var k = br.ReadString();
+                    var a = br.ReadString();
+                    var b = br.ReadString();
+                    pool[k] = new[] { a, b };
+                }
+                if (pool.Count == 0) return;
+                foreach (var kv in pool) exPool[kv.Key] = kv.Value;
+            }
+        }
+        catch { }
+    }
+
     static string Fingerprint(List<string> files)
     {
         var sb = new System.Text.StringBuilder();
-        sb.Append("hd-index-6|");
+        sb.Append("hd-index-7|");
         foreach (var f in files)
         {
             try { var fi = new FileInfo(f); sb.Append(f).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('\n'); }
@@ -711,7 +762,7 @@ public static class Dicts
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
             using (var br = new BinaryReader(fs, System.Text.Encoding.UTF8))
             {
-                if (br.ReadString() != "HDIX5") return false;
+                if (br.ReadString() != "HDIX6") return false;
                 if (br.ReadString() != sig) return false;
                 int n = br.ReadInt32();
                 for (int i = 0; i < n; i++)
@@ -743,7 +794,7 @@ public static class Dicts
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
         using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
         {
-            bw.Write("HDIX5"); bw.Write(sig); bw.Write(m.Count);
+            bw.Write("HDIX6"); bw.Write(sig); bw.Write(m.Count);
             foreach (var kv in m)
             {
                 bw.Write(kv.Key); bw.Write(kv.Value.Count);
