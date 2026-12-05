@@ -676,6 +676,9 @@ public static class Dicts
         {
             try { System.Runtime.GCSettings.LatencyMode = oldLat; } catch { }
             Busy = false; BusyFile = "";
+            // Results computed while the files were still coming in are missing whatever had not
+            // landed yet, so they are dropped here: the next keystroke fills the entry in.
+            try { global::Lookup.ClearCache(); } catch { }
         }
     }
 
