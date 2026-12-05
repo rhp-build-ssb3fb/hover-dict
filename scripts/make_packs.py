@@ -2,7 +2,7 @@
 # Build the optional dictionary packs published to the "packs" release of this repo.
 # Packs use the shared format: <id>-<version>.zip containing manifest.json + .tsv.gz files
 # with a head/text/extra header row, extracted to %APPDATA%\VidLingoDictionaries\packs\<id>\.
-import gzip, hashlib, io, json, os, re, sys, tarfile, urllib.request, zipfile
+import gzip, hashlib, io, json, os, re, sys, tarfile, tempfile, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 NS = "{http://www.tei-c.org/ns/1.0}"
@@ -32,15 +32,25 @@ def fetch(url, path):
     if os.path.exists(path) and os.path.getsize(path) > 1000:
         print("cached", path)
         return path
-    print("download", url)
-    req = urllib.request.Request(url, headers={"User-Agent": "hoverdict-packbuilder"})
-    with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as f:
-        while True:
-            b = r.read(1 << 20)
-            if not b:
-                break
-            f.write(b)
-    return path
+    last = None
+    for attempt in range(3):
+        try:
+            print("download", url, "attempt", attempt + 1)
+            req = urllib.request.Request(url, headers={"User-Agent": "hoverdict-packbuilder"})
+            with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as f:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+            if os.path.getsize(path) > 1000:
+                return path
+            last = "file too small"
+        except Exception as ex:
+            last = ex
+            print("  download failed:", ex)
+            time.sleep(5)
+    raise RuntimeError("download failed: %s" % last)
 
 
 def parse_tei(xml_path):
@@ -74,19 +84,22 @@ def parse_tei(xml_path):
 
 
 def build_freedict(out_dir):
-    tmp = "/tmp/fd-src.tar.xz"
+    tmpdir = tempfile.mkdtemp(prefix="fd-src-")
+    tmp = os.path.join(tmpdir, "freedict-src.tar.xz")
     fetch(FD_URL, tmp)
     tei = None
+    copying = None
     with tarfile.open(tmp, "r:xz") as tf:
         for m in tf.getmembers():
-            if m.isfile() and m.name.endswith(".tei"):
+            if not m.isfile():
+                continue
+            if m.name.endswith(".tei") and tei is None:
                 tei = tf.extractfile(m).read()
-                break
-            if m.isfile() and m.name.endswith("COPYING"):
+            elif os.path.basename(m.name) == "COPYING" and copying is None:
                 copying = tf.extractfile(m).read()
     if tei is None:
         raise SystemExit("no .tei in tarball")
-    src = "/tmp/fd-src.tei"
+    src = os.path.join(tmpdir, "eng-ara.tei")
     open(src, "wb").write(tei)
     rows = parse_tei(src)
     print("freedict rows", len(rows))
