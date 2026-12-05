@@ -4,6 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Windows.Forms;
 
 // One PNG icon set, drawn in the popup's coloured style and reused by both windows.
 // Each icon is written once at 16 px and once at 24 px under the settings folder, and
@@ -81,6 +82,19 @@ static class Icons
         }
     }
 
+    static bool Emoji(string name)
+    {
+        switch (name)
+        {
+            case "speak": case "book": case "quiz": case "history": case "books":
+            case "globe": case "pin": case "copyword": case "copydef": case "wand":
+                return true;
+            default: return false;
+        }
+    }
+
+    static bool Textual(string name) { return name == "aminus" || name == "aplus"; }
+
     static string Glyph(string name)
     {
         switch (name)
@@ -128,11 +142,16 @@ static class Icons
                 }
             }
             var glyph = Glyph(name);
-            float fs = glyph.Length > 1 ? size * 0.42f : size * 0.58f;
-            using (var f = new Font("Segoe UI Symbol", fs, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            using (var br = new SolidBrush(name == "hamb" ? Color.FromArgb(214, 219, 226) : Color.White))
-                g.DrawString(glyph, f, br, new RectangleF(0, 0, size, size), sf);
+            // Emoji codepoints need the emoji font, the letter glyphs need Segoe UI, and the
+            // rest are symbols. TextRenderer draws all three; Graphics.DrawString drew nothing.
+            string fam = Emoji(name) ? "Segoe UI Emoji" : (Textual(name) ? "Segoe UI" : "Segoe UI Symbol");
+            float fs = Textual(name) ? size * 0.50f : size * 0.60f;
+            using (var f = new Font(fam, fs, Textual(name) ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                var rect = new Rectangle(0, 0, size, size);
+                var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+                TextRenderer.DrawText(g, glyph, f, rect, name == "hamb" ? Color.FromArgb(214, 219, 226) : Color.White, flags);
+            }
         }
         return bmp;
     }
