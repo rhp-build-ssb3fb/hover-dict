@@ -384,6 +384,10 @@ public static class Dicts
                 var ext = Path.GetExtension(f).ToLowerInvariant();
                 var name = Path.GetFileNameWithoutExtension(f);
                 if (name.StartsWith("builtin-wordnet")) name = "WordNet 3.0";
+                else if (name.StartsWith("builtin-awn")) name = "Arabic WordNet (CC BY-SA 3.0)";
+                else if (name.StartsWith("builtin-cmudict")) name = "CMUdict pronunciation (BSD)";
+                else if (name.StartsWith("builtin-wiktionary-enwikt-idioms")) name = "Idioms and phrases (English Wiktionary, CC BY-SA)";
+                else if (name.StartsWith("builtin-wiktionary-enwikt-usage")) name = "Usage examples (English Wiktionary, CC BY-SA)";
                 else if (name.StartsWith("builtin-wiktionary-enwikt")) name = "English Wiktionary translations (CC BY-SA)";
                 else if (name.StartsWith("builtin-wiktionary")) name = "Wiktionary (CC BY-SA)";
                 else if (name.StartsWith("builtin-tatoeba")) name = "Tatoeba EN-AR (CC BY 2.0 FR)";
