@@ -596,7 +596,7 @@ class MainWindow : Form
     readonly ListView lvs = new ListView();
     string lastSpoken = "";
     bool settingText, compactApplied;
-    class TabState { public string Title = "New tab"; public string Query = ""; public Result R; }
+    class TabState { public string Title = ""; public string Query = ""; public Result R; }
     readonly List<TabState> tabs = new List<TabState> { new TabState() };
     int active;
     readonly FlowLayoutPanel tabBar = new FlowLayoutPanel();
@@ -966,7 +966,7 @@ class MainWindow : Form
         {
             int k = i;
             var t = tabs[i];
-            var title = t.Title.Length > 16 ? t.Title.Substring(0, 15) + "\u2026" : t.Title;
+            var title = t.Title.Length == 0 ? "Search" : (t.Title.Length > 16 ? t.Title.Substring(0, 15) + "\u2026" : t.Title);
             var pn = new Panel { Size = new Size(150, 30), Margin = new Padding(0, 0, 4, 0), BackColor = k == active ? Color.FromArgb(52, 120, 246) : Field };
             var bt = new Button { Text = title, Location = new Point(0, 0), Size = new Size(118, 30), FlatStyle = FlatStyle.Flat, ForeColor = k == active ? Color.White : Th.UiText, BackColor = pn.BackColor, TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
             bt.FlatAppearance.BorderSize = 0;
