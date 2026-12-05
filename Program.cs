@@ -115,13 +115,13 @@ static class UiCheckRun
                 if (w.SearchDone) { full = now; break; }
                 System.Threading.Thread.Sleep(2);
             }
-            return first + "|" + full + "|" + worst + "|" + w.Drawn;
+            return first + "|" + full + "|" + worst + "|" + w.Drawn + "|" + w.PendingCards;
         };
         foreach (var q in new[] { "c", "car", "carburetor" })
         {
             var r = typeOne(q).Split('|');
             Diag.Step("livesearch: loading busy=" + Dicts.Busy + " '" + q + "' first entry " + r[0] + " ms, list " + r[1]
-                + " ms, worst pump gap " + r[2] + " ms, entries on screen " + r[3] + ", index " + Dicts.Count);
+                + " ms, worst pump gap " + r[2] + " ms, entries on screen " + r[3] + " of which loading " + r[4] + ", index " + Dicts.Count);
         }
         var tw = System.Diagnostics.Stopwatch.StartNew();
         while (Dicts.Busy && tw.ElapsedMilliseconds < 240000) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
@@ -130,7 +130,7 @@ static class UiCheckRun
         {
             var r = typeOne(q).Split('|');
             Diag.Step("livesearch: ready '" + q + "' first entry " + r[0] + " ms, list " + r[1]
-                + " ms, worst pump gap " + r[2] + " ms, entries on screen " + r[3]);
+                + " ms, worst pump gap " + r[2] + " ms, entries on screen " + r[3] + " of which loading " + r[4]);
         }
         try
         {
@@ -1190,6 +1190,8 @@ class Popup : Form
             var posw = string.Join(", ", model.Senses.Select(x => x.Pos).Where(x => !string.IsNullOrEmpty(x)).Distinct());
             if (posw.Length > 0) hrow.Controls.Add(Mk(posw, 10.5f, PosC, FontStyle.Bold, 0));
             flow.Controls.Add(hrow);
+            if (model.Senses.Count == 0 && string.IsNullOrEmpty(model.HeadAr))
+                flow.Controls.Add(Mk("loading the entry\u2026", 10f, Dim, FontStyle.Italic, 2));
             int si = 0;
             foreach (var sen in model.Senses.Take(3))
             {
