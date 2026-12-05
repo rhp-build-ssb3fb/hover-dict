@@ -86,11 +86,15 @@ def main():
     hb = header.encode("utf-16-le")
 
     # Records: one block is enough for a fixture this size.
-    records = b""
+    chunks = []
     keys = []
+    pos = 0
     for head, html in entries:
-        keys.append((len(records), head))
-        records += html.encode("utf-8") + b"\x00"
+        keys.append((pos, head))
+        b = html.encode("utf-8") + b"\x00"
+        chunks.append(b)
+        pos += len(b)
+    records = b"".join(chunks)
 
     rec_block = block(records)
     rec_pairs = struct.pack(">QQ", len(rec_block), len(records))
@@ -99,9 +103,10 @@ def main():
                 struct.pack(">Q", len(rec_pairs)) +
                 struct.pack(">Q", len(rec_block)) + rec_pairs + rec_block)
 
-    key_data = b""
+    kchunks = []
     for off, head in keys:
-        key_data += struct.pack(">Q", off) + head.encode("utf-8") + b"\x00"
+        kchunks.append(struct.pack(">Q", off) + head.encode("utf-8") + b"\x00")
+    key_data = b"".join(kchunks)
     key_block = block(key_data)
 
     # The index region is encrypted in the real files: 8 bytes of header then bytes that are not a
