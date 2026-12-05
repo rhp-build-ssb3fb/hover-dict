@@ -51,6 +51,16 @@ static class UiCheckRun
 {
     public static int Go(string png, string dump)
     {
+        int rc = 1;
+        var th = new System.Threading.Thread(() => { try { rc = Body(png, dump); } catch (Exception ex) { Diag.Step("body failed: " + ex); rc = 1; } }, 64 * 1024 * 1024);
+        try { th.SetApartmentState(System.Threading.ApartmentState.STA); } catch { }
+        th.Start();
+        th.Join();
+        return rc;
+    }
+
+    static int Body(string png, string dump)
+    {
         try
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
