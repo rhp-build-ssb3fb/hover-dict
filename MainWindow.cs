@@ -611,6 +611,20 @@ class MainWindow : Form
         Size = new Size(980, 680);
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
+        try
+        {
+            if (S.WinW >= 520 && S.WinH >= 380)
+            {
+                var b = new Rectangle(S.WinX, S.WinY, S.WinW, S.WinH);
+                foreach (var sc in Screen.AllScreens)
+                    if (sc.WorkingArea.IntersectsWith(b)) { StartPosition = FormStartPosition.Manual; Bounds = b; break; }
+            }
+        }
+        catch { }
+        var bt = new System.Windows.Forms.Timer { Interval = 900 };
+        bt.Tick += (o, e) => { bt.Stop(); SaveBounds(); };
+        ResizeEnd += (o, e) => { bt.Stop(); bt.Start(); };
+        LocationChanged += (o, e) => { if (WindowState == FormWindowState.Normal) { bt.Stop(); bt.Start(); } };
         BackColor = Bg;
         ForeColor = Th.UiText;
         Font = new Font("Segoe UI", 10f);
@@ -807,6 +821,17 @@ class MainWindow : Form
         if (i == 2) RefreshDicts();
         if (i == 3) LoadSettings();
         if (i == 0) box.Focus();
+    }
+
+    void SaveBounds()
+    {
+        try
+        {
+            if (WindowState != FormWindowState.Normal || Width < 400 || Height < 300) return;
+            S.WinX = Left; S.WinY = Top; S.WinW = Width; S.WinH = Height;
+            S.Save();
+        }
+        catch { }
     }
 
     public void ShowMain()
