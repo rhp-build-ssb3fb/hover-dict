@@ -1369,9 +1369,49 @@ public static class Grab
         }
     }
 
+    // Screen rectangle the capture must ignore, normally the popup card that is still
+    // showing: without it the OCR can read the card's own text instead of the page.
+    public static Rectangle Avoid = Rectangle.Empty;
+
     class Hit { public Ctx C; public double Score; }
 
-    static Bitmap Prep(Bitmap src, int s, bool invert)
+    const int MODE_CONTRAST = 0, MODE_INVERT = 1, MODE_BINARIZE = 2;
+
+    // Adaptive black/white pass: Otsu-lite on the mean. Text on a dark page comes out
+    // dark-on-white, which the OCR engine handles far better than light-on-dark.
+    static Bitmap Binarize(Bitmap src)
+    {
+        var b = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(b)) g.DrawImage(src, 0, 0, src.Width, src.Height);
+        var rect = new Rectangle(0, 0, b.Width, b.Height);
+        var bd = b.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        try
+        {
+            int n = bd.Stride * b.Height;
+            var buf = new byte[n];
+            System.Runtime.InteropServices.Marshal.Copy(bd.Scan0, buf, 0, n);
+            long sum = 0; int cnt = 0;
+            for (int i = 0; i + 3 < n; i += 4)
+            {
+                sum += (buf[i] * 114 + buf[i + 1] * 587 + buf[i + 2] * 299) / 1000;
+                cnt++;
+            }
+            int mean = cnt == 0 ? 128 : (int)(sum / cnt);
+            bool dark = mean < 120;
+            for (int i = 0; i + 3 < n; i += 4)
+            {
+                int lum = (buf[i] * 114 + buf[i + 1] * 587 + buf[i + 2] * 299) / 1000;
+                bool on = dark ? (lum > Math.Max(60, mean + 18)) : (lum < Math.Min(200, mean - 18));
+                byte v = (byte)(on ? 0 : 255);
+                buf[i] = v; buf[i + 1] = v; buf[i + 2] = v; buf[i + 3] = 255;
+            }
+            System.Runtime.InteropServices.Marshal.Copy(buf, 0, bd.Scan0, n);
+        }
+        finally { b.UnlockBits(bd); }
+        return b;
+    }
+
+    static Bitmap Prep(Bitmap src, int s, int mode)
     {
         var big = new Bitmap(src.Width * s, src.Height * s, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(big))
@@ -1380,7 +1420,14 @@ public static class Grab
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.DrawImage(src, new Rectangle(0, 0, big.Width, big.Height));
         }
-        float c = 1.35f;
+        if (mode == MODE_BINARIZE)
+        {
+            var bin = Binarize(big);
+            big.Dispose();
+            return bin;
+        }
+        bool invert = mode == MODE_INVERT;
+        float c = invert ? 1.9f : 1.45f;
         float t = 0.5f * (1f - c);
         float row = invert ? 1f - t : t;
         float sign = invert ? -1f : 1f;
@@ -1413,10 +1460,17 @@ public static class Grab
     {
         if (string.IsNullOrEmpty(w)) return "";
         char[] cut = { '.', ',', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>', '\u00AB', '\u00BB', '\u060C', '\u061B', '\u061F', '-', '\u2013', '\u2014', '\u2026', '/', '\\', '|', '*', '_', '=', '\u2019', '\u2018', '\u201C', '\u201D' };
-        return w.Trim().Trim(cut);
+        var s = w.Trim().Trim(cut);
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (var ch in s)
+        {
+            if (ch == '\u0640' || (ch >= '\u064B' && ch <= '\u0652') || ch == '\u0670') continue;
+            sb.Append(ch);
+        }
+        return sb.ToString().Trim(cut).Trim();
     }
 
-    static async Task Read(byte[] png, double cx, double cy, double tol, List<Hit> hits)
+    static async Task Read(byte[] png, double cx, double cy, double tol, Rectangle rect, int S, List<Hit> hits)
     {
         if (png == null) return;
         using (var ras = new InMemoryRandomAccessStream())
@@ -1443,8 +1497,16 @@ public static class Grab
                                 double dx = 0, dy = 0;
                                 if (cx < b.X) dx = b.X - cx; else if (cx > b.X + b.Width) dx = cx - (b.X + b.Width);
                                 if (cy < b.Y) dy = b.Y - cy; else if (cy > b.Y + b.Height) dy = cy - (b.Y + b.Height);
-                                double dist = Math.Sqrt(dx * dx + dy * dy);
+                                // leaving the pointer's own line is worse than moving along it
+                                double sx = dx * 0.75, sy = dy * 1.7;
+                                double dist = Math.Sqrt(sx * sx + sy * sy);
                                 if (dist > tol) continue;
+                                if (!Avoid.IsEmpty)
+                                {
+                                    var sr = new Rectangle((int)(rect.X + b.X / S), (int)(rect.Y + b.Y / S),
+                                        Math.Max(1, (int)(b.Width / S)), Math.Max(1, (int)(b.Height / S)));
+                                    if (Avoid.IntersectsWith(sr)) continue;
+                                }
                                 var w = TrimWord(words[i].Text);
                                 if (w.Length == 0) continue;
                                 var c = new Ctx { Word = w, Idx = i };
@@ -1459,17 +1521,11 @@ public static class Grab
         }
     }
 
-    // Reads the word under the pointer: a wider region, 3x upscale, a normal and an
-    // inverted high-contrast pass, and the nearest word within a few pixels of the
-    // pointer instead of only exact hits.
-    public static async Task<Ctx> WordAt(Point p)
+    static async Task<Ctx> Shot(Point p, Rectangle mon, int W, int H, int S, int mode, List<Hit> hits)
     {
-        if (engines == null) InitEngines();
-        if (engines.Count == 0) return null;
-        const int W = 460, H = 96, S = 3;
         var rect = new Rectangle(p.X - W / 2, p.Y - H / 2, W, H);
-        rect.Intersect(SystemInformation.VirtualScreen);
-        if (rect.Width < 20 || rect.Height < 20) return null;
+        rect.Intersect(mon);
+        if (rect.Width < 24 || rect.Height < 16) return null;
         Bitmap shot;
         try
         {
@@ -1477,16 +1533,12 @@ public static class Grab
             using (var g2 = Graphics.FromImage(shot)) g2.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
         }
         catch { return null; }
-        var hits = new List<Hit>();
         double cx = (p.X - rect.X) * S, cy = (p.Y - rect.Y) * S;
-        double tol = S * 3.5;
+        double tol = S * 4.0;
         try
         {
-            using (var normal = Prep(shot, S, false))
-                await Read(Png(normal), cx, cy, tol, hits);
-            if (hits.Count == 0)
-                using (var inverted = Prep(shot, S, true))
-                    await Read(Png(inverted), cx, cy, tol, hits);
+            using (var prepped = Prep(shot, S, mode))
+                await Read(Png(prepped), cx, cy, tol, rect, S, hits);
         }
         catch { }
         finally { try { shot.Dispose(); } catch { } }
@@ -1496,8 +1548,37 @@ public static class Grab
         if (ar != null && ar.Score <= best.Score + S * 2) return ar.C;
         return best.C;
     }
-}
 
+    // Reads the word under the pointer. Several passes are tried in order and the first
+    // one that finds a word wins: normal contrast, inverted for dark pages, then a wider
+    // region, then a 4x adaptive black/white pass for small or low-contrast text.
+    public static async Task<Ctx> WordAt(Point p)
+    {
+        if (engines == null) InitEngines();
+        if (engines.Count == 0) return null;
+        Rectangle mon;
+        try { mon = Screen.FromPoint(p).Bounds; }
+        catch { mon = SystemInformation.VirtualScreen; }
+        if (mon.Width < 24 || mon.Height < 24) mon = SystemInformation.VirtualScreen;
+        int[,] passes =
+        {
+            { 460, 96, 3, MODE_CONTRAST },
+            { 460, 96, 3, MODE_INVERT },
+            { 700, 150, 3, MODE_CONTRAST },
+            { 700, 150, 3, MODE_INVERT },
+            { 560, 130, 4, MODE_BINARIZE }
+        };
+        for (int i = 0; i < passes.GetLength(0); i++)
+        {
+            var hits = new List<Hit>();
+            Ctx c = null;
+            try { c = await Shot(p, mon, passes[i, 0], passes[i, 1], passes[i, 2], passes[i, 3], hits); }
+            catch { }
+            if (c != null) return c;
+        }
+        return null;
+    }
+}
 
 public static class History
 {
