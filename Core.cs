@@ -618,6 +618,7 @@ public static class Dicts
         phraseKeys = keys.Where(x => x.IndexOf(' ') > 0).ToArray();
         map = m;
         Count = m.Values.Sum(v => v.Count);
+        Diag.Step("perf: index entries " + Count + ", keys " + keys.Length + ", phrase keys " + phraseKeys.Length);
     }
 
     static bool TryCache(Dictionary<string, List<Entry>> m, string fp)
@@ -1534,6 +1535,7 @@ public static class Lookup
     {
         var key = word.ToLowerInvariant() + "|" + s.Target + "|" + s.Online + "|" + s.TranslateSentences + "|" + maxPhr;
         lock (cache) { if (cache.TryGetValue(key, out var c)) return c; }
+        var swP = System.Diagnostics.Stopwatch.StartNew();
         var r = new Result { Word = word, Arabic = Util.IsArabic(word) };
         if (phrases != null) foreach (var ph in phrases) r.Offline.AddRange(Dicts.Find(ph));
         int pc = r.Offline.Count;
@@ -1542,6 +1544,7 @@ public static class Lookup
             r.Offline.AddRange(Dicts.Find(st));
             if (r.Offline.Count > pc) break;
         }
+        long msPhrases = swP.ElapsedMilliseconds;
         bool latin = Util.IsLatin(word);
         string src = r.Arabic ? "ar" : (latin ? "en" : "autodetect");
         string tgt = r.Arabic ? (s.Target == "ar" ? "en" : s.Target) : s.Target;
@@ -1553,13 +1556,18 @@ public static class Lookup
             try { await tDef; } catch { }
             if (latin) { try { await Examples(word, r); } catch { } }
         }
+        long msStems = swP.ElapsedMilliseconds;
         if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Prefix(word, 8));
+        long msPrefix = swP.ElapsedMilliseconds;
         try
         {
             if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Suggest(word, 5));
             if (maxPhr > 0 && word.Length >= 2) r.Offline.AddRange(Dicts.PhrasesWith(word, maxPhr));
         }
         catch { }
+        Diag.Step("perf: lookup '" + word + "' phrases " + msPhrases + " ms, stems " + (msStems - msPhrases)
+            + " ms, prefix " + (msPrefix - msStems) + " ms, phrases-with " + (swP.ElapsedMilliseconds - msPrefix)
+            + " ms, offline total " + swP.ElapsedMilliseconds + " ms, entries " + r.Offline.Count);
         // The phrase pass and the stem pass can both return the same dictionary entry, and a dictionary
         // that is indexed twice would too. One entry, one card.
         if (r.Offline.Count > 1)
