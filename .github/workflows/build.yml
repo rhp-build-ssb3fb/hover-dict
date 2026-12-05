@@ -23,7 +23,9 @@ jobs:
           curl -L --retry 3 -o enwikt.jsonl.gz https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz
           mkdir tat
           for p in eng/eng_sentences.tsv.bz2 eng/eng-ara_links.tsv.bz2 ara/ara_sentences.tsv.bz2; do curl -L --retry 3 -o tat/$(basename $p) https://downloads.tatoeba.org/exports/per_language/$p; done
-          python scripts/build_pack.py data enwikt.jsonl.gz tat
+          curl -L --retry 3 -o awn.tab https://raw.githubusercontent.com/omwn/omw-data/main/wns/arb/wn-data-arb.tab
+          curl -L --retry 3 -o cmu.dict https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict
+          python scripts/build_pack.py data enwikt.jsonl.gz tat wn.tgz awn.tab cmu.dict
           ls -la data
       - name: Read version
         shell: pwsh
