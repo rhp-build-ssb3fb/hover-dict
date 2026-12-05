@@ -573,6 +573,21 @@ public static class Dicts
             Diag.Step("perf: index files " + files.Count);
             string fp = "";
             try { fp = Fingerprint(files); } catch { }
+            bool quick = false;
+            if (fp.Length > 0)
+            {
+                var qk = TryKeys(fp);
+                if (qk != null && qk.Length > 0)
+                {
+                    var qm = new Dictionary<string, List<Entry>>(qk.Length);
+                    // A headword with no text yet: the card shows the word and says the entry is still
+                    // loading, and the real entries replace this list the moment the file lands.
+                    for (int qi = 0; qi < qk.Length; qi++) qm[qk[qi]] = new List<Entry>(1) { new Entry { Dict = "", Head = qk[qi], Text = "" } };
+                    lock (pubLock) { pubMap = qm; lastPub = 0; Count = qm.Count; }
+                    map = qm; sortedKeys = qk; quick = true;
+                    Diag.Step("perf: headword index " + qk.Length + " keys at " + sw.ElapsedMilliseconds + " ms");
+                }
+            }
             if (fp.Length > 0)
             {
                 var mc = new Dictionary<string, List<Entry>>();
@@ -586,7 +601,11 @@ public static class Dicts
                 Diag.Step("perf: index cache miss at " + sw.ElapsedMilliseconds + " ms, file " + (File.Exists(CachePath) ? "present" : "absent") + ", fingerprint " + fp.Length + " chars");
             }
             var parts = new Dictionary<string, List<Entry>>[files.Count];
-            lock (pubLock) { pubMap = new Dictionary<string, List<Entry>>(); lastPub = 0; Count = 0; }
+            lock (pubLock)
+            {
+                if (!quick) { pubMap = new Dictionary<string, List<Entry>>(); Count = 0; }
+                lastPub = 0;
+            }
             // One core stays free so a keystroke never queues behind a parse.
             int dop = Math.Max(2, Math.Min(Math.Max(files.Count, 1), Math.Max(2, Environment.ProcessorCount - 1)));
             System.Threading.Tasks.Parallel.For(0, files.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = dop }, i =>
@@ -627,6 +646,7 @@ public static class Dicts
             try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
             Finish(m);
             Diag.Step("perf: index ready " + sw.ElapsedMilliseconds + " ms, entries " + Count);
+            if (fp.Length > 0) SaveKeys(fp, sortedKeys);
             try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); }
             catch (Exception ex) { Log.Note("cache", "write failed for the index: " + ex.Message); }
         }
@@ -671,9 +691,67 @@ public static class Dicts
         foreach (var kv in part)
         {
             List<Entry> l;
-            if (into.TryGetValue(kv.Key, out l)) { var nl = new List<Entry>(l); nl.AddRange(kv.Value); into[kv.Key] = nl; }
+            if (into.TryGetValue(kv.Key, out l))
+            {
+                if (IsPending(l)) { into[kv.Key] = kv.Value; continue; }
+                var nl = new List<Entry>(l); nl.AddRange(kv.Value); into[kv.Key] = nl;
+            }
             else into[kv.Key] = kv.Value;
         }
+    }
+
+    // Headwords whose entry text has not arrived yet. The headword index is on screen within about a
+    // tenth of a second, so a keystroke finds the word at once and the card says the entry is still
+    // loading instead of showing an empty list.
+    public static bool IsPending(List<Entry> l)
+    {
+        return l != null && l.Count == 1 && (l[0].Dict ?? "").Length == 0 && (l[0].Text ?? "").Length == 0;
+    }
+
+    static string KeysCachePath { get { var d = CacheDir; return d == null ? null : Path.Combine(d, "keys.cache"); } }
+
+    static void SaveKeys(string fp, string[] keys)
+    {
+        try
+        {
+            var p = KeysCachePath;
+            if (p == null || keys == null || keys.Length == 0) return;
+            var dir = Path.GetDirectoryName(p);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = p + ".tmp";
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+            using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
+            {
+                bw.Write("HDKY1");
+                bw.Write(fp);
+                bw.Write(keys.Length);
+                foreach (var k in keys) bw.Write(k);
+            }
+            try { File.Move(tmp, p, true); } catch { try { File.Copy(tmp, p, true); File.Delete(tmp); } catch { } }
+            Diag.Step("perf: headword index saved, " + keys.Length + " keys");
+        }
+        catch (Exception ex) { Log.Note("cache", "keys write failed: " + ex.Message); }
+    }
+
+    static string[] TryKeys(string fp)
+    {
+        try
+        {
+            var p = KeysCachePath;
+            if (p == null || !File.Exists(p)) return null;
+            using (var ms = new MemoryStream(File.ReadAllBytes(p)))
+            using (var br = new BinaryReader(ms, System.Text.Encoding.UTF8))
+            {
+                if (br.ReadString() != "HDKY1") return null;
+                if (br.ReadString() != fp) return null;
+                int n = br.ReadInt32();
+                if (n <= 0 || n > 5000000) return null;
+                var keys = new string[n];
+                for (int i = 0; i < n; i++) keys[i] = br.ReadString();
+                return keys;
+            }
+        }
+        catch (Exception ex) { Log.Note("cache", "keys read failed: " + ex.Message); return null; }
     }
 
     static readonly object pubLock = new object();
