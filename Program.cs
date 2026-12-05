@@ -10,6 +10,21 @@ using System.Windows.Forms;
 
 static class Program
 {
+    // Number and date formatting stays Latin and predictable on any Windows, including an
+    // Arabic one, without the app ever depending on the machine's culture.
+    static void PinCulture()
+    {
+        try
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            System.Globalization.CultureInfo.DefaultThreadCurrentCulture = inv;
+            System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = inv;
+            System.Threading.Thread.CurrentThread.CurrentCulture = inv;
+            System.Threading.Thread.CurrentThread.CurrentUICulture = inv;
+        }
+        catch { }
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -19,6 +34,7 @@ static class Program
             if (args[i] == "--screenshot" && i + 1 < args.Length) shot = args[++i];
             else if (args[i] == "--ui-dump" && i + 1 < args.Length) dump = args[++i];
         }
+        PinCulture();
         if (shot != null) { Environment.Exit(UiCheckRun.Go(shot, dump ?? (shot + ".png.txt"))); return; }
         bool created;
         using (var mtx = new Mutex(true, "HoverDictSingleInstance", out created))
