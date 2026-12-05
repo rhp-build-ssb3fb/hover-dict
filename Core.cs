@@ -42,6 +42,11 @@ public class Settings
     public bool ClipWatch { get; set; } = false;
     public string AudioFolder { get; set; } = "";
     public string TtsCommand { get; set; } = "";
+    public bool ShowCaptureBox { get; set; } = false;
+    public int WinX { get; set; } = int.MinValue;
+    public int WinY { get; set; } = int.MinValue;
+    public int WinW { get; set; } = 0;
+    public int WinH { get; set; } = 0;
     public Settings Offline() { var s = (Settings)MemberwiseClone(); s.Online = false; s.TranslateSentences = false; return s; }
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HoverDict");
@@ -98,8 +103,22 @@ public static class Th
 
     public static Color[] Snapshot() { return new[] { Bg, Side, Field, Tool, Dim, UiText, Sep, Card }; }
 
+    public static bool WindowsLight()
+    {
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+            {
+                var v = k == null ? null : k.GetValue("AppsUseLightTheme");
+                return v is int && (int)v == 1;
+            }
+        }
+        catch { return false; }
+    }
+
     public static void Set(string name, string customBg, string customAccent)
     {
+        if (name == "auto") name = WindowsLight() ? "light" : "dark";
         Name = name ?? "dark";
         if (Name == "light")
         {
@@ -1373,6 +1392,17 @@ public static class Grab
     // showing: without it the OCR can read the card's own text instead of the page.
     public static Rectangle Avoid = Rectangle.Empty;
 
+    // last good read, so coming back to the same spot is instant
+    static Ctx lastCtx;
+    static DateTime lastAt = DateTime.MinValue;
+    static Point lastPoint;
+
+    // what the last attempt actually did, for the diagnostics window
+    public static DateTime LastAt = DateTime.MinValue;
+    public static string LastWord = "";
+    public static string LastText = "";
+    public static Rectangle LastRect = Rectangle.Empty;
+
     class Hit { public Ctx C; public double Score; }
 
     const int MODE_CONTRAST = 0, MODE_INVERT = 1, MODE_BINARIZE = 2;
@@ -1521,11 +1551,24 @@ public static class Grab
         }
     }
 
+    public static List<string> EngineLangs()
+    {
+        var l = new List<string>();
+        try
+        {
+            if (engines == null) InitEngines();
+            foreach (var e in engines) l.Add(e.RecognizerLanguage.LanguageTag);
+        }
+        catch { }
+        return l;
+    }
+
     static async Task<Ctx> Shot(Point p, Rectangle mon, int W, int H, int S, int mode, List<Hit> hits)
     {
         var rect = new Rectangle(p.X - W / 2, p.Y - H / 2, W, H);
         rect.Intersect(mon);
         if (rect.Width < 24 || rect.Height < 16) return null;
+        LastRect = rect;
         Bitmap shot;
         try
         {
@@ -1545,8 +1588,11 @@ public static class Grab
         if (hits.Count == 0) return null;
         var best = hits.OrderBy(h => h.Score).ThenByDescending(h => h.C.Word.Length).First();
         var ar = hits.Where(h => Util.IsArabic(h.C.Word)).OrderBy(h => h.Score).FirstOrDefault();
-        if (ar != null && ar.Score <= best.Score + S * 2) return ar.C;
-        return best.C;
+        var picked = (ar != null && ar.Score <= best.Score + S * 2) ? ar.C : best.C;
+        lastCtx = picked; lastAt = DateTime.UtcNow; lastPoint = p;
+        LastAt = DateTime.Now; LastWord = picked.Word;
+        try { LastText = string.Join(" ", picked.Line); } catch { }
+        return picked;
     }
 
     // Reads the word under the pointer. Several passes are tried in order and the first
@@ -1556,6 +1602,9 @@ public static class Grab
     {
         if (engines == null) InitEngines();
         if (engines.Count == 0) return null;
+        if (lastCtx != null && (DateTime.UtcNow - lastAt).TotalMilliseconds < 2000
+            && Math.Abs(p.X - lastPoint.X) <= 8 && Math.Abs(p.Y - lastPoint.Y) <= 8)
+            return lastCtx;
         Rectangle mon;
         try { mon = Screen.FromPoint(p).Bounds; }
         catch { mon = SystemInformation.VirtualScreen; }
@@ -1577,6 +1626,46 @@ public static class Grab
             if (c != null) return c;
         }
         return null;
+    }
+}
+
+public static class Log
+{
+    static readonly object gate = new object();
+    public static string FilePath { get { return Path.Combine(Settings.Dir, "error.log"); } }
+    public static string Last = "";
+
+    public static void Note(string where, string msg)
+    {
+        Last = DateTime.Now.ToString("HH:mm:ss") + " " + where + ": " + msg;
+        try
+        {
+            lock (gate)
+            {
+                Directory.CreateDirectory(Settings.Dir);
+                var f = FilePath;
+                try { if (File.Exists(f) && new FileInfo(f).Length > 300000) File.Delete(f); } catch { }
+                File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + where + ": " + msg + "\r\n");
+            }
+        }
+        catch { }
+    }
+
+    public static void Err(string where, Exception ex)
+    {
+        if (ex == null) { Note(where, "error"); return; }
+        Last = DateTime.Now.ToString("HH:mm:ss") + " " + where + ": " + ex.GetType().Name + ": " + ex.Message;
+        try
+        {
+            lock (gate)
+            {
+                Directory.CreateDirectory(Settings.Dir);
+                var f = FilePath;
+                try { if (File.Exists(f) && new FileInfo(f).Length > 300000) File.Delete(f); } catch { }
+                File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + where + ": " + ex.GetType().Name + ": " + ex.Message + "\r\n" + ex.StackTrace + "\r\n");
+            }
+        }
+        catch { }
     }
 }
 
