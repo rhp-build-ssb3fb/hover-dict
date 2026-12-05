@@ -437,11 +437,30 @@ class ResultView : Panel
         return "";
     }
 
+    // The same word however a source voweled or accented it: Arabic harakat, the tatweel, and Latin
+    // combining accents all go before anything is compared. Without this "سيارة" and "سَيّارَة" were
+    // two different translations and both ended up on the line.
+    static string KeyText(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (var ch in s.Normalize(System.Text.NormalizationForm.FormD))
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+            if (ch >= '\u064B' && ch <= '\u065F') continue;
+            if (ch == '\u0670' || ch == '\u0640') continue;
+            if (ch >= '\u06D6' && ch <= '\u06ED') continue;
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
     // Two senses are the same sense when their definitions read the same once brackets and case are
     // ignored: the packs repeat "a motor vehicle with four wheels" with and without a gloss bracket.
     static string DefKey(string s)
     {
         if (string.IsNullOrEmpty(s)) return "";
+        s = KeyText(s);
         var sb = new System.Text.StringBuilder(s.Length);
         bool gap = false;
         foreach (var ch in s)
@@ -460,12 +479,17 @@ class ResultView : Panel
     static void MergeAr(List<string> into, IEnumerable<string> more)
     {
         var all = new List<string>();
+        var seen = new List<string>();
         Action<string> take = delegate (string raw)
         {
             foreach (var piece in (raw ?? "").Split(new[] { '\u060C', ',', ';', '\u061B' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 var t = piece.Trim().Trim('(', ')', '[', ']', ':', '.').Trim();
-                if (t.Length > 0 && !all.Contains(t)) all.Add(t);
+                if (t.Length == 0) continue;
+                var k = KeyText(t);
+                if (k.Length == 0 || seen.Contains(k)) continue;
+                seen.Add(k);
+                all.Add(t);
             }
         };
         foreach (var a in into) take(a);
