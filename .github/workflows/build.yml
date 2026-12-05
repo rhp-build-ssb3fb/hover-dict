@@ -69,6 +69,7 @@ jobs:
             shots/main-popup.png
             shots/ui.txt
             shots/run.log
+            shots/probe.png
           if-no-files-found: warn
       - name: Publish UI shots
         continue-on-error: true
@@ -77,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
-          for f in shots/main.png shots/main-popup.png shots/ui.txt shots/run.log; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main.png shots/main-popup.png shots/ui.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
