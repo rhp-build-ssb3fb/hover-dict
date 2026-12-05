@@ -28,16 +28,17 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        string shot = null, dump = null, test = null;
+        string shot = null, dump = null, test = null, ph = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--screenshot" && i + 1 < args.Length) shot = args[++i];
             else if (args[i] == "--ui-dump" && i + 1 < args.Length) dump = args[++i];
             else if (args[i] == "--selftest" && i + 1 < args.Length) test = args[++i];
+            else if (args[i] == "--phase" && i + 1 < args.Length) ph = args[++i];
         }
         PinCulture();
         if (test != null) { Environment.Exit(Selftest.Run(test)); return; }
-        if (shot != null) { Environment.Exit(UiCheckRun.Go(shot, dump ?? (shot + ".png.txt"))); return; }
+        if (shot != null) { Environment.Exit(UiCheckRun.Go(shot, dump ?? (shot + ".png.txt"), ph)); return; }
         bool created;
         using (var mtx = new Mutex(true, "HoverDictSingleInstance", out created))
         {
@@ -51,8 +52,13 @@ static class Program
 
 static class UiCheckRun
 {
-    public static int Go(string png, string dump)
+    // One phase per process: the runner sometimes kills the app while it draws, so each picture
+    // gets its own short run and one death cannot cost the others.
+    static string phase = "all";
+
+    public static int Go(string png, string dump, string ph)
     {
+        phase = string.IsNullOrEmpty(ph) ? "all" : ph;
         int rc = 1;
         var th = new System.Threading.Thread(() => { try { rc = Body(png, dump); } catch (Exception ex) { Diag.Step("body failed: " + ex); rc = 1; } }, 64 * 1024 * 1024);
         try { th.SetApartmentState(System.Threading.ApartmentState.STA); } catch { }
@@ -60,6 +66,8 @@ static class UiCheckRun
         th.Join();
         return rc;
     }
+
+    static bool Want(string p) { return phase == "all" || phase == p; }
 
     static int Body(string png, string dump)
     {
@@ -76,20 +84,23 @@ static class UiCheckRun
             Diag.Path = dump;
             AppDomain.CurrentDomain.UnhandledException += (o, e) => Diag.Step("unhandled: " + e.ExceptionObject);
             Application.ThreadException += (o, e) => Diag.Step("thread-exception: " + e.Exception);
-            try { File.WriteAllText(dump, "uicheck: start\r\n"); } catch { }
-            try
+            try { File.WriteAllText(dump, "uicheck: start phase=" + phase + "\r\n"); } catch { }
+            if (Want("chrome"))
             {
-                var probe = new Form { Width = 420, Height = 220, Text = "probe", BackColor = Color.White };
-                probe.CreateControl();
-                for (int i = 0; i < 5; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
-                var pbm = new Bitmap(probe.Width, probe.Height);
-                probe.DrawToBitmap(pbm, new Rectangle(0, 0, probe.Width, probe.Height));
-                pbm.Save(Path.Combine(Path.GetDirectoryName(png), "probe.png"), System.Drawing.Imaging.ImageFormat.Png);
-                Diag.Step("probe: window rendered ok");
-                probe.Hide();
-                probe.Dispose();
+                try
+                {
+                    var probe = new Form { Width = 420, Height = 220, Text = "probe", BackColor = Color.White };
+                    probe.CreateControl();
+                    for (int i = 0; i < 5; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                    var pbm = new Bitmap(probe.Width, probe.Height);
+                    probe.DrawToBitmap(pbm, new Rectangle(0, 0, probe.Width, probe.Height));
+                    pbm.Save(Path.Combine(Path.GetDirectoryName(png), "probe.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("probe: window rendered ok");
+                    probe.Hide();
+                    probe.Dispose();
+                }
+                catch (Exception ex) { Diag.Step("probe failed: " + ex); }
             }
-            catch (Exception ex) { Diag.Step("probe failed: " + ex); }
             Diag.Step("before window ctor");
             var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
             Diag.Step("window ctor returned");
@@ -98,62 +109,76 @@ static class UiCheckRun
             Diag.Step("setting size");
             w.Size = new Size(1044, 788);
             Diag.Step("size set");
-            try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
-            try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
-            try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
-            try { w.Show(); Application.DoEvents(); Diag.Step("uicheck: shown visible"); } catch (Exception ex) { Diag.Step("show failed: " + ex.Message); }
-            try
+            try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { Diag.Step("create failed: " + ex.Message); }
+            Diag.Step("laid out " + w.Width + "x" + w.Height);
+            try { w.Show(); Application.DoEvents(); Diag.Step("shown visible"); } catch (Exception ex) { Diag.Step("show failed: " + ex.Message); }
+            if (Want("chrome"))
             {
-                var cb0 = new Bitmap(w.Width, w.Height);
-                using (var g0 = Graphics.FromImage(cb0)) g0.Clear(Color.FromArgb(30, 33, 40));
-                w.DrawToBitmap(cb0, new Rectangle(0, 0, w.Width, w.Height));
-                cb0.Save(png, System.Drawing.Imaging.ImageFormat.Png);
-                Diag.Step("uicheck: chrome shot saved");
+                try
+                {
+                    var cb0 = new Bitmap(w.Width, w.Height);
+                    using (var g0 = Graphics.FromImage(cb0)) g0.Clear(Color.FromArgb(30, 33, 40));
+                    w.DrawToBitmap(cb0, new Rectangle(0, 0, w.Width, w.Height));
+                    cb0.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("chrome shot saved");
+                }
+                catch (Exception ex) { Diag.Step("chrome shot failed: " + ex); }
+                try { File.AppendAllText(dump, "TREE\r\n" + w.DumpTree() + "\r\n"); } catch { }
             }
-            catch (Exception ex) { Diag.Step("chrome shot failed: " + ex); }
-            try { File.AppendAllText(dump, "TREE\r\n" + w.DumpTree() + "\r\n"); } catch { }
-            for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
-            try { w.ShotResult(); } catch (Exception ex) { Diag.Step("shot threw: " + ex.Message); }
-            for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
-            try { File.AppendAllText(dump, "uicheck: query done\r\n"); } catch { }
-            var bmp = new Bitmap(w.Width, w.Height);
-            using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(30, 33, 40));
-            w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
-            bmp.Save(png.Replace(".png", "-results.png"), System.Drawing.Imaging.ImageFormat.Png);
-            try
+            if (Want("results"))
             {
-                w.Size = new Size(600, 788);
-                for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
-                var nb = new Bitmap(w.Width, w.Height);
-                using (var g2 = Graphics.FromImage(nb)) g2.Clear(Color.FromArgb(30, 33, 40));
-                w.DrawToBitmap(nb, new Rectangle(0, 0, w.Width, w.Height));
-                nb.Save(png.Replace(".png", "-600.png"), System.Drawing.Imaging.ImageFormat.Png);
-                Diag.Step("uicheck: narrow shot saved " + w.Width + "x" + w.Height);
-                w.Size = new Size(1044, 788);
-                for (int i = 0; i < 8; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                try { w.ShotResult(); } catch (Exception ex) { Diag.Step("shot threw: " + ex.Message); }
+                for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                Diag.Step("query done");
+                try
+                {
+                    var bmp = new Bitmap(w.Width, w.Height);
+                    using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(30, 33, 40));
+                    w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
+                    bmp.Save(png.Replace(".png", "-results.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("results shot saved " + w.Width + "x" + w.Height);
+                }
+                catch (Exception ex) { Diag.Step("results shot failed: " + ex); }
             }
-            catch (Exception ex) { Diag.Step("narrow shot failed: " + ex.Message); }
+            if (Want("narrow"))
+            {
+                try
+                {
+                    w.Size = new Size(600, 788);
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var nb = new Bitmap(w.Width, w.Height);
+                    using (var g2 = Graphics.FromImage(nb)) g2.Clear(Color.FromArgb(30, 33, 40));
+                    w.DrawToBitmap(nb, new Rectangle(0, 0, w.Width, w.Height));
+                    nb.Save(png.Replace(".png", "-600.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("narrow shot saved " + w.Width + "x" + w.Height);
+                }
+                catch (Exception ex) { Diag.Step("narrow shot failed: " + ex.Message); }
+            }
+            if (Want("popup"))
+            {
+                try
+                {
+                    var pop = new Popup();
+                    var r = new Result { Word = "car", Translation = "\u0633\u064A\u0627\u0631\u0629" };
+                    r.Offline.Add(new Entry { Dict = "wiktionary", Head = "car", Text = "[noun] a road vehicle with four wheels\n\"he parked the car outside\"" });
+                    r.Offline.Add(new Entry { Dict = "wordnet", Head = "car", Text = "[noun] a motor vehicle with four wheels" });
+                    pop.Present(r, new Point(300, 300), true);
+                    pop.Show();
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var pb = new Bitmap(pop.Width, pop.Height);
+                    pop.DrawToBitmap(pb, new Rectangle(0, 0, pop.Width, pop.Height));
+                    pb.Save(png.Replace(".png", "-popup.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("popup shot saved " + pop.Width + "x" + pop.Height);
+                }
+                catch (Exception ex) { Diag.Step("popup shot failed: " + ex.Message); }
+            }
             var sb = new System.Text.StringBuilder();
-            sb.AppendLine("HoverDict " + App.Ver + " ui-check");
+            sb.AppendLine("HoverDict " + App.Ver + " ui-check phase=" + phase);
             sb.AppendLine("dictionary entries: " + Dicts.Count);
             sb.AppendLine("window: " + w.Width + "x" + w.Height);
-            sb.AppendLine(w.DumpTree());
-            try
-            {
-                var pop = new Popup();
-                var r = new Result { Word = "car", Translation = "\u0633\u064A\u0627\u0631\u0629" };
-                r.Offline.Add(new Entry { Dict = "wiktionary", Head = "car", Text = "[noun] a road vehicle with four wheels\n\"he parked the car outside\"" });
-                r.Offline.Add(new Entry { Dict = "wordnet", Head = "car", Text = "[noun] a motor vehicle with four wheels" });
-                pop.Present(r, new Point(300, 300), true);
-                pop.Show();
-                for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
-                var pb = new Bitmap(pop.Width, pop.Height);
-                pop.DrawToBitmap(pb, new Rectangle(0, 0, pop.Width, pop.Height));
-                pb.Save(png.Replace(".png", "-popup.png"), System.Drawing.Imaging.ImageFormat.Png);
-                sb.AppendLine("popup: " + pop.Width + "x" + pop.Height);
-            }
-            catch (Exception ex) { sb.AppendLine("popup shot failed: " + ex.Message); }
             try { File.AppendAllText(dump, "\r\n" + sb.ToString()); } catch { }
+            Diag.Step("phase done");
             return 0;
         }
         catch (Exception ex)
