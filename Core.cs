@@ -225,6 +225,22 @@ public static class Util
         return false;
     }
 
+    // Which way a line reads: a line that is mostly Arabic is laid out right to left, a line that
+    // is mostly English keeps its brackets and stops left to right even when an Arabic word sits
+    // inside it. Choosing per line, not per character, is what stops "(Egyptian)" from turning
+    // into "Egyptian)" and jumping to the other side.
+    public static bool MostlyArabic(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        int ar = 0, lat = 0;
+        foreach (var c in s)
+        {
+            if (c >= 0x0600 && c <= 0x06FF) ar++;
+            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) lat++;
+        }
+        return ar > lat;
+    }
+
     public static bool IsLatin(string s)
     {
         foreach (var c in s) if (char.IsLetter(c)) return c <= 0x24F;
