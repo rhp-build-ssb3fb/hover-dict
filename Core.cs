@@ -257,6 +257,7 @@ public static class Dicts
     static Dictionary<string, List<Entry>> map = new Dictionary<string, List<Entry>>();
     public static int Count;
     public static string DirPath => Path.Combine(Settings.Dir, "dicts");
+    public static string PackRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VidLingoDictionaries", "packs");
 
     static void Add(Dictionary<string, List<Entry>> m, string k, string text, string dict, string example = null)
     {
@@ -296,6 +297,7 @@ public static class Dicts
             }
             catch { }
         }
+        try { var pr = PackRoot; if (Directory.Exists(pr)) foreach (var pf in Directory.EnumerateFiles(pr, "*.ifo", SearchOption.AllDirectories)) list.Add(pf); } catch { }
         return list.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -303,6 +305,7 @@ public static class Dicts
     {
         var roots = new List<string> { DirPath };
         roots.AddRange(Roots);
+        try { Directory.CreateDirectory(PackRoot); roots.Add(PackRoot); } catch { }
         var key = string.Join("|", roots);
         if (key == watchKey) return;
         watchKey = key;
@@ -502,6 +505,7 @@ public static class Dicts
             }
         }
         catch { }
+        try { LoadPacks(m); } catch { }
         try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
         var keys = m.Keys.ToArray();
         Array.Sort(keys, StringComparer.Ordinal);
@@ -864,6 +868,60 @@ public static class Dicts
         }
     }
 
+    static void LoadPacks(Dictionary<string, List<Entry>> m)
+    {
+        var root = PackRoot;
+        if (!Directory.Exists(root)) return;
+        foreach (var dir in Directory.GetDirectories(root))
+        {
+            var mf = Path.Combine(dir, "manifest.json");
+            if (!File.Exists(mf)) continue;
+            string label = Path.GetFileName(dir);
+            var files = new List<string>();
+            int before = addedN;
+            try
+            {
+                using (var d = JsonDocument.Parse(File.ReadAllText(mf)))
+                {
+                    var r = d.RootElement;
+                    JsonElement nm;
+                    if (r.TryGetProperty("name", out nm) && nm.ValueKind == JsonValueKind.String) label = nm.GetString();
+                    JsonElement fl;
+                    if (r.TryGetProperty("files", out fl) && fl.ValueKind == JsonValueKind.Array)
+                        foreach (var fe in fl.EnumerateArray())
+                        {
+                            JsonElement fnm;
+                            if (fe.TryGetProperty("name", out fnm) && fnm.ValueKind == JsonValueKind.String) files.Add(fnm.GetString());
+                        }
+                }
+                foreach (var fname in files)
+                {
+                    var fp = Path.Combine(dir, fname);
+                    if (!File.Exists(fp)) continue;
+                    using (var fs2 = File.OpenRead(fp))
+                    using (var st = fp.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? (Stream)new System.IO.Compression.GZipStream(fs2, System.IO.Compression.CompressionMode.Decompress) : fs2)
+                    using (var sr = new StreamReader(st, Encoding.UTF8))
+                    {
+                        string line;
+                        bool first = true;
+                        while ((line = sr.ReadLine()) != null)
+                        {
+                            if (first) { first = false; if (line.StartsWith("head\t")) continue; }
+                            if (line.Length == 0 || line[0] == '#') continue;
+                            var p = line.Split('\t');
+                            if (p.Length < 2 || p[0].Length == 0) continue;
+                            string text = p[1];
+                            if (p.Length > 2 && p[2].Length > 0) text += "\\n" + p[2];
+                            Add(m, p[0], text.Trim().Replace("\\n", "\n"), label);
+                        }
+                    }
+                }
+                if (files.Count > 0) Rep(mf, "pack (shared format)", "OK, " + (addedN - before) + " entries");
+            }
+            catch (Exception ex) { Rep(mf, "pack (shared format)", "ERROR: " + ex.Message); }
+        }
+    }
+
     static void LoadSqlite(Dictionary<string, List<Entry>> m, string f, string name)
     {
         string[] kw = { "word", "headword", "head", "term", "entry", "key", "lemma", "expression", "src", "source", "english" };
@@ -1011,6 +1069,7 @@ public static class Dicts
         string bname = info.TryGetValue("bookname", out bn) && bn.Length > 0 ? bn : name;
         int ol = o64 ? 8 : 4;
         int p = 0;
+        var stTexts = new List<string>();
         while (p < idx.Length)
         {
             int z = Array.IndexOf(idx, (byte)0, p);
@@ -1019,8 +1078,24 @@ public static class Dicts
             p = z + 1;
             long off = BE(idx, p, ol); p += ol;
             long sz = BE(idx, p, 4); p += 4;
-            if (off < 0 || sz <= 0 || off + sz > dict.Length) continue;
-            Add(m, w, StarText(dict, (int)off, (int)sz, sts), bname);
+            if (off < 0 || sz <= 0 || off + sz > dict.Length) { stTexts.Add(null); continue; }
+            var stx = StarText(dict, (int)off, (int)sz, sts);
+            Add(m, w, stx, bname);
+            stTexts.Add(stx);
+        }
+        if (File.Exists(bs + ".syn"))
+        {
+            var syn = File.ReadAllBytes(bs + ".syn");
+            int sp = 0;
+            while (sp < syn.Length)
+            {
+                int sz0 = Array.IndexOf(syn, (byte)0, sp);
+                if (sz0 < 0 || sz0 + 5 > syn.Length) break;
+                string sw = Encoding.UTF8.GetString(syn, sp, sz0 - sp);
+                long ix = BE(syn, sz0 + 1, 4);
+                sp = sz0 + 5;
+                if (ix >= 0 && ix < stTexts.Count && stTexts[(int)ix] != null) Add(m, sw, stTexts[(int)ix], bname);
+            }
         }
     }
 
@@ -1128,9 +1203,9 @@ public static class Lookup
         return c;
     }
 
-    public static async Task<Result> Run(string word, Settings s, string[] phrases)
+    public static async Task<Result> Run(string word, Settings s, string[] phrases, int maxPhr = 4)
     {
-        var key = word.ToLowerInvariant() + "|" + s.Target + "|" + s.Online + "|" + s.TranslateSentences;
+        var key = word.ToLowerInvariant() + "|" + s.Target + "|" + s.Online + "|" + s.TranslateSentences + "|" + maxPhr;
         lock (cache) { if (cache.TryGetValue(key, out var c)) return c; }
         var r = new Result { Word = word, Arabic = Util.IsArabic(word) };
         if (phrases != null) foreach (var ph in phrases) r.Offline.AddRange(Dicts.Find(ph));
@@ -1155,7 +1230,7 @@ public static class Lookup
         try
         {
             if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Suggest(word, 5));
-            else if (word.IndexOf(' ') < 0) r.Offline.AddRange(Dicts.PhrasesWith(word, 4));
+            if (maxPhr > 0 && word.Length >= 2) r.Offline.AddRange(Dicts.PhrasesWith(word, maxPhr));
         }
         catch { }
         if (s.Online && s.TranslateSentences && s.Target != "en") await TranslateSentences(r, s);
