@@ -217,7 +217,9 @@ class ResultView : Panel
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
         if (!string.IsNullOrEmpty(r.Phonetic)) host.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
         int shown = 0;
-        foreach (var e in r.Offline)
+        // Entries that carry Arabic come first: this is an English-Arabic dictionary, and the
+        // Arabic line is the most useful thing in the result.
+        foreach (var e in r.Offline.OrderByDescending(x => Util.IsArabic(x.Text) ? 1 : 0))
         {
             if (shown >= 40)
             {
@@ -768,7 +770,8 @@ class MainWindow : Form
         Controls.Add(tb);
         Diag.Step("ctor: BuildMenu"); BuildMenu();
         Controls.Add(menuBar);
-        Controls.SetChildIndex(menuBar, Controls.Count - 1);
+        // The menu strip carries the menus, so it sits above the icon toolbar.
+        Controls.SetChildIndex(tb, Controls.Count - 1);
     }
 
     void WebMenu(Control anchor)
@@ -1163,7 +1166,7 @@ class MainWindow : Form
             r.Examples.Add(new[] { "I bought a new car.", "اشتريت عربية جديدة." });
             r.Examples.Add(new[] { "The car is parked outside.", "العربية واقفة بره." });
             r.Defs.Add(new DefItem { Pos = "noun", Text = "a road vehicle with four wheels", Example = "he parked the car outside" });
-            r.Offline.Add(new Entry { Dict = "proz.mdx (MDict, real entry)", Head = "event procedure", Text = "[Event Procedure]\n[إجراء حدث]" });
+            r.Offline.Add(new Entry { Dict = "proz.mdx (MDict, real entry)", Head = "event procedure", Text = "\n[إجراء حدث]" });
             SetBox("car");
             cur = r;
             tabs[active].Query = "car";
