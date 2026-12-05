@@ -504,91 +504,254 @@ public static class Dicts
         return l;
     }
 
+    // Loading runs off the UI thread, one file at a time and in parallel across files. A file
+    // whose length and modified time match its cached copy is read back instead of parsed, so
+    // the second start of the app does no MDX work at all. While the files are still coming in,
+    // the index published so far is searchable and the window says what is left.
+    public static volatile bool Busy;
+    public static volatile string BusyFile = "";
+    public static volatile int BusyDone;
+    public static volatile int BusyTotal;
+
+    static string NameFor(string f)
+    {
+        var name = Path.GetFileNameWithoutExtension(f);
+        if (name.StartsWith("builtin-wordnet")) name = "WordNet 3.0";
+        else if (name.StartsWith("builtin-awn")) name = "Arabic WordNet (CC BY-SA 3.0)";
+        else if (name.StartsWith("builtin-cmudict")) name = "CMUdict pronunciation (BSD)";
+        else if (name.StartsWith("builtin-wiktionary-enwikt-idioms")) name = "Idioms and phrases (English Wiktionary, CC BY-SA)";
+        else if (name.StartsWith("builtin-wiktionary-enwikt-usage")) name = "Usage examples (English Wiktionary, CC BY-SA)";
+        else if (name.StartsWith("builtin-wiktionary-enwikt")) name = "English Wiktionary translations (CC BY-SA)";
+        else if (name.StartsWith("builtin-wiktionary")) name = "Wiktionary (CC BY-SA)";
+        else if (name.StartsWith("builtin-tatoeba")) name = "Tatoeba EN-AR (CC BY 2.0 FR)";
+        return name;
+    }
+
+    static void SeedFiles()
+    {
+        var readme = Path.Combine(DirPath, "README.txt");
+        if (File.Exists(readme)) return;
+        File.WriteAllText(readme, "Put dictionary files here, then use the tray menu: Reload dictionaries.\r\n\r\n.tsv / .txt / .csv : one entry per line, word TAB meaning (csv: word,meaning). Use \\n for a line break.\r\n.json : {\"word\": \"meaning\", ...}\r\nLines starting with # are ignored. Any number of files, Arabic supported.\r\n");
+        File.WriteAllText(Path.Combine(DirPath, "sample.tsv"), "hello\tمرحبا\r\nserendipity\tمصادفة سعيدة\r\nكتاب\tbook\r\n", new System.Text.UTF8Encoding(true));
+    }
+
     static void LoadCore()
     {
         lock (report) report.Clear();
-        var m = new Dictionary<string, List<Entry>>();
-        try { Directory.CreateDirectory(DirPath); EnsureBuiltin(); } catch { }
-        string fp = "";
-        try { fp = Fingerprint(); } catch { }
-        if (fp.Length > 0 && TryCache(m, fp)) { CacheUsed = true; Finish(m); return; }
+        Busy = true; BusyDone = 0; BusyTotal = 0; BusyFile = "";
+        lock (pubLock) lastPub = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            Directory.CreateDirectory(DirPath);
-            EnsureBuiltin();
-            var readme = Path.Combine(DirPath, "README.txt");
-            if (!File.Exists(readme))
+            try { Directory.CreateDirectory(DirPath); EnsureBuiltin(); } catch { }
+            try { SeedFiles(); } catch { }
+            var files = Files();
+            BusyTotal = files.Count;
+            Diag.Step("perf: index files " + files.Count);
+            string fp = "";
+            try { fp = Fingerprint(files); } catch { }
+            if (fp.Length > 0)
             {
-                File.WriteAllText(readme, "Put dictionary files here, then use the tray menu: Reload dictionaries.\r\n\r\n.tsv / .txt / .csv : one entry per line, word TAB meaning (csv: word,meaning). Use \\n for a line break.\r\n.json : {\"word\": \"meaning\", ...}\r\nLines starting with # are ignored. Any number of files, Arabic supported.\r\n");
-                File.WriteAllText(Path.Combine(DirPath, "sample.tsv"), "hello\tمرحبا\r\nserendipity\tمصادفة سعيدة\r\nكتاب\tbook\r\n", new System.Text.UTF8Encoding(true));
-            }
-            foreach (var f in Files())
-            {
-                var ext = Path.GetExtension(f).ToLowerInvariant();
-                var name = Path.GetFileNameWithoutExtension(f);
-                if (name.StartsWith("builtin-wordnet")) name = "WordNet 3.0";
-                else if (name.StartsWith("builtin-awn")) name = "Arabic WordNet (CC BY-SA 3.0)";
-                else if (name.StartsWith("builtin-cmudict")) name = "CMUdict pronunciation (BSD)";
-                else if (name.StartsWith("builtin-wiktionary-enwikt-idioms")) name = "Idioms and phrases (English Wiktionary, CC BY-SA)";
-                else if (name.StartsWith("builtin-wiktionary-enwikt-usage")) name = "Usage examples (English Wiktionary, CC BY-SA)";
-                else if (name.StartsWith("builtin-wiktionary-enwikt")) name = "English Wiktionary translations (CC BY-SA)";
-                else if (name.StartsWith("builtin-wiktionary")) name = "Wiktionary (CC BY-SA)";
-                else if (name.StartsWith("builtin-tatoeba")) name = "Tatoeba EN-AR (CC BY 2.0 FR)";
-                try
+                var mc = new Dictionary<string, List<Entry>>();
+                if (TryCache(mc, fp))
                 {
-                    if (ext == ".json")
-                    {
-                        using (var d = JsonDocument.Parse(File.ReadAllText(f)))
-                        {
-                            if (d.RootElement.ValueKind == JsonValueKind.Object)
-                                foreach (var p in d.RootElement.EnumerateObject())
-                                    Add(m, p.Name, p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.ToString(), name);
-                        }
-                    }
-                    else if (ext == ".dsl" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) LoadDsl(m, f, name);
-                    else if (ext == ".ifo") LoadStar(m, f, name);
-                    else if (ext == ".sqlite" || ext == ".sqlite3" || ext == ".db" || ext == ".dictdb") LoadSqlite(m, f, name);
-                    else if (ext == ".xdxf" || ext == ".xml") LoadXdxf(m, f, name);
-                    else if (ext == ".dict" || ext == ".dz" || ext == ".dct" || ext == ".dic" || ext == ".bgl" || ext == ".mdx" || ext == ".lsd" || ext == ".ld2" || ext == ".ldx") LoadOther(m, f, name);
-                    else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
-                    {
-                        bool tat = Path.GetFileName(f).StartsWith("builtin-tatoeba", StringComparison.OrdinalIgnoreCase);
-                        foreach (var line in File.ReadLines(f))
-                        {
-                            if (line.Length == 0 || line[0] == '#') continue;
-                            int i = line.IndexOf('\t');
-                            if (i < 0 && ext == ".csv") i = line.IndexOf(',');
-                            if (i <= 0) continue;
-                            var key = line.Substring(0, i).Trim();
-                            var val = line.Substring(i + 1).Trim().Replace("\\n", "\n");
-                            if (tat) { TatLine(m, key, val, name); continue; }
-                            Add(m, key, val, name);
-                        }
-                    }
+                    CacheUsed = true;
+                    Finish(mc);
+                    Diag.Step("perf: index cache hit " + sw.ElapsedMilliseconds + " ms, entries " + Count);
+                    return;
                 }
-                catch { }
+            }
+            var parts = new Dictionary<string, List<Entry>>[files.Count];
+            lock (pubLock) { pubMap = new Dictionary<string, List<Entry>>(); lastPub = 0; }
+            int dop = Math.Max(2, Math.Min(Math.Max(files.Count, 1), Environment.ProcessorCount));
+            System.Threading.Tasks.Parallel.For(0, files.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = dop }, i =>
+            {
+                var f = files[i];
+                var name = NameFor(f);
+                var part = new Dictionary<string, List<Entry>>();
+                var sig = Signature(f);
+                bool hit = false;
+                if (sig.Length > 0) { try { hit = TryBlob(FileCachePath(f), sig, part); } catch { hit = false; } }
+                if (hit)
+                {
+                    lock (report) report.Add(Path.GetFileName(f) + " | cache | read back from the index cache");
+                }
+                else
+                {
+                    part.Clear();
+                    try { ParseFile(f, name, part); } catch (Exception ex) { Diag.Step("perf: parse failed " + Path.GetFileName(f) + ": " + ex.Message); }
+                    try { if (sig.Length > 0) { var cp = FileCachePath(f); if (cp != null) SaveBlob(cp, sig, part); } } catch { }
+                }
+                parts[i] = part;
+                BusyFile = name;
+                BusyDone = BusyDone + 1;
+                Diag.Step("perf: file ready " + name + " " + part.Count + " keys at " + sw.ElapsedMilliseconds + " ms" + (hit ? " (cache)" : ""));
+                Publish(part, sw);
+            });
+            var m = pubMap ?? new Dictionary<string, List<Entry>>();
+            try { LoadPacks(m); } catch { }
+            try { AttachExamples(m); } catch { }
+            try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
+            Finish(m);
+            Diag.Step("perf: index ready " + sw.ElapsedMilliseconds + " ms, entries " + Count);
+            try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); } catch { }
+        }
+        finally { Busy = false; BusyFile = ""; }
+    }
+
+    static void MergeOne(Dictionary<string, List<Entry>> into, Dictionary<string, List<Entry>> part)
+    {
+        if (part == null) return;
+        foreach (var kv in part)
+        {
+            List<Entry> l;
+            if (into.TryGetValue(kv.Key, out l)) { var nl = new List<Entry>(l); nl.AddRange(kv.Value); into[kv.Key] = nl; }
+            else into[kv.Key] = kv.Value;
+        }
+    }
+
+    static readonly object pubLock = new object();
+    static long lastPub;
+    static Dictionary<string, List<Entry>> pubMap;
+
+    // Make what has arrived searchable without waiting for the rest. The file's entries are merged
+    // in as soon as that file is done; rebuilding the key list and the phrase index on top of them
+    // is what costs about two seconds, so it is throttled.
+    static void Publish(Dictionary<string, List<Entry>> part, System.Diagnostics.Stopwatch sw)
+    {
+        lock (pubLock)
+        {
+            MergeOne(pubMap, part);
+            if (sw.ElapsedMilliseconds - lastPub < 1500) return;
+            lastPub = sw.ElapsedMilliseconds;
+            if (pubMap.Count == 0) return;
+            Finish(pubMap);
+            Diag.Step("perf: partial index " + pubMap.Count + " keys at " + sw.ElapsedMilliseconds + " ms");
+        }
+    }
+
+    static void ParseFile(string f, string name, Dictionary<string, List<Entry>> m)
+    {
+        var ext = Path.GetExtension(f).ToLowerInvariant();
+        if (ext == ".json")
+        {
+            using (var d = JsonDocument.Parse(File.ReadAllText(f)))
+            {
+                if (d.RootElement.ValueKind == JsonValueKind.Object)
+                    foreach (var p in d.RootElement.EnumerateObject())
+                        Add(m, p.Name, p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.ToString(), name);
             }
         }
-        catch { }
-        try { LoadPacks(m); } catch { }
-        try { lock (report) File.WriteAllText(Path.Combine(Settings.Dir, "dictionary-report.txt"), "File | detected format | status\r\n" + string.Join("\r\n", report) + "\r\n"); } catch { }
-        try { AttachExamples(m); } catch { }
-        Finish(m);
-        try { if (fp.Length > 0 && m.Count > 0) SaveCache(m, fp); } catch { }
+        else if (ext == ".dsl" || f.EndsWith(".dsl.dz", StringComparison.OrdinalIgnoreCase)) LoadDsl(m, f, name);
+        else if (ext == ".ifo") LoadStar(m, f, name);
+        else if (ext == ".sqlite" || ext == ".sqlite3" || ext == ".db" || ext == ".dictdb") LoadSqlite(m, f, name);
+        else if (ext == ".xdxf" || ext == ".xml") LoadXdxf(m, f, name);
+        else if (ext == ".dict" || ext == ".dz" || ext == ".dct" || ext == ".dic" || ext == ".bgl" || ext == ".mdx" || ext == ".lsd" || ext == ".ld2" || ext == ".ldx") LoadOther(m, f, name);
+        else if (ext == ".tsv" || ext == ".txt" || ext == ".csv")
+        {
+            bool tat = Path.GetFileName(f).StartsWith("builtin-tatoeba", StringComparison.OrdinalIgnoreCase);
+            foreach (var line in File.ReadLines(f))
+            {
+                if (line.Length == 0 || line[0] == '#') continue;
+                int i = line.IndexOf('\t');
+                if (i < 0 && ext == ".csv") i = line.IndexOf(',');
+                if (i <= 0) continue;
+                var key = line.Substring(0, i).Trim();
+                var val = line.Substring(i + 1).Trim().Replace("\\n", "\n");
+                if (tat) { TatLine(m, key, val, name); continue; }
+                Add(m, key, val, name);
+            }
+        }
+    }
+
+    static string Signature(string f)
+    {
+        try { var fi = new FileInfo(f); return "hd6|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks; }
+        catch { return ""; }
     }
 
     static string CachePath { get { return Path.Combine(Settings.Dir, "index.cache"); } }
 
-    static string Fingerprint()
+    static string FileCachePath(string f)
+    {
+        try
+        {
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+            {
+                var h = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(f).ToLowerInvariant()));
+                var sb = new System.Text.StringBuilder();
+                foreach (var b in h) sb.Append(b.ToString("x2"));
+                var dir = Path.Combine(Settings.Dir, "index-cache");
+                Directory.CreateDirectory(dir);
+                return Path.Combine(dir, sb.ToString() + ".bin");
+            }
+        }
+        catch { return null; }
+    }
+
+    static string Fingerprint(List<string> files)
     {
         var sb = new System.Text.StringBuilder();
-        sb.Append("hd-index-5|");
-        foreach (var f in Files())
+        sb.Append("hd-index-6|");
+        foreach (var f in files)
         {
             try { var fi = new FileInfo(f); sb.Append(f).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('\n'); }
             catch { sb.Append(f).Append("|?\n"); }
         }
         return sb.ToString();
+    }
+
+    static bool TryCache(Dictionary<string, List<Entry>> m, string fp) { return TryBlob(CachePath, fp, m); }
+
+    static bool TryBlob(string path, string sig, Dictionary<string, List<Entry>> m)
+    {
+        try
+        {
+            if (path == null || !File.Exists(path)) return false;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            using (var br = new BinaryReader(fs, System.Text.Encoding.UTF8))
+            {
+                if (br.ReadString() != "HDIX5") return false;
+                if (br.ReadString() != sig) return false;
+                int n = br.ReadInt32();
+                for (int i = 0; i < n; i++)
+                {
+                    var k = br.ReadString();
+                    int cnt = br.ReadInt32();
+                    var list = new List<Entry>(cnt);
+                    for (int j = 0; j < cnt; j++)
+                    {
+                        var en = new Entry { Dict = br.ReadString(), Head = br.ReadString(), Text = br.ReadString() };
+                        var ex = br.ReadString();
+                        if (ex.Length > 0) en.Example = ex;
+                        list.Add(en);
+                    }
+                    m[k] = list;
+                }
+            }
+            return m.Count > 0;
+        }
+        catch { m.Clear(); return false; }
+    }
+
+    static void SaveCache(Dictionary<string, List<Entry>> m, string fp) { SaveBlob(CachePath, fp, m); }
+
+    static void SaveBlob(string path, string sig, Dictionary<string, List<Entry>> m)
+    {
+        if (path == null) return;
+        var tmp = path + ".tmp";
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
+        using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
+        {
+            bw.Write("HDIX5"); bw.Write(sig); bw.Write(m.Count);
+            foreach (var kv in m)
+            {
+                bw.Write(kv.Key); bw.Write(kv.Value.Count);
+                foreach (var en in kv.Value) { bw.Write(en.Dict ?? ""); bw.Write(en.Head ?? ""); bw.Write(en.Text ?? ""); bw.Write(en.Example ?? ""); }
+            }
+        }
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+        File.Move(tmp, path);
     }
 
     // English-Arabic sentence pairs from Tatoeba. A single-word key becomes the example sentence
@@ -650,58 +813,8 @@ public static class Dicts
         Diag.Step("perf: index entries " + Count + ", keys " + keys.Length + ", phrase keys " + phraseKeys.Length);
     }
 
-    static bool TryCache(Dictionary<string, List<Entry>> m, string fp)
-    {
-        try
-        {
-            var cp = CachePath;
-            if (!File.Exists(cp)) return false;
-            using (var fs = new FileStream(cp, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
-            using (var br = new BinaryReader(fs, System.Text.Encoding.UTF8))
-            {
-                if (br.ReadString() != "HDIX4") return false;
-                if (br.ReadString() != fp) return false;
-                int n = br.ReadInt32();
-                for (int i = 0; i < n; i++)
-                {
-                    var k = br.ReadString();
-                    int cnt = br.ReadInt32();
-                    var list = new List<Entry>(cnt);
-                    for (int j = 0; j < cnt; j++)
-                    {
-                        var en = new Entry { Dict = br.ReadString(), Head = br.ReadString(), Text = br.ReadString() };
-                        var ex = br.ReadString();
-                        if (ex.Length > 0) en.Example = ex;
-                        list.Add(en);
-                    }
-                    m[k] = list;
-                }
-            }
-            return m.Count > 0;
-        }
-        catch { m.Clear(); return false; }
-    }
-
-    static void SaveCache(Dictionary<string, List<Entry>> m, string fp)
-    {
-        var cp = CachePath;
-        var tmp = cp + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
-        using (var bw = new BinaryWriter(fs, System.Text.Encoding.UTF8))
-        {
-            bw.Write("HDIX4"); bw.Write(fp); bw.Write(m.Count);
-            foreach (var kv in m)
-            {
-                bw.Write(kv.Key); bw.Write(kv.Value.Count);
-                foreach (var en in kv.Value) { bw.Write(en.Dict ?? ""); bw.Write(en.Head ?? ""); bw.Write(en.Text ?? ""); bw.Write(en.Example ?? ""); }
-            }
-        }
-        try { if (File.Exists(cp)) File.Delete(cp); } catch { }
-        File.Move(tmp, cp);
-    }
-
     static readonly List<string> report = new List<string>();
-    static int addedN;
+    [ThreadStatic] static int addedN;
 
     static void Rep(string f, string kind, string status)
     {
@@ -1559,6 +1672,8 @@ public static class Lookup
         c.DefaultRequestHeaders.UserAgent.ParseAdd("HoverDict/1.0");
         return c;
     }
+
+    public static void ClearCache() { lock (cache) cache.Clear(); }
 
     public static async Task<Result> Run(string word, Settings s, string[] phrases, int maxPhr = 4)
     {
