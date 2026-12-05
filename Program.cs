@@ -416,7 +416,7 @@ class Popup : Form
     {
         bool rtl = Util.IsArabic(t);
         var f = new Font("Segoe UI", (float)(size * Zoom), st);
-        int w = W - indent;
+        int w = Math.Max(80, W - 20 - indent);
         var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
         var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = Bg };
         if (rtl) l.RightToLeft = RightToLeft.Yes;
