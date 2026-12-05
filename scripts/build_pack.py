@@ -146,7 +146,7 @@ if wn_tgz and awn_tab:
                 nsyn += 1
                 wc = int(tok[3], 16)
                 words = [re.sub(r"\(.*?\)$", "", tok[4 + 2 * i].replace("_", " ")) for i in range(wc)]
-                g = clean(gloss.split("; ")[0])[:90]
+                g = clean(gloss.split("; ")[0])[:300]
                 pos = {"n": "noun", "v": "verb", "a": "adj", "r": "adv"}[typ]
                 arl = list(dict.fromkeys(awn[key]))[:10]
                 for w in words:
