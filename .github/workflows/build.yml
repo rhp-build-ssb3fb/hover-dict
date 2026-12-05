@@ -89,6 +89,7 @@ jobs:
             shots/probe.png
           if-no-files-found: warn
       - name: Publish UI shots
+        if: always()
         continue-on-error: true
         shell: bash
         env:
