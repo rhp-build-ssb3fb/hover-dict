@@ -617,6 +617,7 @@ class MainWindow : Form
 
     public MainWindow(Settings s, Action changed, Action reload, Action<Result> speak, Action<Result> save, Action<double> zoomChanged)
     {
+        Diag.Step("ctor: start");
         S = s; this.changed = changed; this.reload = reload; this.speak = speak; this.save = save; this.zoomChanged = zoomChanged;
         Text = "HoverDict v" + App.Ver;
         SetStyle(ControlStyles.ResizeRedraw, true);
@@ -646,19 +647,19 @@ class MainWindow : Form
         ForeColor = Th.UiText;
         Font = new Font("Segoe UI", 10f);
         Diag.Step("ctor:begin");
-        BuildNav();
+        Diag.Step("ctor: BuildNav"); BuildNav();
         Diag.Step("ctor:nav");
-        BuildDict();
+        Diag.Step("ctor: BuildDict"); BuildDict();
         Diag.Step("ctor:dict");
-        BuildDicts();
+        Diag.Step("ctor: BuildDicts"); BuildDicts();
         Diag.Step("ctor:dicts");
-        BuildSettings();
+        Diag.Step("ctor: BuildSettings"); BuildSettings();
         Diag.Step("ctor:settings");
-        BuildHist();
+        Diag.Step("ctor: BuildHist"); BuildHist();
         Diag.Step("ctor:hist");
-        BuildSaved();
+        Diag.Step("ctor: BuildSaved"); BuildSaved();
         Diag.Step("ctor:saved");
-        BuildQuiz();
+        Diag.Step("ctor: BuildQuiz"); BuildQuiz();
         Diag.Step("ctor:quiz");
         Controls.Add(pDict); Controls.Add(pHist); Controls.Add(pDicts); Controls.Add(pSet); Controls.Add(pSaved); Controls.Add(pQuiz);
         foreach (var p in new[] { pDict, pHist, pDicts, pSet, pSaved, pQuiz }) { p.Dock = DockStyle.Fill; p.BackColor = Bg; }
@@ -757,7 +758,7 @@ class MainWindow : Form
         tb.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text"));
         tb.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text"));
         Controls.Add(tb);
-        BuildMenu();
+        Diag.Step("ctor: BuildMenu"); BuildMenu();
         Controls.Add(menuBar);
         Controls.SetChildIndex(menuBar, Controls.Count - 1);
     }
