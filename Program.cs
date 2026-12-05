@@ -69,8 +69,101 @@ static class UiCheckRun
 
     static bool Want(string p) { return phase == "all" || phase == p; }
 
+    // The startup the user feels: the window first, the dictionaries after it. Timed from process
+    // start to the window being on screen, to the first search that returns anything, and to the
+    // whole index being ready. The build runs it twice, once with no cache and once with one.
+    static int StartupBody(string png, string dump)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+        }
+        catch { }
+        var s = new Settings();
+        Th.Set(s.Theme, s.CustomBg, s.CustomAccent);
+        Diag.Path = dump;
+        try { File.WriteAllText(dump, "uicheck: start phase=startup\r\n"); } catch { }
+        var dirs = Environment.GetEnvironmentVariable("HOVERDICT_MDX_DIRS");
+        if (!string.IsNullOrEmpty(dirs))
+            s.DictFolders = dirs.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Where(Directory.Exists).ToList();
+        Dicts.Roots = s.DictFolders;
+        Diag.Step("startup: folders " + string.Join(" ; ", s.DictFolders));
+        var files = new List<string>();
+        try { files = Dicts.Files(); } catch { }
+        long bytes = 0;
+        foreach (var f in files) { try { bytes += new FileInfo(f).Length; } catch { } }
+        Diag.Step("startup: " + files.Count + " files, " + (bytes / 1048576) + " MB");
+        try { History.Load(); } catch { }
+        AppDomain.CurrentDomain.UnhandledException += (o, e) => Diag.Step("unhandled: " + e.ExceptionObject);
+        Application.ThreadException += (o, e) => Diag.Step("thread-exception: " + e.Exception);
+
+        // Exactly what the app does: dictionaries on a background thread, window on this one.
+        System.Threading.Tasks.Task.Run(() => { try { Dicts.Load(); } catch (Exception ex) { Diag.Step("startup: load threw " + ex.Message); } Dicts.Dirty = true; });
+
+        var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
+        w.StartPosition = FormStartPosition.Manual;
+        w.Location = new Point(0, 0);
+        w.Size = new Size(1044, 788);
+        try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { Diag.Step("startup: layout failed " + ex.Message); }
+        try { w.Show(); Application.DoEvents(); } catch (Exception ex) { Diag.Step("startup: show failed " + ex.Message); }
+        Diag.Step("startup: window shown at " + sw.ElapsedMilliseconds + " ms (busy=" + Dicts.Busy + ")");
+
+        long firstSearch = -1;
+        long ready = -1;
+        var t = System.Diagnostics.Stopwatch.StartNew();
+        while (t.ElapsedMilliseconds < 240000)
+        {
+            Application.DoEvents();
+            if (firstSearch < 0)
+            {
+                try
+                {
+                    var swq = System.Diagnostics.Stopwatch.StartNew();
+                    var r = global::Lookup.Run("water", s, new[] { "water" }).GetAwaiter().GetResult();
+                    if (r != null && (r.Offline.Count + r.Defs.Count) > 0)
+                    {
+                        firstSearch = sw.ElapsedMilliseconds;
+                        Diag.Step("startup: first usable search at " + firstSearch + " ms ('water' returned "
+                            + (r.Offline.Count + r.Defs.Count) + " entries in " + swq.ElapsedMilliseconds + " ms, index "
+                            + Dicts.Count + " entries, busy=" + Dicts.Busy + ")");
+                    }
+                }
+                catch (Exception ex) { Diag.Step("startup: search threw " + ex.Message); }
+            }
+            if (!Dicts.Busy) { ready = sw.ElapsedMilliseconds; break; }
+            System.Threading.Thread.Sleep(100);
+        }
+        if (ready < 0) Diag.Step("startup: dictionaries were still loading when the wait ran out");
+        else Diag.Step("startup: all dictionaries ready at " + ready + " ms, index " + Dicts.Count + " entries, cache used=" + Dicts.CacheUsed);
+
+        try { global::Lookup.ClearCache(); } catch { }
+        try
+        {
+            var swq = System.Diagnostics.Stopwatch.StartNew();
+            var r = global::Lookup.Run("car", s, new[] { "car" }).GetAwaiter().GetResult();
+            Diag.Step("startup: search on the ready index " + swq.ElapsedMilliseconds + " ms, " + (r == null ? 0 : r.Offline.Count) + " entries");
+        }
+        catch (Exception ex) { Diag.Step("startup: second search threw " + ex.Message); }
+        try
+        {
+            w.ShotQuery("car");
+            for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(50); }
+            var mb = new Bitmap(w.Width, w.Height);
+            using (var g = Graphics.FromImage(mb)) g.Clear(Color.FromArgb(30, 33, 40));
+            w.DrawToBitmap(mb, new Rectangle(0, 0, w.Width, w.Height));
+            mb.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            Diag.Step("startup: shot saved");
+        }
+        catch (Exception ex) { Diag.Step("startup: shot failed " + ex.Message); }
+        return 0;
+    }
+
     static int Body(string png, string dump)
     {
+        if (Want("startup")) return StartupBody(png, dump);
         try
         {
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -1170,6 +1263,7 @@ class App : ApplicationContext
         bool click = lmb && !lastLmb;
         lastLmb = lmb;
         if (Dicts.Dirty) { Dicts.Dirty = false; Rebuild(); }
+        if (Dicts.Busy) win.ShowLoadProgress();
         if (!pop.Visible) { pop.Pinned = false; pop.UserPinned = false; }
         else if (!pop.UserPinned)
         {
