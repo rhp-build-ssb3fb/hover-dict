@@ -206,7 +206,6 @@ static class UiCheckRun
                         foreach (var line in Dicts.ReportLines()) { try { File.AppendAllText(dump, "REPORT " + line + "\r\n"); } catch { } }
                         try { File.AppendAllText(dump, "MDX entries: " + Dicts.Count + "\r\n"); } catch { }
                         w.ShotQuery(word);
-                        w.ShotResult();
                         for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(60); }
                         var mb = new Bitmap(w.Width, w.Height);
                         using (var g6 = Graphics.FromImage(mb)) g6.Clear(Color.FromArgb(30, 33, 40));
