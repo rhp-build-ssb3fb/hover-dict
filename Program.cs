@@ -86,7 +86,7 @@ static class UiCheckRun
             try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
             try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
             for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
-            w.ShotQuery("car");
+            try { w.ShotResult(); } catch (Exception ex) { Diag.Step("shot threw: " + ex.Message); }
             for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
             try { File.AppendAllText(dump, "uicheck: query done\r\n"); } catch { }
             var bmp = new Bitmap(w.Width, w.Height);
