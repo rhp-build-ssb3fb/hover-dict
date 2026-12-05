@@ -10,6 +10,14 @@ usage: make_mdx_fixture.py out.mdx
 import struct, sys, zlib
 
 ENTRIES = [
+    ("harbourlight",
+     '<link rel="stylesheet" type="text/css" href="fixture.css" />'
+     '<br><div class="entry">harbourlight</div><span class="Phonetic">\u02c8h\u0251\u02d0b\u0259la\u026at</span>'
+     '<br><br><div class="pos">n.</div><br><ol><li>\u0636\u0648\u0621 '
+     '\u0627\u0644\u0645\u064a\u0646\u0627\u0621: \u0646\u0648\u0631 \u064a\u064f\u0631\u0641\u0639 '
+     '\u0644\u062f\u0644\u0627\u0644\u0629 \u0627\u0644\u0633\u0641\u0646 \u0639\u0644\u0649 '
+     '\u0627\u0644\u0645\u062f\u062e\u0644.</li><li>\u0636\u0648\u0621 '
+     '\u0627\u0644\u0631\u0635\u064a\u0641 \u0641\u064a \u0627\u0644\u0644\u064a\u0644.</li></ol>'),
     ("absolutism",
      '<link rel="stylesheet" type="text/css" href="fixture.css" />'
      '<br><div class="entry">absolutism</div><span class="Phonetic">\u02c8\u00e6bs\u0259lu\u02d0t\u026az\u0259m</span>'
@@ -73,7 +81,9 @@ def main():
 
     # The index region is encrypted in the real files: 8 bytes of header then bytes that are not a
     # zlib stream. The reader must rebuild the index by walking the key blocks instead.
-    junk = b"\x00" * 8 + bytes((i * 37 + 11) & 0xFF for i in range(120))
+    # The first byte is an unknown compression type on purpose: a type of 0 would hand the bytes back
+    # as a plain block and the reader would accept them as a valid index.
+    junk = b"\x03" + b"\x00" * 7 + bytes((i * 37 + 11) & 0xFF for i in range(120))
 
     body = key_block + rec_area
     info_region = junk
