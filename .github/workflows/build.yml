@@ -27,6 +27,9 @@ jobs:
           curl -L --retry 3 -o cmu.dict https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict
           python scripts/build_pack.py data enwikt.jsonl.gz tat wn.tgz awn.tab cmu.dict
           ls -la data
+      - name: Build optional packs
+        shell: bash
+        run: python scripts/make_packs.py packs
       - name: Read version
         shell: pwsh
         run: |
@@ -48,3 +51,13 @@ jobs:
           Copy-Item out1/HoverDict.exe "dist/HoverDict-v$env:VER.exe"
           Copy-Item out2/HoverDict.exe "dist/HoverDict-v$env:VER-needs-dotnet8.exe"
           gh release create "v$env:VER" "dist/HoverDict-v$env:VER.exe" "dist/HoverDict-v$env:VER-needs-dotnet8.exe" --title "HoverDict v$env:VER" --notes "$notes"
+      - name: Publish optional packs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view packs >/dev/null 2>&1 || gh release create packs --title "Optional dictionary packs" --notes "Optional dictionary packs in the shared pack format (manifest.json plus .tsv.gz with head/text/extra). Used by HoverDict and VidLingo. FreeDict English-Arabic is GPL-2.0-or-later and ships as an optional separate pack, not bundled in the exe."
+          ls -la packs
+          gh release upload packs packs/index.json --clobber
+          for z in packs/*.zip; do if [ -e "$z" ]; then gh release upload packs "$z" --clobber; fi; done
+          echo packs published
