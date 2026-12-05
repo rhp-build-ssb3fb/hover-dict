@@ -1213,6 +1213,8 @@ class Popup : Form
             flow.Controls.Add(hrow);
             if (model.Senses.Count == 0 && string.IsNullOrEmpty(model.HeadAr))
                 flow.Controls.Add(Mk(Dicts.EmptyLine(), 10f, Dim, FontStyle.Italic, 2));
+            // Arabic from an entry that gave no English sense: under the headword, before the list.
+            if (!string.IsNullOrEmpty(model.HeadAr)) flow.Controls.Add(Mk(model.HeadAr, 14f, TransC, FontStyle.Regular, 20));
             int si = 0;
             foreach (var sen in model.Senses.Take(3))
             {
