@@ -1397,10 +1397,45 @@ class MainWindow : Form
         DoSearch(false, true);
     }
 
+    // The toolbar glyphs map onto the one PNG set that the popup's coloured style defines.
+    static string IconNameFor(string glyph)
+    {
+        switch (glyph)
+        {
+            case "\U0001F50D": return "dict";
+            case "\u2606": return "star";
+            case "\u2605": return "staron";
+            case "\U0001F50A": return "speak";
+            case "\U0001F4D1": return "book";
+            case "\U0001F3AF": return "quiz";
+            case "\U0001F552": return "history";
+            case "\U0001F4DA": return "books";
+            case "\u2699": return "gear";
+            case "\U0001F310": return "globe";
+            case "A\u2212": return "aminus";
+            case "A+": return "aplus";
+            case "\u21C4": return "mode";
+            case "\u21D4": return "mode";
+            case "\u2630": return "hamb";
+            default: return null;
+        }
+    }
+
     Button Btn(string t, int w, EventHandler click, string tip = null)
     {
         var b = new Btn3D { Text = t, Size = new Size(w, 34), FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Th.UiText, Font = new Font("Segoe UI Emoji", 10f), Margin = new Padding(4, 0, 0, 0) };
         b.FlatAppearance.BorderSize = 0;
+        var icon = IconNameFor(t);
+        if (icon != null)
+        {
+            try
+            {
+                b.Image = Icons.Get(icon, 24);
+                b.Text = "";
+                b.ImageAlign = ContentAlignment.MiddleCenter;
+            }
+            catch (Exception ex) { Log.Err("icon", ex); }
+        }
         b.Click += click;
         if (tip != null) tt.SetToolTip(b, tip);
         return b;
@@ -1793,6 +1828,7 @@ class MainWindow : Form
         bool s = cur != null && IsSaved(cur.Word);
         starBtn.Text = s ? "\u2605" : "\u2606";
         starBtn.ForeColor = s ? Color.FromArgb(255, 200, 87) : Color.White;
+        try { starBtn.Image = Icons.Get(s ? "staron" : "star", 24); starBtn.Text = ""; } catch { }
     }
 
     static string StateName(string s)
