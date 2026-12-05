@@ -44,35 +44,39 @@ jobs:
       - name: Publish framework-dependent
         shell: pwsh
         run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained false "-p:Version=$env:VER" -p:PublishSingleFile=true -o out2
-      - name: UI check screenshot
+      - name: UI check screenshots
         continue-on-error: true
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
           "start $(Get-Date -Format o)" | Out-File shots\run.log -Encoding utf8
-          & "out1\HoverDict.exe" --screenshot "$PWD\shots\main.png" --ui-dump "$PWD\shots\ui.txt" *>> shots\run.log
-          "exit1=$LASTEXITCODE" | Out-File shots\run.log -Append -Encoding utf8
-          if (-not (Test-Path "shots\main.png")) {
-            "self-contained produced nothing, trying the framework-dependent build" | Out-File shots\run.log -Append -Encoding utf8
-            & "out2\HoverDict.exe" --screenshot "$PWD\shots\main.png" --ui-dump "$PWD\shots\ui.txt" *>> shots\run.log
-            "exit2=$LASTEXITCODE" | Out-File shots\run.log -Append -Encoding utf8
+          function Shot($exe, $phase, $png, $dump, $tries) {
+            for ($i = 1; $i -le $tries; $i++) {
+              $p = Start-Process -FilePath $exe -ArgumentList @("--screenshot", $png, "--ui-dump", $dump, "--phase", $phase) -PassThru -NoNewWindow
+              if (-not $p.WaitForExit(150000)) { $p.Kill() }
+              "$phase attempt $i exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
+              Start-Sleep -Seconds 1
+            }
           }
-          if (Test-Path "shots\ui.txt") { Get-Content "shots\ui.txt" -TotalCount 120 }
+          $exe = "out1\HoverDict.exe"
+          Shot $exe "chrome" "$PWD\shots\main.png" "$PWD\shots\ui-chrome.txt" 2
+          Shot $exe "results" "$PWD\shots\main.png" "$PWD\shots\ui-results.txt" 3
+          Shot $exe "narrow" "$PWD\shots\main.png" "$PWD\shots\ui-narrow.txt" 2
+          Shot $exe "popup" "$PWD\shots\main.png" "$PWD\shots\ui-popup.txt" 3
           Get-ChildItem shots | Format-Table Name, Length
       - name: Self test (headless)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
           function Run-Test($exe, $out) {
-            $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", $out) -PassThru -NoNewWindow
+            $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", $out) -PassThru -NoNewWindow -RedirectStandardOutput ($out + ".out") -RedirectStandardError ($out + ".err")
             if (-not $p.WaitForExit(180000)) { $p.Kill(); return 124 }
             return $p.ExitCode
           }
           $a = Run-Test "out1\HoverDict.exe" "$PWD\shots\selftest-1.txt"
           $b = Run-Test "out1\HoverDict.exe" "$PWD\shots\selftest-2.txt"
           "selftest exit codes: first=$a second=$b" | Out-File shots\selftest-run.log -Encoding utf8
-          if (Test-Path shots\selftest-1.txt) { Get-Content shots\selftest-1.txt }
-          if (Test-Path shots\selftest-2.txt) { Get-Content shots\selftest-2.txt }
+          foreach ($f in @("shots\selftest-1.txt", "shots\selftest-1.txt.out", "shots\selftest-1.txt.err", "shots\selftest-2.txt", "shots\selftest-2.txt.out", "shots\selftest-2.txt.err")) { if (Test-Path $f) { "--- $f"; Get-Content $f } }
           if ($a -ne 0 -or $b -ne 0) { throw "self test failed: exit codes first=$a second=$b" }
       - name: Upload UI screenshots
         if: always()
@@ -85,9 +89,16 @@ jobs:
             shots/main-popup.png
             shots/main-600.png
             shots/selftest-1.txt
+            shots/selftest-1.txt.out
+            shots/selftest-1.txt.err
             shots/selftest-2.txt
+            shots/selftest-2.txt.out
+            shots/selftest-2.txt.err
             shots/selftest-run.log
-            shots/ui.txt
+            shots/ui-chrome.txt
+            shots/ui-results.txt
+            shots/ui-narrow.txt
+            shots/ui-popup.txt
             shots/run.log
             shots/probe.png
           if-no-files-found: warn
@@ -99,7 +110,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view ui >/dev/null 2>&1 || gh release create ui --title "UI check screenshots" --notes "Automatic screenshots from the latest build: the main window after a search, the hover popup, and a dump of every control with its position and size. Overwritten on every build."
-          for f in shots/main.png shots/main-results.png shots/main-popup.png shots/main-600.png shots/selftest-1.txt shots/selftest-2.txt shots/selftest-run.log shots/ui.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
+          for f in shots/main.png shots/main-results.png shots/main-popup.png shots/main-600.png shots/selftest-1.txt shots/selftest-1.txt.out shots/selftest-1.txt.err shots/selftest-2.txt shots/selftest-2.txt.out shots/selftest-2.txt.err shots/selftest-run.log shots/ui-chrome.txt shots/ui-results.txt shots/ui-narrow.txt shots/ui-popup.txt shots/run.log shots/probe.png; do if [ -e "$f" ]; then gh release upload ui "$f" --clobber; fi; done
           echo ui shots published
       - name: Installer (Inno Setup)
         continue-on-error: true
