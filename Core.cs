@@ -341,7 +341,10 @@ public static class Dicts
                 }
         }
         catch { }
-        return list.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var full = new List<string>(list.Count);
+        var seenPath = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in list) { try { var fp2 = Path.GetFullPath(f); if (seenPath.Add(fp2)) full.Add(fp2); } catch { } }
+        return full.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     static void Watch()
@@ -1557,6 +1560,19 @@ public static class Lookup
             if (maxPhr > 0 && word.Length >= 2) r.Offline.AddRange(Dicts.PhrasesWith(word, maxPhr));
         }
         catch { }
+        // The phrase pass and the stem pass can both return the same dictionary entry, and a dictionary
+        // that is indexed twice would too. One entry, one card.
+        if (r.Offline.Count > 1)
+        {
+            var seen = new HashSet<string>();
+            var once = new List<Entry>(r.Offline.Count);
+            foreach (var e in r.Offline)
+            {
+                string k = (e.Dict ?? "") + "\u0001" + (e.Head ?? "") + "\u0001" + (e.Text ?? "");
+                if (seen.Add(k)) once.Add(e);
+            }
+            if (once.Count != r.Offline.Count) { r.Offline.Clear(); r.Offline.AddRange(once); }
+        }
         if (s.Online && s.TranslateSentences && s.Target != "en") await TranslateSentences(r, s);
         if (r.Offline.Count > 0 || r.Translation != null || r.Defs.Count > 0)
             lock (cache) { cache[key] = r; }
