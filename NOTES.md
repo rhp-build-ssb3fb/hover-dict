@@ -1,7 +1,7 @@
 What's new in this version
 
 Dictionaries:
-- Al-Mawrid Al-Hadeeth and the Cambridge English-Arabic MDX files now open. These files mark their block index as "encrypted", but only the index is encrypted: the entries themselves are plain. HoverDict rebuilds the index by walking the blocks, so nothing has to be registered or unlocked. Al-Mawrid reads 63,086 headwords, the Cambridge file 12,377.
+- Bilingual MDX files that mark their block index as "encrypted" now open. Only the index is encrypted: the entries themselves are plain, so HoverDict rebuilds the index by walking the blocks and nothing has to be registered or unlocked.
 - A file that really needs a registration code is still refused, with that reason in the dictionary list.
 
 Popup:
