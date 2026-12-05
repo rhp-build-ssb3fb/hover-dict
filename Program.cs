@@ -1191,7 +1191,7 @@ class Popup : Form
             if (posw.Length > 0) hrow.Controls.Add(Mk(posw, 10.5f, PosC, FontStyle.Bold, 0));
             flow.Controls.Add(hrow);
             if (model.Senses.Count == 0 && string.IsNullOrEmpty(model.HeadAr))
-                flow.Controls.Add(Mk(Dicts.EmptyLine(model.Pending), 10f, Dim, FontStyle.Italic, 2));
+                flow.Controls.Add(Mk(Dicts.EmptyLine(), 10f, Dim, FontStyle.Italic, 2));
             int si = 0;
             foreach (var sen in model.Senses.Take(3))
             {
