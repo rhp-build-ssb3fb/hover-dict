@@ -792,6 +792,18 @@ class IconBtn : Button
 
 class Popup : Form
 {
+    // Hiding from the hover's continuation is the same hazard as presenting from it.
+    public new void Hide()
+    {
+        if (InvokeRequired)
+        {
+            try { BeginInvoke((Action)delegate { Hide(); }); }
+            catch (Exception ex) { Log.Note("popup", "hide from another thread failed: " + ex.Message); }
+            return;
+        }
+        base.Hide();
+    }
+
     const int W = 360;
     Dictionary<string, string> tr;
     public Point Anchor;
@@ -1135,8 +1147,17 @@ class Popup : Form
         try { if (Cur != null) { var r = Cur; Present(r, Anchor, false); } } catch (Exception ex) { Log.Err("popup-shown", ex); }
     }
 
+    // The hover path is async, so Present can arrive from a pool thread: a control built there cannot
+    // be parented to this form, and WinForms throws. Every present and every hide goes through the
+    // form's own thread.
     public void Present(Result r, Point anchor, bool reposition = true)
     {
+        if (InvokeRequired)
+        {
+            try { BeginInvoke((Action)delegate { Present(r, anchor, reposition); }); }
+            catch (Exception ex) { Log.Note("popup", "present from another thread failed: " + ex.Message); }
+            return;
+        }
         Cur = r;
         Anchor = anchor;
         // Present runs on the hover path, so it must not read the settings file twice a hover.
@@ -1196,7 +1217,7 @@ class Popup : Form
             foreach (var sen in model.Senses.Take(3))
             {
                 si++;
-                if (!string.IsNullOrEmpty(sen.Text)) flow.Controls.Add(Mk(si + ".  " + sen.Text, 12f, Body(), FontStyle.Regular, 0));
+                if (!string.IsNullOrEmpty(sen.Text)) flow.Controls.Add(Mk(si + ".\u200E  " + sen.Text, 12f, Body(), FontStyle.Regular, 0));
                 foreach (var a in sen.Ar) flow.Controls.Add(Mk(a, 14f, TransC, FontStyle.Regular, 20));
                 if (!string.IsNullOrEmpty(sen.Example)) flow.Controls.Add(Mk("\u201C" + sen.Example + "\u201D", 11f, Dim, FontStyle.Italic, 28));
             }
