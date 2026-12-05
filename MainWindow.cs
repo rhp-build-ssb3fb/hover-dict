@@ -975,8 +975,12 @@ class MainWindow : Form
     static readonly string[] MenuIcons = { "\u2261", "\u270E", "\u25A3", "\u2692", "?" };
     static readonly int[] MenuWide = { 44, 44, 46, 48, 44 };
 
+    bool inNarrow;
+
     void ApplyNarrow()
     {
+        if (inNarrow) return;
+        inNarrow = true;
         try
         {
             bool n = ClientSize.Width < 640;
@@ -984,11 +988,16 @@ class MainWindow : Form
             narrowApplied = n;
             for (int i = 0; i < menuBtns.Count && i < MenuNames.Length; i++)
             {
-                menuBtns[i].Text = n ? MenuIcons[i] : MenuNames[i];
-                menuBtns[i].Width = n ? 26 : MenuWide[i];
+                var b = menuBtns[i];
+                if (b == null || b.IsDisposed) continue;
+                var t = n ? MenuIcons[i] : MenuNames[i];
+                int w = n ? 26 : MenuWide[i];
+                if (b.Text != t) b.Text = t;
+                if (b.Width != w) b.Width = w;
             }
         }
         catch { }
+        finally { inNarrow = false; }
     }
 
     static string PlainText(Result r)
