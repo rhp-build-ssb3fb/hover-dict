@@ -697,7 +697,11 @@ class MainWindow : Form
     readonly System.Windows.Forms.Timer liveT = new System.Windows.Forms.Timer { Interval = 220 };
     readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
     readonly FlowLayoutPanel sugBar = new FlowLayoutPanel();
-    readonly CheckBox cbAuto = new CheckBox(), cbCompact = new CheckBox();
+    readonly CheckBox cbAuto = new CheckBox(), cbCompact = new CheckBox(), cbPopCompact = new CheckBox();
+    readonly ComboBox cbPopFont = new ComboBox();
+    readonly NumericUpDown nudPopSize = new NumericUpDown();
+    readonly Button bPopColor = new Button();
+    string popColor = "";
     readonly ListBox lbFolders = new ListBox();
     Button btnMode, starBtn;
     readonly Panel pQuiz = new Panel();
@@ -935,6 +939,8 @@ class MainWindow : Form
         if (vlab != null && !vlab.IsDisposed) vlab.Visible = !small;
         // The compact window is allowed to be smaller than the full one.
         MinimumSize = small ? new Size(300, 170) : new Size(360, 220);
+        // The compact window keeps the search row close to the block: no counter line under it.
+        if (topRow != null && !topRow.IsDisposed) topRow.Height = small ? 58 : 92;
         if (bookBar != null && !bookBar.IsDisposed) bookBar.Visible = !small;
         if (lblCount != null && !lblCount.IsDisposed) lblCount.Visible = !small;
         foreach (var b in menuBtns) if (b != null && !b.IsDisposed) b.Visible = !small;
@@ -1650,9 +1656,15 @@ class MainWindow : Form
         sugBar.SuspendLayout();
         foreach (Control c in sugBar.Controls.Cast<Control>().ToList()) { sugBar.Controls.Remove(c); c.Dispose(); }
         var list = w.Length == 0 ? new List<string>() : Dicts.PrefixWords(w, 8);
+        // Only as many chips as fit: a chip sliced in half by the frame looks broken.
+        int avail = Math.Max(120, sugBar.ClientSize.Width - 20);
+        int used = 0;
         foreach (var s in list)
         {
             var word = s;
+            int need = TextRenderer.MeasureText(word, sugBar.Font).Width + 24;
+            if (used + need > avail && used > 0) break;
+            used += need;
             var b = new Button { Text = word, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Field, ForeColor = Color.FromArgb(97, 175, 239), Margin = new Padding(4, 2, 0, 2), Height = 28, TabStop = false };
             b.FlatAppearance.BorderSize = 0;
             b.Click += (o, e) => { SetBox(word); DoSearch(false, true); };
@@ -2233,6 +2245,37 @@ class MainWindow : Form
         cbAuto.Location = new Point(24, 352); cbAuto.AutoSize = true;
         pSet.Controls.Add(cbAuto);
         cbAuto.CheckedChanged += (o, e) => Apply();
+        Lbl("Popup font", 476);
+        cbPopFont.Location = new Point(220, 476); cbPopFont.Width = 220; cbPopFont.DropDownStyle = ComboBoxStyle.DropDownList;
+        try { foreach (var fam in FontFamily.Families) cbPopFont.Items.Add(fam.Name); } catch (Exception ex) { Log.Err("fonts", ex); }
+        pSet.Controls.Add(cbPopFont);
+        cbPopFont.SelectedIndexChanged += (o, e) => Apply();
+        Lbl("Popup text size (%)", 516);
+        nudPopSize.Location = new Point(220, 516); nudPopSize.Width = 80;
+        nudPopSize.Minimum = 70; nudPopSize.Maximum = 200; nudPopSize.Increment = 5;
+        pSet.Controls.Add(nudPopSize);
+        nudPopSize.ValueChanged += (o, e) => Apply();
+        Lbl("Popup text colour", 556);
+        bPopColor.Location = new Point(220, 556); bPopColor.Size = new Size(90, 26);
+        bPopColor.FlatStyle = FlatStyle.Flat; bPopColor.Text = "Choose...";
+        pSet.Controls.Add(bPopColor);
+        bPopColor.Click += (o, e) =>
+        {
+            using (var d = new ColorDialog())
+            {
+                try { if (!string.IsNullOrEmpty(popColor)) d.Color = ColorTranslator.FromHtml(popColor); } catch { }
+                if (d.ShowDialog(this) == DialogResult.OK)
+                {
+                    popColor = "#" + d.Color.R.ToString("X2") + d.Color.G.ToString("X2") + d.Color.B.ToString("X2");
+                    bPopColor.BackColor = d.Color;
+                    Apply();
+                }
+            }
+        };
+        cbPopCompact.Text = "Compact popup: show the meaning only";
+        cbPopCompact.Location = new Point(24, 600); cbPopCompact.AutoSize = true;
+        pSet.Controls.Add(cbPopCompact);
+        cbPopCompact.CheckedChanged += (o, e) => Apply();
         cbCompact.Text = "Compact window (small, like Verbace). Ctrl+M toggles";
         cbCompact.Location = new Point(24, 436); cbCompact.AutoSize = true;
         pSet.Controls.Add(cbCompact);
@@ -2341,6 +2384,11 @@ class MainWindow : Form
         cbTr.Checked = S.TranslateSentences;
         cbAuto.Checked = S.AutoSpeak;
         cbCompact.Checked = S.Compact;
+        cbPopCompact.Checked = S.PopupCompact;
+        popColor = S.PopColor ?? "";
+        try { bPopColor.BackColor = string.IsNullOrEmpty(popColor) ? Field : ColorTranslator.FromHtml(popColor); } catch { }
+        try { int fi = cbPopFont.Items.IndexOf(string.IsNullOrEmpty(S.PopFont) ? "Segoe UI" : S.PopFont); cbPopFont.SelectedIndex = fi >= 0 ? fi : 0; } catch { }
+        try { nudPopSize.Value = Math.Max(nudPopSize.Minimum, Math.Min(nudPopSize.Maximum, (decimal)((S.PopFontScale <= 0.2 ? 1.0 : S.PopFontScale) * 100))); } catch { }
         cbStart.Checked = App.StartupOn();
         nudDwell.Value = Math.Max(nudDwell.Minimum, Math.Min(nudDwell.Maximum, S.DwellMs));
         cbTrig.SelectedIndex = Math.Max(0, Array.FindIndex(Trigs, t => t[0] == S.Trigger));
@@ -2365,6 +2413,10 @@ class MainWindow : Form
         if (cbTheme.SelectedIndex >= 0 && Themes[cbTheme.SelectedIndex][0] != S.Theme) { S.Theme = Themes[cbTheme.SelectedIndex][0]; themeChg = true; }
         bool modeChg = cbCompact.Checked != S.Compact;
         S.Compact = cbCompact.Checked;
+        S.PopupCompact = cbPopCompact.Checked;
+        S.PopColor = popColor ?? "";
+        if (cbPopFont.SelectedIndex >= 0) S.PopFont = cbPopFont.Text;
+        S.PopFontScale = (double)nudPopSize.Value / 100.0;
         S.DwellMs = (int)nudDwell.Value;
         if (cbTrig.SelectedIndex >= 0) S.Trigger = Trigs[cbTrig.SelectedIndex][0];
         if (cbPanel.SelectedIndex >= 0) S.PanelMode = Panels[cbPanel.SelectedIndex][0];
