@@ -1358,6 +1358,9 @@ class MainWindow : Form
             DoSearch(false, false);
             for (int i = 0; i < 80 && cur == null; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
             for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+            Diag.Step("shot-query " + q + " -> " + (cur == null ? "no result"
+                : cur.Offline.Count + " dictionary entries, " + lblCount.Text
+                  + (cur.Defs.Count > 0 ? ", " + cur.Defs.Count + " definition cards" : "")));
         }
         catch (Exception ex) { Log.Err("shot", ex); }
     }
