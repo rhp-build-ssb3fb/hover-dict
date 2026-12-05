@@ -61,14 +61,18 @@ static class UiCheckRun
             Dicts.Roots = s.DictFolders;
             try { Dicts.Load(); } catch (Exception ex) { Log.Err("uicheck-dicts", ex); }
             try { History.Load(); } catch { }
+            try { File.WriteAllText(dump, "uicheck: start\r\n"); } catch { }
             var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
             w.StartPosition = FormStartPosition.Manual;
             w.Location = new Point(0, 0);
             w.Size = new Size(1200, 820);
-            w.Show();
+            try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
+            try { w.Show(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: show failed " + ex.Message + "\r\n"); } catch { } w.CreateControl(); }
+            try { File.AppendAllText(dump, "uicheck: shown " + w.Width + "x" + w.Height + "\r\n"); } catch { }
             for (int i = 0; i < 25; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
             w.ShotQuery("car");
             for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+            try { File.AppendAllText(dump, "uicheck: query done\r\n"); } catch { }
             var bmp = new Bitmap(w.Width, w.Height);
             using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(30, 33, 40));
             w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
