@@ -206,6 +206,14 @@ static class Selftest
         // ---- offline by default ---------------------------------------------------
         Check("offline-default", s.Online == false, "online sources " + (s.Online ? "ON" : "off") + " in a fresh settings object");
 
+        // ---- popup modes and the popup font settings survive a save and load ------
+        var ps = Settings.Load();
+        bool oldCompact = ps.PopupCompact; string oldFont = ps.PopFont; double oldScale = ps.PopFontScale; string oldCol = ps.PopColor;
+        ps.PopupCompact = true; ps.PopFont = "Tahoma"; ps.PopFontScale = 1.35; ps.PopColor = "#FFAA00"; ps.Save();
+        var back = Settings.Load();
+        Check("popup-settings", back.PopupCompact && back.PopFont == "Tahoma" && Math.Abs(back.PopFontScale - 1.35) < 0.01 && back.PopColor == "#FFAA00", "compact mode, font, size and colour saved and read back");
+        back.PopupCompact = oldCompact; back.PopFont = oldFont; back.PopFontScale = oldScale; back.PopColor = oldCol; back.Save();
+
         // ---- one PNG icon set, drawn once and reused by both windows --------------
         int icons = Icons.WriteAll();
         string idir = Path.Combine(Settings.Dir, "icons");
