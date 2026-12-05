@@ -94,7 +94,7 @@ class ResultView : Panel
         var f = new Font("Segoe UI", (float)(size * Zoom), st);
         int w = cw - indent;
         var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
-        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = lbg };
+        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 2, Margin = new Padding(indent, 0, 0, 1), BackColor = lbg };
         if (rtl) l.RightToLeft = RightToLeft.Yes;
         l.MouseWheel += Wheel;
         return l;
@@ -133,7 +133,7 @@ class ResultView : Panel
 
     FlowLayoutPanel NewCard()
     {
-        var p = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Th.Card, Padding = new Padding(14, 10, 14, 8), Margin = new Padding(0, 0, 0, 12) };
+        var p = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Th.Card, Padding = new Padding(14, 8, 14, 6), Margin = new Padding(0, 0, 0, 10) };
         p.Paint += (o, e) => { using (var pen = new Pen(Th.Sep)) e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1); };
         p.MouseWheel += Wheel;
         return p;
@@ -141,7 +141,7 @@ class ResultView : Panel
 
     Control HeadRow(string head, string text)
     {
-        var row = new Panel { Width = cw, Height = (int)(34 * Math.Max(1.0, Zoom)), BackColor = lbg, Margin = new Padding(0, 0, 0, 2) };
+        var row = new Panel { Width = cw, Height = (int)(30 * Math.Max(1.0, Zoom)), BackColor = lbg, Margin = new Padding(0, 0, 0, 1) };
         var l = new Label { Text = head, Font = new Font("Segoe UI", (float)(14f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 4), BackColor = lbg };
         l.MouseWheel += Wheel;
         row.Controls.Add(l);
@@ -159,7 +159,7 @@ class ResultView : Panel
 
     Control ActionRow(string head, string text)
     {
-        var row = new Panel { Width = cw, Height = 38, BackColor = lbg, Margin = new Padding(0, 2, 0, 0) };
+        var row = new Panel { Width = cw, Height = 32, BackColor = lbg, Margin = new Padding(0, 0, 0, 0) };
         var sp = new Button { Text = "\U0001F50A", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(40, 170, 200), BackColor = lbg, Font = new Font("Segoe UI Emoji", 11f), Location = new Point(Math.Max(0, cw - 78), 2), TabStop = false };
         sp.FlatAppearance.BorderSize = 0;
         sp.Click += (o, e) => { if (OnSpeakWord != null) OnSpeakWord(head); };
@@ -1174,7 +1174,6 @@ class MainWindow : Form
             r.Examples.Add(new[] { "I bought a new car.", "اشتريت عربية جديدة." });
             r.Examples.Add(new[] { "The car is parked outside.", "العربية واقفة بره." });
             r.Defs.Add(new DefItem { Pos = "noun", Text = "a road vehicle with four wheels", Example = "he parked the car outside" });
-            r.Offline.Add(new Entry { Dict = "sample MDict entry (synthetic)", Head = "sample word", Text = "[\u0627\u0633\u0645] \u0643\u0644\u0645\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629", Example = "this is a sample sentence" });
             SetBox("car");
             cur = r;
             tabs[active].Query = "car";
