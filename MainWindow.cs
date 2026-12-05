@@ -183,9 +183,9 @@ class ResultView : Panel
     void AddLines(string text)
     {
         var rows = text.Split('\n');
-        // A body that is nothing but a bracketed tag already shows as the pos badge on the head row.
-        var only = rows.Length == 1 ? rows[0].Trim() : null;
-        if (only != null && only.Length > 2 && only[0] == '[' && only[only.Length - 1] == ']') return;
+        // The pos badge on the head row already shows the bracketed tag; do not print it again here.
+        var badge = FirstPos(text);
+        bool badgeSeen = false;
         foreach (var raw in rows)
         {
             var ln = raw.Trim();
@@ -193,9 +193,13 @@ class ResultView : Panel
             if (ln[0] == '[' && ln.IndexOf(']') > 0)
             {
                 int c = ln.IndexOf(']');
-                host.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
+                var tag = ln.Substring(1, c - 1).Trim();
                 var rest = ln.Substring(c + 1).Trim();
+                bool isBadge = !badgeSeen && badge.Length > 0 && string.Equals(tag, badge, StringComparison.OrdinalIgnoreCase);
+                if (isBadge) badgeSeen = true;
+                if (!isBadge) host.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
                 if (rest.Length > 0) { host.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24)); AddTr(rest, 34); }
+                else if (!isBadge) { }
             }
             else if (ln[0] == '=') host.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
             else if (ln[0] == '"') { host.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
