@@ -44,6 +44,24 @@ jobs:
       - name: Publish framework-dependent
         shell: pwsh
         run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained false "-p:Version=$env:VER" -p:PublishSingleFile=true -o out2
+      - name: UI check screenshot
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          & "out1\HoverDict.exe" --screenshot "$PWD\shots\main.png" --ui-dump "$PWD\shots\ui.txt"
+          if (Test-Path "shots\ui.txt") { Get-Content "shots\ui.txt" -TotalCount 80 }
+          Get-ChildItem shots | Format-Table Name, Length
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-check
+          path: |
+            shots/main.png
+            shots/main-popup.png
+            shots/ui.txt
+          if-no-files-found: warn
       - name: Installer (Inno Setup)
         continue-on-error: true
         shell: pwsh
