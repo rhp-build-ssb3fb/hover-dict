@@ -44,16 +44,99 @@ jobs:
       - name: Publish framework-dependent
         shell: pwsh
         run: dotnet publish HoverDict.csproj -c Release -r win-x64 --self-contained false "-p:Version=$env:VER" -p:PublishSingleFile=true -o out2
+      - name: Installer (Inno Setup)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not available" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $src = (Resolve-Path out2).Path
+          $icon = (Resolve-Path icon.ico).Path
+          $dist = (Resolve-Path dist).Path
+          $iss = @"
+          [Setup]
+          AppName=HoverDict
+          AppVersion=$env:VER
+          AppVerName=HoverDict $env:VER
+          AppPublisher=HoverDict
+          AppPublisherURL=https://github.com/rhp-build-ssb3fb/hover-dict
+          DefaultDirName={autopf}\HoverDict
+          DefaultGroupName=HoverDict
+          DisableProgramGroupPage=yes
+          OutputDir=$dist
+          OutputBaseFilename=HoverDict-Setup-v$env:VER
+          SetupIconFile=$icon
+          Compression=lzma2/max
+          SolidCompression=yes
+          WizardStyle=modern
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          UninstallDisplayIcon={app}\HoverDict.exe
+          PrivilegesRequired=lowest
+          PrivilegesRequiredOverridesAllowed=dialog
+
+          [Languages]
+          Name: "english"; MessagesFile: "compiler:Default.isl"
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+
+          [Files]
+          Source: "$src\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\HoverDict"; Filename: "{app}\HoverDict.exe"
+          Name: "{autodesktop}\HoverDict"; Filename: "{app}\HoverDict.exe"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\HoverDict.exe"; Description: "Start HoverDict"; Flags: nowait postinstall skipifsilent
+
+          [Code]
+          function HasDotnet8(): Boolean;
+          var
+            Names: TArrayOfString;
+            I: Integer;
+          begin
+            Result := False;
+            if RegGetValueNames(HKLM64, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App', Names) then
+              for I := 0 to GetArrayLength(Names) - 1 do
+                if Pos('8.', Names[I]) = 1 then Result := True;
+          end;
+
+          function InitializeSetup(): Boolean;
+          var
+            Code: Integer;
+          begin
+            Result := True;
+            if not HasDotnet8() then
+            begin
+              if MsgBox('HoverDict needs the .NET 8 Desktop Runtime. It is not installed.' + #13#10 + #13#10 +
+                'Yes: open the Microsoft download page now, install it, then run this setup again.' + #13#10 +
+                'No: continue anyway.', mbConfirmation, MB_YESNO) = IDYES then
+                ShellExecAsOriginalUser('open', 'https://dotnet.microsoft.com/download/dotnet/8.0', '', '', SW_SHOWNORMAL, ewNoWait, Code);
+            end;
+          end;
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding utf8
+          & $iscc installer.iss
+          Get-ChildItem dist
+
       - name: Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          $notes = "HoverDict v$env:VER. Own code.`n`nOffline pack (bundled in the exe):`n" + (Get-Content pack-stats.txt -Raw) + "`nData files: " + ((Get-ChildItem data/*.gz | ForEach-Object { $_.Name + " " + $_.Length }) -join ", ")
+          $what = ""
+          if (Test-Path NOTES.md) { $what = (Get-Content NOTES.md -Raw) + "`n`n" }
+          $notes = "HoverDict v$env:VER. Own code.`n`n" + $what + "Offline pack (bundled in the exe):`n" + (Get-Content pack-stats.txt -Raw) + "`nData files: " + ((Get-ChildItem data/*.gz | ForEach-Object { $_.Name + " " + $_.Length }) -join ", ")
           Copy-Item out1/HoverDict.exe "dist/HoverDict-v$env:VER.exe"
           Copy-Item out2/HoverDict.exe "dist/HoverDict-v$env:VER-needs-dotnet8.exe"
-          gh release create "v$env:VER" "dist/HoverDict-v$env:VER.exe" "dist/HoverDict-v$env:VER-needs-dotnet8.exe" --title "HoverDict v$env:VER" --notes "$notes"
+          $files = @("dist/HoverDict-v$env:VER.exe", "dist/HoverDict-v$env:VER-needs-dotnet8.exe")
+          if (Test-Path "dist/HoverDict-Setup-v$env:VER.exe") { $files += "dist/HoverDict-Setup-v$env:VER.exe" }
+          gh release create "v$env:VER" $files --title "HoverDict v$env:VER" --notes "$notes"
       - name: Publish optional packs
         shell: bash
         env:
