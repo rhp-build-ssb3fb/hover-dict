@@ -1166,7 +1166,7 @@ class MainWindow : Form
             r.Examples.Add(new[] { "I bought a new car.", "اشتريت عربية جديدة." });
             r.Examples.Add(new[] { "The car is parked outside.", "العربية واقفة بره." });
             r.Defs.Add(new DefItem { Pos = "noun", Text = "a road vehicle with four wheels", Example = "he parked the car outside" });
-            r.Offline.Add(new Entry { Dict = "proz.mdx (MDict, real entry)", Head = "event procedure", Text = "\n[إجراء حدث]" });
+            r.Offline.Add(new Entry { Dict = "sample MDict entry (synthetic)", Head = "sample word", Text = "[\u0627\u0633\u0645] \u0643\u0644\u0645\u0629 \u062A\u062C\u0631\u064A\u0628\u064A\u0629", Example = "this is a sample sentence" });
             SetBox("car");
             cur = r;
             tabs[active].Query = "car";
