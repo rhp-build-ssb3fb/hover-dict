@@ -43,7 +43,8 @@ with gzip.open(wikt_gz, "rb") as f:
         sens = e.get("senses", [])
         # idioms, phrases and proverbs (English definitions)
         if " " in w and len(w) <= 60 and w not in idioms:
-            idi = pos in PHR or any("idiomatic" in s.get("tags", []) for s in sens)
+            idi = (pos in PHR or pos.startswith("verb") or any("idiomatic" in s.get("tags", []) for s in sens)
+                   or any("phrasal" in " ".join(s.get("tags", [])) for s in sens))
             if idi:
                 parts = []
                 for s in sens[:4]:
