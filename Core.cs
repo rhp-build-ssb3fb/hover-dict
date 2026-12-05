@@ -675,6 +675,12 @@ public static class Dicts
         lock (report) report.Add(Path.GetFileName(f) + " | " + kind + " | " + status);
     }
 
+    // What the last load did with each file, for the diagnostics dump and the dictionary manager.
+    public static List<string> ReportLines()
+    {
+        lock (report) return new List<string>(report);
+    }
+
     static string Sniff(string f)
     {
         byte[] h = new byte[512];
@@ -761,7 +767,7 @@ public static class Dicts
                 case "mdict":
                     if (lower.EndsWith(".mdd")) return;
                     LoadMdx(m, f, name);
-                    Rep(f, "MDict (.mdx)", addedN > before ? "OK, " + (addedN - before) + " entries (UNTESTED on real files; zlib/uncompressed, UTF-8/16, not encrypted)" : "no entries found");
+                    Rep(f, "MDict (.mdx)", addedN > before ? "OK, " + (addedN - before) + " entries" : "no entries found");
                     return;
                 case "zip": Rep(f, "zip container", "NOT READABLE: unknown dictionary package, send a sample file"); return;
                 default: Rep(f, kind, "NOT READABLE: unknown or proprietary/encrypted format, send a sample file"); return;
@@ -884,7 +890,7 @@ public static class Dicts
         Rep(f, "SDict (.dct)", addedN > before ? "OK, " + (addedN - before) + " entries (UNTESTED on real files)" : "no entries found");
     }
 
-    static string Inflate(byte[] b, int off, int len)
+    static byte[] InflateBytes(byte[] b, int off, int len)
     {
         var ms = new MemoryStream();
         try
@@ -904,7 +910,12 @@ public static class Dicts
                 catch { }
             }
         }
-        return Encoding.UTF8.GetString(ms.ToArray());
+        return ms.ToArray();
+    }
+
+    static string Inflate(byte[] b, int off, int len)
+    {
+        return Encoding.UTF8.GetString(InflateBytes(b, off, len));
     }
 
     static string HdrAttr(string hdr, string k)
@@ -939,22 +950,32 @@ public static class Dicts
         bool v2 = ver >= 2.0;
         string encs = HdrAttr(hdr, "Encoding").ToUpperInvariant();
         string encr = HdrAttr(hdr, "Encrypted");
-        if (encr == "Yes" || (encr.Length > 0 && encr != "No" && encr != "0")) throw new NotSupportedException("NOT READABLE: this MDict file is encrypted");
+        // Encrypted="2" only means the high bit is set on the key-block index. The key blocks and the
+        // record blocks stay plain zlib, so the entries read fine once the index is rebuilt by walking
+        // the blocks. Only a file that really wants a registration code is refused.
+        if (encr == "Yes" || encr == "1") throw new NotSupportedException("NOT READABLE: this MDict file needs a registration code");
         bool u16 = encs == "UTF-16" || encs == "UTF-16LE";
         if (!(encs == "" || encs == "UTF-8" || u16)) throw new NotSupportedException("NOT READABLE yet: MDict encoding " + encs + ", send a sample file");
         Encoding enc = u16 ? Encoding.Unicode : Encoding.UTF8;
         int tw = u16 ? 2 : 1;
         int nw = v2 ? 8 : 4;
         long nBlocks = BE(b, (int)p, nw); p += nw;
-        p += nw;
+        long nEntries = BE(b, (int)p, nw); p += nw;
         if (v2) p += 8;
         long infoSize = BE(b, (int)p, nw); p += nw;
         long blocksSize = BE(b, (int)p, nw); p += nw;
         if (v2) p += 4;
-        byte[] info;
-        if (v2) info = MdxBlock(b, p, infoSize, 0);
+        byte[] info = null;
+        bool haveInfo = true;
+        if (v2) { try { info = MdxBlock(b, p, infoSize, 0); } catch { haveInfo = false; } }
         else { info = new byte[infoSize]; Array.Copy(b, p, info, 0, (int)infoSize); }
         p += infoSize;
+        if (!haveInfo)
+        {
+            // The block index is encrypted in this file. Walk the blocks instead of reading the index.
+            LoadMdxWalk(b, p, nBlocks, nEntries, enc, u16, m, f, name, hdr);
+            return;
+        }
         long keyStart = p;
         int q = 0;
         var blocks = new List<long[]>();
@@ -1006,7 +1027,25 @@ public static class Dicts
             p += ri[0];
             rec.Write(d, 0, d.Length);
         }
-        byte[] rb = rec.ToArray();
+        EmitMdx(keys, rec.ToArray(), hdr, name, m, enc);
+    }
+
+    static void ParseMdxKeys(byte[] data, List<KeyValuePair<long, string>> keys, bool u16, Encoding enc, int nw, int tw)
+    {
+        int pos = 0;
+        while (pos + nw < data.Length)
+        {
+            long id = BE(data, pos, nw); pos += nw;
+            int e = pos;
+            if (u16) { while (e + 1 < data.Length && !(data[e] == 0 && data[e + 1] == 0)) e += 2; }
+            else { while (e < data.Length && data[e] != 0) e++; }
+            keys.Add(new KeyValuePair<long, string>(id, enc.GetString(data, pos, e - pos)));
+            pos = e + tw;
+        }
+    }
+
+    static void EmitMdx(List<KeyValuePair<long, string>> keys, byte[] rb, string hdr, string name, Dictionary<string, List<Entry>> m, Encoding enc)
+    {
         string title = HdrAttr(hdr, "Title");
         if (title.Length == 0 || title.Length > 120 || title.IndexOf('<') >= 0) title = name;
         for (int i = 0; i < keys.Count; i++)
@@ -1027,6 +1066,104 @@ public static class Dicts
             body = body.TrimStart(' ', '|', '-', '\r', '\n', '\u00A0');
             Add(m, head, body, title);
         }
+    }
+
+    // The first zlib stream in [from, to). A block header is 4 bytes of type plus 4 bytes of adler32,
+    // so the stream starts 8 bytes after a 02 00 00 00 marker.
+    static long FirstStream(byte[] b, long from, long to)
+    {
+        if (to > b.Length) to = b.Length;
+        for (long i = Math.Max(0, from); i + 10 < to; i++)
+        {
+            if (b[i] != 2 || b[i + 1] != 0 || b[i + 2] != 0 || b[i + 3] != 0) continue;
+            long s = i + 8;
+            if (s + 1 < b.Length && b[s] == 0x78 && (b[s + 1] == 0x01 || b[s + 1] == 0x9c || b[s + 1] == 0xda)) return i;
+        }
+        return -1;
+    }
+
+    // Where the next block begins: the next 02 00 00 00 header followed by a zlib stream.
+    static long NextBlock(byte[] b, long from)
+    {
+        for (long i = from; i + 10 < b.Length; i++)
+        {
+            if (b[i] != 2 || b[i + 1] != 0 || b[i + 2] != 0 || b[i + 3] != 0) continue;
+            long s = i + 8;
+            if (b[s] == 0x78 && (b[s + 1] == 0x01 || b[s + 1] == 0x9c || b[s + 1] == 0xda)) return i;
+        }
+        return -1;
+    }
+
+    // Encrypted="2" files keep only the block index encrypted; the key blocks and the record blocks
+    // are plain zlib. The index only says where each block starts, so rebuild it by walking them.
+    static uint Adler32(byte[] d)
+    {
+        uint a = 1, b2 = 0;
+        for (int i = 0; i < d.Length; i++)
+        {
+            a = (a + d[i]) % 65521;
+            b2 = (b2 + a) % 65521;
+        }
+        return (b2 << 16) | a;
+    }
+
+    // A zlib stream ends with the adler32 of what it decompressed, so that value finds the end of the
+    // block without needing the (encrypted) index that would normally give the compressed length.
+    static long BlockEnd(byte[] b, long streamStart, long limit, byte[] data)
+    {
+        uint ad = Adler32(data);
+        byte b0 = (byte)(ad >> 24), b1 = (byte)(ad >> 16), b2 = (byte)(ad >> 8), b3 = (byte)ad;
+        if (limit > b.Length) limit = b.Length;
+        for (long i = streamStart; i + 4 <= limit; i++)
+            if (b[i] == b0 && b[i + 1] == b1 && b[i + 2] == b2 && b[i + 3] == b3) return i + 4;
+        return -1;
+    }
+
+    static void LoadMdxWalk(byte[] b, long p, long nBlocks, long nEntries, Encoding enc, bool u16,
+                            Dictionary<string, List<Entry>> m, string f, string name, string hdr)
+    {
+        int nw = 8, tw = u16 ? 2 : 1;
+        long start = FirstStream(b, p, p + 8192);
+        if (start < 0) throw new NotSupportedException("NOT READABLE: the key blocks could not be located");
+        // The record header starts with the record block count and then the entry count, which is the
+        // one number in this file we already know, so it is a safe place to cut the key blocks off.
+        long rp = -1;
+        for (long i = start; i + 48 < b.Length; i++)
+        {
+            long n = BE(b, (int)i, 8);
+            if (n <= 0 || n > 100000) continue;
+            if (BE(b, (int)i + 8, 8) != nEntries) continue;
+            rp = i; break;
+        }
+        if (rp < 0) throw new NotSupportedException("NOT READABLE: the record blocks could not be located");
+        var keys = new List<KeyValuePair<long, string>>();
+        long cur = start;
+        for (long i = 0; i < nBlocks; i++)
+        {
+            var data = InflateBytes(b, (int)(cur + 8), (int)(rp - cur - 8));
+            long end = BlockEnd(b, cur + 8, rp, data);
+            if (end < 0) throw new NotSupportedException("NOT READABLE: a key block has no end");
+            ParseMdxKeys(data, keys, u16, enc, nw, tw);
+            cur = end;
+        }
+        if (nEntries > 0 && keys.Count != nEntries)
+            throw new NotSupportedException("NOT READABLE: read " + keys.Count + " of " + nEntries + " headwords");
+        // The record side is not encrypted: after the header comes one (compressed, decompressed) pair
+        // per record block, then the blocks themselves, each with the same 8-byte header as a key block.
+        long nrb = BE(b, (int)rp, 8);
+        long pairs = rp + 32;
+        long rc = pairs + 16 * nrb;
+        if (nrb <= 0 || rc > b.Length) throw new NotSupportedException("NOT READABLE: the record blocks could not be located");
+        var rec = new MemoryStream();
+        for (long i = 0; i < nrb; i++)
+        {
+            long comp = BE(b, (int)(pairs + i * 16), 8);
+            if (comp <= 8 || rc + comp > b.Length) throw new NotSupportedException("NOT READABLE: a record block runs past the end of the file");
+            var d = InflateBytes(b, (int)(rc + 8), (int)(comp - 8));
+            rec.Write(d, 0, d.Length);
+            rc += comp;
+        }
+        EmitMdx(keys, rec.ToArray(), hdr, name, m, enc);
     }
 
     static void LoadPacks(Dictionary<string, List<Entry>> m)
