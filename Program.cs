@@ -163,6 +163,18 @@ static class UiCheckRun
                 {
                     w.Size = new Size(wid, 700);
                     for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    if (wid <= 340)
+                    {
+                        try
+                        {
+                            var sb2 = new Bitmap(w.Width, w.Height);
+                            using (var g3 = Graphics.FromImage(sb2)) g3.Clear(Color.FromArgb(30, 33, 40));
+                            w.DrawToBitmap(sb2, new Rectangle(0, 0, w.Width, w.Height));
+                            sb2.Save(png.Replace(".png", "-320.png"), System.Drawing.Imaging.ImageFormat.Png);
+                            lb.AppendLine("  saved the " + wid + " shot");
+                        }
+                        catch (Exception ex) { lb.AppendLine("  " + wid + " shot failed: " + ex.Message); }
+                    }
                     var order = w.BarOrder();
                     lb.AppendLine("width " + wid + " -> " + string.Join(" ", order.Select(kv => kv.Key + "@" + kv.Value)));
                     int last = int.MinValue; string lastn = "";
@@ -444,11 +456,18 @@ class Popup : Form
         return b;
     }
 
+    // The usable width inside the scroll panel: the client width less the vertical scrollbar.
+    int Avail()
+    {
+        int cw = scroll != null && scroll.ClientSize.Width > 60 ? scroll.ClientSize.Width : W - 24;
+        return Math.Max(120, cw - SystemInformation.VerticalScrollBarWidth - 4);
+    }
+
     Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
     {
         bool rtl = Util.IsArabic(t);
         var f = new Font("Segoe UI", (float)(size * Zoom), st);
-        int w = Math.Max(80, W - 20 - indent);
+        int w = Math.Max(80, Avail() - indent);
         var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
         var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = Bg };
         if (rtl) l.RightToLeft = RightToLeft.Yes;
