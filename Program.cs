@@ -146,6 +146,9 @@ static class UiCheckRun
                 try
                 {
                     w.Size = new Size(600, 788);
+                    Application.DoEvents();
+                    w.Size = new Size(600, 788);
+                    try { w.ShotQuery("car"); w.ShotResult(); } catch (Exception ex) { Diag.Step("narrow search failed: " + ex.Message); }
                     for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
                     var nb = new Bitmap(w.Width, w.Height);
                     using (var g2 = Graphics.FromImage(nb)) g2.Clear(Color.FromArgb(30, 33, 40));
@@ -203,6 +206,35 @@ static class UiCheckRun
                 try { File.AppendAllText(dump, lb.ToString()); } catch { }
                 Diag.Step("layout check " + (ok ? "pass" : "fail"));
                 if (!ok) return 1;
+            }
+            if (Want("icons"))
+            {
+                try
+                {
+                    var names = Icons.AllNames;
+                    int cell = 150, rows = (names.Length + 3) / 4;
+                    var sheet = new Bitmap(cell * 4, rows * 64 + 30);
+                    using (var g4 = Graphics.FromImage(sheet))
+                    {
+                        g4.Clear(Color.FromArgb(32, 35, 42));
+                        using (var f = new Font("Segoe UI", 8f))
+                        using (var br = new SolidBrush(Color.FromArgb(200, 205, 215)))
+                        {
+                            for (int i = 0; i < names.Length; i++)
+                            {
+                                int x = (i % 4) * cell + 10, y = (i / 4) * 64 + 10;
+                                var big = Icons.Get(names[i], 24);
+                                var small = Icons.Get(names[i], 16);
+                                g4.DrawImage(big, new Rectangle(x, y, 24, 24));
+                                g4.DrawImage(small, new Rectangle(x + 34, y + 4, 16, 16));
+                                g4.DrawString(names[i], f, br, x + 60, y + 4);
+                            }
+                        }
+                    }
+                    sheet.Save(png.Replace(".png", "-icons.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("icon sheet saved " + names.Length + " icons at 16 and 24");
+                }
+                catch (Exception ex) { Diag.Step("icon sheet failed: " + ex.Message); }
             }
             if (Want("popup"))
             {
