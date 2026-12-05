@@ -38,6 +38,8 @@ public class Settings
     public string CustomAccent { get; set; } = "#3478F6";
     public string Voice { get; set; } = "";
     public int SpeechRate { get; set; } = 0;
+    public int ReminderMin { get; set; } = 0;
+    public bool ClipWatch { get; set; } = false;
     public string AudioFolder { get; set; } = "";
     public string TtsCommand { get; set; } = "";
     public Settings Offline() { var s = (Settings)MemberwiseClone(); s.Online = false; s.TranslateSentences = false; return s; }
@@ -334,6 +336,83 @@ public static class Dicts
     }
 
     static string[] sortedKeys;
+    static string[] phraseKeys;
+
+    static int Lev(string s, string t, int max)
+    {
+        int n = s.Length, mm = t.Length;
+        var prev = new int[mm + 1];
+        var cur = new int[mm + 1];
+        for (int j = 0; j <= mm; j++) prev[j] = j;
+        for (int i = 1; i <= n; i++)
+        {
+            cur[0] = i;
+            int rowMin = cur[0];
+            for (int j = 1; j <= mm; j++)
+            {
+                int cost = s[i - 1] == t[j - 1] ? 0 : 1;
+                cur[j] = Math.Min(Math.Min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
+                if (cur[j] < rowMin) rowMin = cur[j];
+            }
+            if (rowMin > max) return max + 1;
+            var tmp = prev; prev = cur; cur = tmp;
+        }
+        return prev[mm];
+    }
+
+    public static List<Entry> Suggest(string w, int n)
+    {
+        var k = Util.Norm(w);
+        var a = sortedKeys;
+        var mp = map;
+        var res = new List<Entry>();
+        if (a == null || k.Length < 3 || k.Length > 30) return res;
+        var first = k.Substring(0, 1);
+        int lo = Array.BinarySearch(a, first, StringComparer.Ordinal);
+        if (lo < 0) lo = ~lo;
+        var best = new List<KeyValuePair<int, string>>();
+        for (int i = lo; i < a.Length && a[i].StartsWith(first, StringComparison.Ordinal); i++)
+        {
+            var c = a[i];
+            if (Math.Abs(c.Length - k.Length) > 2 || c == k) continue;
+            int d = Lev(k, c, 2);
+            if (d <= 2) best.Add(new KeyValuePair<int, string>(d, c));
+        }
+        foreach (var kv in best.OrderBy(x => x.Key).ThenBy(x => Math.Abs(x.Value.Length - k.Length)).ThenBy(x => x.Value, StringComparer.Ordinal).Take(n))
+        {
+            List<Entry> v;
+            if (!mp.TryGetValue(kv.Value, out v) || v.Count == 0) continue;
+            var t = v[0].Text;
+            if (t.Length > 160) t = t.Substring(0, 160) + "...";
+            res.Add(new Entry { Dict = "Did you mean?", Head = v[0].Head, Text = t });
+        }
+        return res;
+    }
+
+    public static List<Entry> PhrasesWith(string w, int n)
+    {
+        var k = Util.Norm(w);
+        var pk = phraseKeys;
+        var mp = map;
+        var res = new List<Entry>();
+        if (pk == null || k.Length < 2) return res;
+        var pat = " " + k + " ";
+        var cand = new List<string>();
+        foreach (var c in pk)
+        {
+            if (c.Length > 70 || c == k) continue;
+            if ((" " + c + " ").Contains(pat)) cand.Add(c);
+        }
+        foreach (var c in cand.OrderBy(x => x.Length).ThenBy(x => x, StringComparer.Ordinal).Take(n))
+        {
+            List<Entry> v;
+            if (!mp.TryGetValue(c, out v) || v.Count == 0) continue;
+            var t = v[0].Text;
+            if (t.Length > 200) t = t.Substring(0, 200) + "...";
+            res.Add(new Entry { Dict = "Phrases and sentences with \"" + w + "\"", Head = v[0].Head, Text = t });
+        }
+        return res;
+    }
 
     static List<string> PrefixKeys(string q, int n)
     {
@@ -427,6 +506,7 @@ public static class Dicts
         var keys = m.Keys.ToArray();
         Array.Sort(keys, StringComparer.Ordinal);
         sortedKeys = keys;
+        phraseKeys = keys.Where(x => x.IndexOf(' ') > 0).ToArray();
         map = m;
         Count = m.Values.Sum(v => v.Count);
     }
@@ -522,12 +602,17 @@ public static class Dicts
                     else { Rep(f, "gzip/dictzip data", "SKIPPED: needs a matching .index (dictd) or .ifo (StarDict) file"); return; }
                     break;
                 case "bgl": Rep(f, "Babylon BGL", "NOT READABLE: proprietary format, send a sample file to add a reader"); return;
-                case "mdict": Rep(f, "MDict (mdx/mdd)", "NOT READABLE yet: needs extra decompression code, send a sample file"); return;
+                case "mdict":
+                    if (lower.EndsWith(".mdd")) return;
+                    LoadMdx(m, f, name);
+                    Rep(f, "MDict (.mdx)", addedN > before ? "OK, " + (addedN - before) + " entries (UNTESTED on real files; zlib/uncompressed, UTF-8/16, not encrypted)" : "no entries found");
+                    return;
                 case "zip": Rep(f, "zip container", "NOT READABLE: unknown dictionary package, send a sample file"); return;
                 default: Rep(f, kind, "NOT READABLE: unknown or proprietary/encrypted format, send a sample file"); return;
             }
             Rep(f, kind, addedN > before ? "OK, " + (addedN - before) + " entries" : "no entries found");
         }
+        catch (NotSupportedException ex) { Rep(f, kind, ex.Message); }
         catch (Exception ex) { Rep(f, kind, "ERROR: " + ex.Message); }
     }
 
@@ -664,6 +749,119 @@ public static class Dicts
             }
         }
         return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    static string HdrAttr(string hdr, string k)
+    {
+        var mm = System.Text.RegularExpressions.Regex.Match(hdr, k + "=\"([^\"]*)\"");
+        return mm.Success ? System.Net.WebUtility.HtmlDecode(mm.Groups[1].Value) : "";
+    }
+
+    static byte[] MdxBlock(byte[] b, long off, long comp, long decomp)
+    {
+        if (comp < 8 || off + comp > b.Length) throw new Exception("bad block");
+        int type = b[off];
+        int o = (int)off + 8, n = (int)comp - 8;
+        if (type == 0) { var r = new byte[n]; Array.Copy(b, o, r, 0, n); return r; }
+        if (type == 2)
+        {
+            var ms = new MemoryStream();
+            using (var z = new System.IO.Compression.ZLibStream(new MemoryStream(b, o, n), System.IO.Compression.CompressionMode.Decompress)) z.CopyTo(ms);
+            return ms.ToArray();
+        }
+        throw new NotSupportedException("NOT READABLE yet: this MDict file uses LZO compression, send a sample file");
+    }
+
+    static void LoadMdx(Dictionary<string, List<Entry>> m, string f, string name)
+    {
+        byte[] b = File.ReadAllBytes(f);
+        int hl = (int)BE(b, 0, 4);
+        string hdr = Encoding.Unicode.GetString(b, 4, hl);
+        long p = 4 + hl + 4;
+        double ver;
+        double.TryParse(HdrAttr(hdr, "GeneratedByEngineVersion"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ver);
+        bool v2 = ver >= 2.0;
+        string encs = HdrAttr(hdr, "Encoding").ToUpperInvariant();
+        string encr = HdrAttr(hdr, "Encrypted");
+        if (encr == "Yes" || (encr.Length > 0 && encr != "No" && encr != "0")) throw new NotSupportedException("NOT READABLE: this MDict file is encrypted");
+        bool u16 = encs == "UTF-16" || encs == "UTF-16LE";
+        if (!(encs == "" || encs == "UTF-8" || u16)) throw new NotSupportedException("NOT READABLE yet: MDict encoding " + encs + ", send a sample file");
+        Encoding enc = u16 ? Encoding.Unicode : Encoding.UTF8;
+        int tw = u16 ? 2 : 1;
+        int nw = v2 ? 8 : 4;
+        long nBlocks = BE(b, (int)p, nw); p += nw;
+        p += nw;
+        if (v2) p += 8;
+        long infoSize = BE(b, (int)p, nw); p += nw;
+        long blocksSize = BE(b, (int)p, nw); p += nw;
+        if (v2) p += 4;
+        byte[] info;
+        if (v2) info = MdxBlock(b, p, infoSize, 0);
+        else { info = new byte[infoSize]; Array.Copy(b, p, info, 0, (int)infoSize); }
+        p += infoSize;
+        long keyStart = p;
+        int q = 0;
+        var blocks = new List<long[]>();
+        for (long i = 0; i < nBlocks; i++)
+        {
+            q += nw;
+            for (int k = 0; k < 2; k++)
+            {
+                int fl = v2 ? (int)BE(info, q, 2) : info[q];
+                q += v2 ? 2 : 1;
+                q += fl * tw + (v2 ? tw : 0);
+            }
+            long comp = BE(info, q, nw); q += nw;
+            long dec = BE(info, q, nw); q += nw;
+            blocks.Add(new[] { comp, dec });
+        }
+        var keys = new List<KeyValuePair<long, string>>();
+        foreach (var bl in blocks)
+        {
+            var data = MdxBlock(b, p, bl[0], bl[1]);
+            p += bl[0];
+            int pos = 0;
+            while (pos + nw < data.Length)
+            {
+                long id = BE(data, pos, nw); pos += nw;
+                int e = pos;
+                if (u16) { while (e + 1 < data.Length && !(data[e] == 0 && data[e + 1] == 0)) e += 2; }
+                else { while (e < data.Length && data[e] != 0) e++; }
+                keys.Add(new KeyValuePair<long, string>(id, enc.GetString(data, pos, e - pos)));
+                pos = e + tw;
+            }
+        }
+        p = keyStart + blocksSize;
+        long nrb = BE(b, (int)p, nw); p += nw;
+        p += nw;
+        p += nw;
+        p += nw;
+        var rinfo = new List<long[]>();
+        for (long i = 0; i < nrb; i++)
+        {
+            long comp = BE(b, (int)p, nw); p += nw;
+            long dec = BE(b, (int)p, nw); p += nw;
+            rinfo.Add(new[] { comp, dec });
+        }
+        var rec = new MemoryStream();
+        foreach (var ri in rinfo)
+        {
+            var d = MdxBlock(b, p, ri[0], ri[1]);
+            p += ri[0];
+            rec.Write(d, 0, d.Length);
+        }
+        byte[] rb = rec.ToArray();
+        string title = HdrAttr(hdr, "Title");
+        if (title.Length == 0 || title.Length > 120 || title.IndexOf('<') >= 0) title = name;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            long s = keys[i].Key;
+            long e = i + 1 < keys.Count ? keys[i + 1].Key : rb.Length;
+            if (s < 0 || e > rb.Length || e <= s) continue;
+            string text = enc.GetString(rb, (int)s, (int)(e - s)).Trim('\0', '\r', '\n', ' ');
+            if (text.StartsWith("@@@LINK=")) text = "See: " + text.Substring(8).Trim();
+            Add(m, keys[i].Value, PlainHtml(text), title);
+        }
     }
 
     static void LoadSqlite(Dictionary<string, List<Entry>> m, string f, string name)
@@ -954,6 +1152,12 @@ public static class Lookup
             if (latin) { try { await Examples(word, r); } catch { } }
         }
         if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Prefix(word, 8));
+        try
+        {
+            if (r.Offline.Count == 0) r.Offline.AddRange(Dicts.Suggest(word, 5));
+            else if (word.IndexOf(' ') < 0) r.Offline.AddRange(Dicts.PhrasesWith(word, 4));
+        }
+        catch { }
         if (s.Online && s.TranslateSentences && s.Target != "en") await TranslateSentences(r, s);
         if (r.Offline.Count > 0 || r.Translation != null || r.Defs.Count > 0)
             lock (cache) { cache[key] = r; }
