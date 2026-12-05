@@ -453,6 +453,52 @@ static class UiCheckRun
                 }
                 catch (Exception ex) { Diag.Step("popup shot failed: " + ex.Message); }
             }
+            if (Want("hover"))
+            {
+                // The hover the user does, minus the global hotkey: read the word under a screen
+                // point, run the same lookup the popup runs, and show the popup that comes back.
+                Popup pop2 = null;
+                try
+                {
+                    w.ShotQuery("car");
+                    for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var pts = new[] { new Point(40, 265), new Point(60, 265), new Point(120, 265), new Point(40, 300), new Point(300, 300) };
+                    Ctx got = null;
+                    foreach (var pt in pts)
+                    {
+                        try { got = Grab.WordAt(pt).GetAwaiter().GetResult(); }
+                        catch (Exception ex) { Diag.Step("hover: capture threw at " + pt.X + "," + pt.Y + ": " + ex.Message); }
+                        Diag.Step("hover: capture at " + pt.X + "," + pt.Y + " -> " + (got == null ? "nothing" : "'" + got.Word + "' line " + got.Line.Count + " idx " + got.Idx));
+                        if (got != null && !string.IsNullOrEmpty(got.Word)) break;
+                    }
+                    var hw = (got != null && !string.IsNullOrEmpty(Util.Clean(got.Word))) ? Util.Clean(got.Word) : "car";
+                    var phrases = new List<string>();
+                    if (got != null)
+                    {
+                        var toks = got.Line.Select(x => Util.Clean(x) ?? "").ToList();
+                        for (int n = 3; n >= 2; n--)
+                            for (int st = Math.Max(0, got.Idx - n + 1); st <= got.Idx && st + n <= toks.Count; st++)
+                            {
+                                var seg = toks.Skip(st).Take(n).ToList();
+                                if (seg.Any(x => x.Length == 0)) continue;
+                                phrases.Add(string.Join(" ", seg));
+                            }
+                    }
+                    var swh = System.Diagnostics.Stopwatch.StartNew();
+                    var hr = Lookup.Run(hw, s, phrases.ToArray()).GetAwaiter().GetResult();
+                    Diag.Step("hover: lookup '" + hw + "' " + swh.ElapsedMilliseconds + " ms, entries " + hr.Offline.Count + ", phrases " + phrases.Count);
+                    pop2 = new Popup();
+                    pop2.Present(hr, new Point(300, 300), true);
+                    pop2.Show();
+                    for (int i = 0; i < 15; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var hb = new Bitmap(pop2.Width, pop2.Height);
+                    pop2.DrawToBitmap(hb, new Rectangle(0, 0, pop2.Width, pop2.Height));
+                    hb.Save(png.Replace(".png", "-hover.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    Diag.Step("hover: popup " + pop2.Width + "x" + pop2.Height + " visible=" + pop2.Visible + " shot saved");
+                }
+                catch (Exception ex) { Diag.Step("hover phase failed: " + ex); }
+                finally { try { if (pop2 != null) { pop2.Hide(); pop2.Dispose(); } } catch { } }
+            }
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("HoverDict " + App.Ver + " ui-check phase=" + phase);
             sb.AppendLine("dictionary entries: " + Dicts.Count);
@@ -1063,6 +1109,7 @@ class App : ApplicationContext
         tray.Visible = true;
         tray.MouseClick += (o, e) => { if (e.Button == MouseButtons.Left) win.ShowMain(); };
         Rebuild();
+        Log.Note("start", "v" + Ver + " hover enabled=" + S.Enabled + " trigger=" + S.Trigger + " dwell=" + S.DwellMs + " ocr=" + S.Ocr + " dicts=" + Dicts.Count);
         tick.Interval = 50;
         tick.Tick += (o, e) => Tick();
         tick.Start();
@@ -1291,6 +1338,7 @@ class App : ApplicationContext
     {
         int my = ++gen;
         Ctx c = null;
+        Log.Note("hover", "start enabled=" + S.Enabled + " trigger=" + S.Trigger + " ocr=" + S.Ocr + " at " + p.X + "," + p.Y + " entries=" + Dicts.Count + " busy=" + Dicts.Busy);
         try { Grab.Avoid = pop.Visible ? pop.Bounds : Rectangle.Empty; } catch { }
         try { if (S.Ocr) c = await Grab.WordAt(p); } catch (Exception ex) { Log.Err("capture", ex); }
         try { Grab.Avoid = Rectangle.Empty; } catch { }
@@ -1303,7 +1351,8 @@ class App : ApplicationContext
             try { if (S.Ocr) c = await Grab.WordAt(p); } catch (Exception ex) { Log.Err("capture", ex); }
             try { Grab.Avoid = Rectangle.Empty; } catch { }
         }
-        if (c == null) { FlashCapture(); return; }
+        if (c == null) { Log.Note("hover", "capture: nothing under " + p.X + "," + p.Y); FlashCapture(); return; }
+        Log.Note("hover", "capture: '" + c.Word + "' line=" + c.Line.Count + " idx=" + c.Idx);
         var word = Util.Clean(c.Word);
         if (word == null || my != gen) return;
         var phrases = new List<string>();
@@ -1318,8 +1367,16 @@ class App : ApplicationContext
         pop.Pinned = false;
         pop.Present(new Result { Word = word, Loading = true }, p, !pop.UserPinned);
         var swHover = System.Diagnostics.Stopwatch.StartNew();
-        var r = await Lookup.Run(word, S, phrases.ToArray());
+        Result r;
+        try { r = await Lookup.Run(word, S, phrases.ToArray()); }
+        catch (Exception ex)
+        {
+            Log.Err("hover-lookup", ex);
+            pop.Present(new Result { Word = word, Translation = "Hover lookup failed: " + ex.Message }, p, !pop.UserPinned);
+            return;
+        }
         long msHoverLook = swHover.ElapsedMilliseconds;
+        Log.Note("hover", "lookup '" + word + "' " + msHoverLook + " ms, entries " + r.Offline.Count + ", defs " + r.Defs.Count + ", phrases " + phrases.Count);
         if (my != gen) return;
         pop.Present(r, p, !pop.UserPinned);
         Diag.Step("perf: hover '" + word + "' lookup " + msHoverLook + " ms, present "
