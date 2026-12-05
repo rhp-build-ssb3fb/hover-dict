@@ -107,8 +107,9 @@ class ResultView : Panel
         bool rtl = Util.IsArabic(t);
         var f = new Font("Segoe UI", (float)(size * Zoom), st);
         int w = cw - indent;
-        var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
-        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 2, Margin = new Padding(indent, 0, 0, 1), BackColor = lbg };
+        // A maximum width plus AutoSize is the only shape that reliably wraps a long line inside
+        // the card. A fixed-width label drew the line once and cut it at the card edge.
+        var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = true, MaximumSize = new Size(w, 0), Margin = new Padding(indent, 0, 0, 1), BackColor = lbg };
         if (rtl) l.RightToLeft = RightToLeft.Yes;
         l.MouseWheel += Wheel;
         return l;
@@ -258,10 +259,7 @@ class ResultView : Panel
             var lb = c as Label;
             if (lb != null)
             {
-                lb.Width = Math.Max(40, inner - lb.Margin.Left);
-                string t = lb.Text ?? "";
-                var sz = TextRenderer.MeasureText(t, lb.Font, new Size(lb.Width, 0), TextFormatFlags.WordBreak | (Util.IsArabic(t) ? TextFormatFlags.RightToLeft : 0));
-                lb.Height = sz.Height + 2;
+                lb.MaximumSize = new Size(Math.Max(40, inner - lb.Margin.Left), 0);
                 continue;
             }
             var row = c as Panel;
