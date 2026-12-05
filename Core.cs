@@ -978,7 +978,15 @@ public static class Dicts
             string text = enc.GetString(rb, (int)s, (int)(e - s)).Trim('\0', '\r', '\n', ' ');
             if (text.StartsWith("@@@LINK=")) text = "See: " + text.Substring(8).Trim();
             var head = CleanHead(keys[i].Value);
-            Add(m, head, PlainHtml(text), title);
+            var body = PlainHtml(text);
+            // The keyword often repeats as a bracketed line at the top of the body. Drop it, so the
+            // card shows the real definition and not the headword again.
+            if (body.StartsWith("[" + keys[i].Value + "]", StringComparison.OrdinalIgnoreCase))
+                body = body.Substring(keys[i].Value.Length + 2);
+            else if (body.StartsWith("[" + head + "]", StringComparison.OrdinalIgnoreCase))
+                body = body.Substring(head.Length + 2);
+            body = body.TrimStart(' ', '|', '-', '\r', '\n', '\u00A0');
+            Add(m, head, body, title);
         }
     }
 
