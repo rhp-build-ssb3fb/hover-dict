@@ -77,6 +77,14 @@ class ResultView : Panel
     int cw;
     Color lbg = Th.Bg;
     public Func<string, bool> IsSaved;
+    // Cards are built as they are needed: five on the first pass, more when he scrolls.
+    List<CardModel> models;
+    int builtN;
+    Label moreLbl;
+    public int Drawn { get { return builtN; } }
+    public Action OnMore;
+    // The check harness builds the rest of the cards on demand, to time what scrolling costs.
+    public int FillAll() { if (models != null) AppendCards(models.Count); return builtN; }
 
     public ResultView()
     {
@@ -94,6 +102,15 @@ class ResultView : Panel
         Controls.Add(flow);
         MouseWheel += Wheel;
         flow.MouseWheel += Wheel;
+        Scroll += (o, e) =>
+        {
+            try
+            {
+                if (models != null && builtN < models.Count && Math.Abs(AutoScrollPosition.Y) + ClientSize.Height >= flow.Height - 260)
+                    AppendCards(10);
+            }
+            catch { }
+        };
         Resize += (o, e) => { if (cur != null && Math.Abs(lastW - Width) > 25) Render(cur); };
     }
 
@@ -515,7 +532,44 @@ class ResultView : Panel
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
     }
 
-    public int Render(Result r)
+    public int Render(Result r) { return Render(r, 5); }
+
+    void AppendCards(int k)
+    {
+        if (models == null || k <= 0) return;
+        int added = 0;
+        try
+        {
+            // The "showing the first N" line always stays below the last card.
+            if (moreLbl != null && !moreLbl.IsDisposed) { try { flow.Controls.Remove(moreLbl); } catch { } }
+            flow.SuspendLayout();
+            while (builtN < models.Count && added < k)
+            {
+                var m = models[builtN];
+                builtN++; added++;
+                var card = NewCard();
+                host = card; cw = W - 30; lbg = Th.Card;
+                CardControls(card, m);
+                FitCard(card);
+                host = flow; cw = W; lbg = Th.Bg;
+                flow.Controls.Add(card);
+            }
+            flow.ResumeLayout(true);
+        }
+        catch { try { flow.ResumeLayout(true); } catch { } }
+        if (moreLbl != null && !moreLbl.IsDisposed)
+        {
+            if (builtN >= models.Count) { try { flow.Controls.Remove(moreLbl); moreLbl.Dispose(); } catch { } moreLbl = null; }
+            else
+            {
+                moreLbl.Text = "Showing the first " + builtN + " of " + models.Count + " words. Scroll for more, or type more letters to narrow it down.";
+                try { flow.Controls.Add(moreLbl); } catch { }
+            }
+        }
+        if (added > 0 && OnMore != null) { try { OnMore(); } catch { } }
+    }
+
+    public int Render(Result r, int first)
     {
         cur = r;
         lastW = Width;
@@ -525,6 +579,7 @@ class ResultView : Panel
         SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
+        models = null; builtN = 0; moreLbl = null;
         if (Compact)
         {
             int nc = RenderCompact(r);
@@ -536,22 +591,15 @@ class ResultView : Panel
             Invalidate(true);
             return nc;
         }
-        var models = Models(r);
-        int built = 0;
-        foreach (var m in models)
+        models = Models(r);
+        builtN = 0;
+        AppendCards(first);
+        if (models.Count > builtN)
         {
-            if (built >= 40) break;
-            built++;
-            var card = NewCard();
-            host = card; cw = W - 30; lbg = Th.Card;
-            CardControls(card, m);
-            FitCard(card);
-            host = flow; cw = W; lbg = Th.Bg;
-            flow.Controls.Add(card);
+            moreLbl = Mk("Showing the first " + builtN + " of " + models.Count + " words. Scroll for more, or type more letters to narrow it down.", 11f, Dim);
+            host.Controls.Add(moreLbl);
         }
-        if (built < models.Count)
-            host.Controls.Add(Mk("Showing the first " + built + " of " + models.Count + " words. Type more letters to narrow it down.", 11f, Dim));
-        int n = built;
+        int n = builtN;
 
         if (n == 0 && !r.Loading && Dicts.Busy) host.Controls.Add(Mk("Still loading the dictionaries (" + Dicts.BusyDone + " of " + Dicts.BusyTotal + "): nothing for this word yet.", 11f, Dim));
         else if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
@@ -870,7 +918,21 @@ class MainWindow : Form
     Panel side, strip, hdr;
     readonly ToolTip tt = new ToolTip { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 8000 };
     readonly System.Windows.Forms.Timer liveT = new System.Windows.Forms.Timer { Interval = 220 };
+    // 220 ms of dead time before anything appears is the pause he feels, so typing now looks up
+    // after 30 ms and the first cards are drawn on the spot.
+    readonly System.Windows.Forms.Timer quickT = new System.Windows.Forms.Timer { Interval = 30 };
     readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
+    // The check harness runs both search paths in one build, so the two numbers are comparable:
+    // the old 220 ms debounce with the full card build, and the new one.
+    public static readonly bool OldSearch = Environment.GetEnvironmentVariable("HOVERDICT_OLD_SEARCH") == "1";
+    readonly Dictionary<string, Result> recentQ = new Dictionary<string, Result>(StringComparer.OrdinalIgnoreCase);
+    int recentQAt;
+    long keystrokeAt;
+    public int Drawn;
+    public string CountLine { get { return lblCount.Text; } }
+    public int FillAll() { return view.FillAll(); }
+    public long MsFirstCard, MsFull;
+    public volatile bool SearchDone;
     readonly FlowLayoutPanel sugBar = new FlowLayoutPanel();
     readonly CheckBox cbAuto = new CheckBox(), cbCompact = new CheckBox(), cbPopCompact = new CheckBox();
     readonly ComboBox cbPopFont = new ComboBox();
@@ -976,6 +1038,7 @@ class MainWindow : Form
         Select(0);
         Diag.Step("ctor:select");
         liveT.Tick += (o, e) => { liveT.Stop(); DoSearch(true, false); };
+        quickT.Tick += (o, e) => { quickT.Stop(); DoSearch(true, false); };
         idleT.Tick += (o, e) => { idleT.Stop(); DoSearch(false, false); };
         ApplyMode();
         Th.Changed += old => { Th.Recolor(this, old, Th.Snapshot()); if (hdr != null) hdr.Invalidate(); RebuildTabs(); if (cur != null) view.Render(cur); RefreshStar(); };
@@ -1663,7 +1726,14 @@ class MainWindow : Form
         box.ForeColor = Th.UiText;
         box.BorderStyle = BorderStyle.FixedSingle;
         box.Margin = new Padding(0, 0, 8, 0);
-        box.TextChanged += (o, e) => { if (settingText) return; liveT.Stop(); idleT.Stop(); liveT.Start(); idleT.Start(); };
+        box.TextChanged += (o, e) =>
+        {
+            if (settingText) return;
+            keystrokeAt = Environment.TickCount64;
+            liveT.Stop(); quickT.Stop(); idleT.Stop();
+            if (OldSearch) liveT.Start(); else quickT.Start();
+            idleT.Start();
+        };
         box.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoSearch(false, true); } };
         var row = new TableLayoutPanel { Dock = DockStyle.Top, Height = 50, ColumnCount = 3, RowCount = 1, Padding = new Padding(14, 10, 14, 0), BackColor = Bg };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -1695,6 +1765,13 @@ class MainWindow : Form
         view.OnSpeakWord = h => speak(new Result { Word = h });
         view.OnSaveWord = (h, m) => { save(new Result { Word = h, Translation = string.IsNullOrEmpty(m) ? null : m }); RefreshStar(); };
         view.OnCtrlWheel = d => Zoom(d > 0 ? 0.1 : -0.1);
+        // The count line follows the cards that are actually on screen, so it never claims more
+        // than he can see, and it grows as he scrolls.
+        view.OnMore = () =>
+        {
+            Drawn = view.Drawn;
+            lblCount.Text = Drawn + (Drawn == 1 ? " match" : " matches");
+        };
         pDict.Controls.Add(view);
         pDict.Controls.Add(top);
         tabBar.Dock = DockStyle.Top;
@@ -1840,6 +1917,7 @@ class MainWindow : Form
         box.Text = t;
         settingText = false;
         liveT.Stop();
+        quickT.Stop();
         idleT.Stop();
     }
 
@@ -1895,9 +1973,28 @@ class MainWindow : Form
 
     public void RefreshMode() { ApplyMode(); }
 
+    // A keystroke, as the check harness types it: same timer the text box starts.
+    public void TypeQuery(string q)
+    {
+        keystrokeAt = Environment.TickCount64;
+        SetBox(q);
+        if (OldSearch) liveT.Start(); else quickT.Start();
+    }
+
+    public void ClearQuery()
+    {
+        gen++;
+        SearchDone = false;
+        Drawn = 0;
+        MsFirstCard = 0;
+        MsFull = 0;
+        SetBox("");
+    }
+
     async void DoSearch(bool live = false, bool enter = false)
     {
         liveT.Stop();
+        quickT.Stop();
         if (!live) idleT.Stop();
         var w = (box.Text ?? "").Trim();
         if (w.Length == 0)
@@ -1908,12 +2005,41 @@ class MainWindow : Form
             cur = null;
             tabs[active].R = null;
             UpdateSug("");
+            SearchDone = true;
             return;
         }
         int my = ++gen;
+        SearchDone = false;
         UpdateSug(w);
         view.Zoom = S.Zoom;
         if (!live && (S.Online || enter)) { lblCount.Text = "..."; view.Render(new Result { Word = w, Loading = true }); }
+        // Backspace back onto a word he already looked at: draw it again from memory instead of
+        // searching again.
+        if (!OldSearch)
+        {
+            // A reloaded index makes yesterday's answers wrong, so the memory starts again.
+            if (recentQAt != Dicts.Count) { recentQ.Clear(); recentQAt = Dicts.Count; }
+            Result had;
+            if (recentQ.TryGetValue(w, out had) && had != null)
+            {
+                cur = had;
+                tabs[active].Query = w;
+                tabs[active].Title = w;
+                tabs[active].R = had;
+                RebuildTabs();
+                int nc = view.Render(had);
+                Drawn = nc;
+                lblCount.Text = nc + (nc == 1 ? " match" : " matches");
+                RefreshStar();
+                MsFirstCard = Environment.TickCount64 - keystrokeAt;
+                MsFull = MsFirstCard;
+                SearchDone = true;
+                Diag.Step("perf: search '" + w + "' from memory, first card " + MsFirstCard + " ms, cards " + nc);
+                if (live) return;
+                if (nc > 0) History.Add(w);
+                return;
+            }
+        }
         var swSearch = System.Diagnostics.Stopwatch.StartNew();
         Result r;
         try { r = await global::Lookup.Run(w, live ? S.Offline() : S, new[] { w }, live ? 12 : 40); }
@@ -1928,10 +2054,15 @@ class MainWindow : Form
         tabs[active].R = r;
         RebuildTabs();
         long msBeforeRender = swSearch.ElapsedMilliseconds;
-        int n = view.Render(r);
-        Diag.Step("perf: search '" + w + "' live=" + live + " lookup " + msLook + " ms, related " + msRelated
+        int n = view.Render(r, OldSearch ? 40 : 5);
+        Drawn = n;
+        MsFirstCard = Environment.TickCount64 - keystrokeAt;
+        MsFull = swSearch.ElapsedMilliseconds;
+        SearchDone = true;
+        if (!OldSearch && n > 0) { if (recentQ.Count > 80) recentQ.Clear(); recentQ[w] = r; }
+        Diag.Step("perf: search '" + w + "' live=" + live + " old=" + OldSearch + " lookup " + msLook + " ms, related " + msRelated
             + " ms, render " + (swSearch.ElapsedMilliseconds - msBeforeRender) + " ms, cards " + n
-            + ", total " + swSearch.ElapsedMilliseconds + " ms");
+            + ", first card " + MsFirstCard + " ms, total " + swSearch.ElapsedMilliseconds + " ms");
         lblCount.Text = n + (n == 1 ? " match" : " matches");
         RefreshStar();
         if (live) return;
