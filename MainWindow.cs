@@ -396,6 +396,11 @@ class ResultView : Panel
         }
     }
 
+    static string CleanPart(string t)
+    {
+        return (t ?? "").Replace("\u200f", "").Replace("\u200e", "").Trim();
+    }
+
     static string FirstPhonetic(string text)
     {
         foreach (var raw in (text ?? "").Split('\n'))
@@ -406,6 +411,11 @@ class ResultView : Panel
         return "";
     }
 
+    // One line of the stored entry is one sense. The packs write a line as
+    // "[pos] sense: Arabic, Arabic" (Wiktionary), "[pos] (gloss) Arabic" (WordNet and AWN),
+    // "\"example\"" and "- example" (examples), "Usage examples:" and "Pronunciation ..." (notes).
+    // Splitting a line into a label per script run turned one sense into four fragments, which is
+    // why the page read as nonsense: a sense is a line, not a script run.
     static List<Sense> ParseSenses(Entry e, string src)
     {
         var list = new List<Sense>();
@@ -415,33 +425,40 @@ class ResultView : Panel
         {
             var ln = raw.Trim();
             if (ln.Length == 0) continue;
-            if (ln[0] == '[' && ln.IndexOf(']') > 0)
+            if (ln.StartsWith("Usage examples", StringComparison.OrdinalIgnoreCase)) continue;
+            if (ln.StartsWith("Pronunciation", StringComparison.OrdinalIgnoreCase)) continue;
+            if (ln[0] == '"' || ln.StartsWith("- "))
             {
-                int c = ln.IndexOf(']');
-                var tag = ln.Substring(1, c - 1).Trim();
-                var rest = ln.Substring(c + 1).Trim();
-                if (rest.Length > 0)
-                {
-                    foreach (var r in Runs(rest))
-                    {
-                        if (r.Value) { if (cur != null) cur.Ar.Add(r.Key); }
-                        else { cur = new Sense { Pos = tag, Text = r.Key, Source = src }; list.Add(cur); }
-                    }
-                }
+                if (cur != null && cur.Example.Length == 0) cur.Example = ln.Trim('"', ' ', '-', '\u201C', '\u201D');
                 continue;
             }
             if (ln[0] == '=') continue;
+            var tag = pos;
+            if (ln[0] == '[' && ln.IndexOf(']') > 0)
+            {
+                int c = ln.IndexOf(']');
+                tag = ln.Substring(1, c - 1).Trim();
+                ln = ln.Substring(c + 1).Trim();
+                if (ln.Length == 0) continue;
+            }
+            var english = "";
+            var arabic = new List<string>();
             foreach (var r in Runs(ln))
             {
-                if (r.Value) { if (cur != null) cur.Ar.Add(r.Key); continue; }
-                if (r.Key.Length > 0 && r.Key[0] == '"')
-                {
-                    if (cur != null && cur.Example.Length == 0) cur.Example = r.Key.Trim('"');
-                    continue;
-                }
-                cur = new Sense { Pos = pos, Text = r.Key, Source = src };
-                list.Add(cur);
+                if (r.Value) arabic.Add(CleanPart(r.Key));
+                else if (english.Length == 0) english = CleanPart(r.Key);
             }
+            english = english.Trim().TrimEnd(':', ';', ',', '\u060C').Trim();
+            var ar = new List<string>();
+            foreach (var a in arabic)
+            {
+                var t = a.Trim().Trim('(', ')', '[', ']', '\u060C', ';', ',', ':', '.').Trim();
+                if (t.Length > 0 && !ar.Contains(t)) ar.Add(t);
+            }
+            if (english.Length == 0 && ar.Count == 0) continue;
+            cur = new Sense { Pos = tag, Text = english, Source = src };
+            cur.Ar.AddRange(ar);
+            list.Add(cur);
         }
         return list;
     }
@@ -607,7 +624,7 @@ class ResultView : Panel
                 builtN++; added++;
                 if (Plain)
                 {
-                    if (added > 1) flow.Controls.Add(Rule());
+                    if (builtN > 1) flow.Controls.Add(Rule());
                     BuildPlainEntry(m, int.MaxValue);
                 }
                 else
