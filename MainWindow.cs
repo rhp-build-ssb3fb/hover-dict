@@ -638,7 +638,6 @@ class MainWindow : Form
             }
         }
         catch { }
-        Resize += (o, e) => ApplyNarrow();
         var bt = new System.Windows.Forms.Timer { Interval = 900 };
         bt.Tick += (o, e) => { bt.Stop(); SaveBounds(); };
         ResizeEnd += (o, e) => { bt.Stop(); bt.Start(); };
@@ -950,6 +949,7 @@ class MainWindow : Form
         menuBtns.Add(MenuBtn("Tools", 48, (o, e) => ShowMenu((Control)o, tools), "Tools menu: diagnostics, pause hover, dictionaries, packs"));
         menuBtns.Add(MenuBtn("Help", 44, (o, e) => ShowMenu((Control)o, help), "Help menu: About and keyboard shortcuts"));
         foreach (var mb in menuBtns) flow.Controls.Add(mb);
+        try { ApplyNarrow(); } catch { }
 
         var right = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 300, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, BackColor = Side, Padding = new Padding(0, 2, 6, 0) };
         var bMin = MenuBtn("\u2013", 30, (o, e) => WindowState = FormWindowState.Minimized, "Minimize");
