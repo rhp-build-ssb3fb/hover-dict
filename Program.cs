@@ -28,13 +28,15 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        string shot = null, dump = null;
+        string shot = null, dump = null, test = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--screenshot" && i + 1 < args.Length) shot = args[++i];
             else if (args[i] == "--ui-dump" && i + 1 < args.Length) dump = args[++i];
+            else if (args[i] == "--selftest" && i + 1 < args.Length) test = args[++i];
         }
         PinCulture();
+        if (test != null) { Environment.Exit(Selftest.Run(test)); return; }
         if (shot != null) { Environment.Exit(UiCheckRun.Go(shot, dump ?? (shot + ".png.txt"))); return; }
         bool created;
         using (var mtx = new Mutex(true, "HoverDictSingleInstance", out created))
@@ -91,7 +93,7 @@ static class UiCheckRun
             var w = new MainWindow(s, () => { }, () => { }, r => { }, r => { }, d => { });
             w.StartPosition = FormStartPosition.Manual;
             w.Location = new Point(0, 0);
-            w.Size = new Size(1200, 820);
+            w.Size = new Size(1044, 788);
             try { File.AppendAllText(dump, "uicheck: window created\r\n"); } catch { }
             try { w.CreateControl(); w.PerformLayout(); } catch (Exception ex) { try { File.AppendAllText(dump, "uicheck: create failed " + ex.Message + "\r\n"); } catch { } }
             try { File.AppendAllText(dump, "uicheck: laid out " + w.Width + "x" + w.Height + "\r\n"); } catch { }
@@ -114,6 +116,19 @@ static class UiCheckRun
             using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(30, 33, 40));
             w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
             bmp.Save(png.Replace(".png", "-results.png"), System.Drawing.Imaging.ImageFormat.Png);
+            try
+            {
+                w.Size = new Size(600, 788);
+                for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+                var nb = new Bitmap(w.Width, w.Height);
+                using (var g2 = Graphics.FromImage(nb)) g2.Clear(Color.FromArgb(30, 33, 40));
+                w.DrawToBitmap(nb, new Rectangle(0, 0, w.Width, w.Height));
+                nb.Save(png.Replace(".png", "-600.png"), System.Drawing.Imaging.ImageFormat.Png);
+                Diag.Step("uicheck: narrow shot saved " + w.Width + "x" + w.Height);
+                w.Size = new Size(1044, 788);
+                for (int i = 0; i < 8; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(30); }
+            }
+            catch (Exception ex) { Diag.Step("narrow shot failed: " + ex.Message); }
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("HoverDict " + App.Ver + " ui-check");
             sb.AppendLine("dictionary entries: " + Dicts.Count);
