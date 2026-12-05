@@ -283,7 +283,7 @@ class Popup : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = Bg;
         Padding = new Padding(12);
-        head.Size = new Size(W, 124);
+        head.Size = new Size(W, 108);
         box.Location = new Point(0, 0);
         box.Size = new Size(W - 36, 30);
         box.Font = new Font("Segoe UI", 12f);
@@ -298,7 +298,7 @@ class Popup : Form
         head.Controls.Add(box);
         IBtn("\u2715", Col(206, 72, 72), W - 30, 0, (o, e) => Hide(), "Close (Esc)");
         lblCount.AutoSize = true;
-        lblCount.Location = new Point(0, 68);
+        lblCount.Location = new Point(W - 150, 9);
         lblCount.ForeColor = Dim;
         lblCount.Font = new Font("Segoe UI Semibold", 10f);
         head.Controls.Add(lblCount);
@@ -323,10 +323,10 @@ class Popup : Form
             string tip = hb.Text == "\u2715" ? "Close (Esc)" : hb.Text == "\u2605" ? "Save this word" : hb.Text == "\U0001F50A" ? "Pronounce the word" : hb.Text == "\U0001F4CC" ? "Pin: keep this panel open" : hb.Text == "\u2922" ? "Open in the main window" : hb.Text == "A+" ? "Bigger text (Ctrl +)" : hb.Text == "A\u2212" ? "Smaller text (Ctrl -)" : null;
             if (tip != null) tt.SetToolTip(hb, tip);
         }
-        StateChip(bKnown, "Known", VocabStore.Known, 0, 96, "I know this word");
-        StateChip(bLearn, "To learn", VocabStore.ToLearn, 90, 96, "Mark this word for review (Review later)");
-        StateChip(bNever, "Don't learn", VocabStore.DontLearn, 180, 96, "Never show this word again");
-        StateChip(bSpecial, "Special", VocabStore.Special, 270, 94, "Special word");
+        StateChip(bKnown, "Known", VocabStore.Known, 0, 86, "I know this word");
+        StateChip(bLearn, "To learn", VocabStore.ToLearn, 90, 86, "Mark this word for review (Review later)");
+        StateChip(bNever, "Don't learn", VocabStore.DontLearn, 180, 86, "Never show this word again");
+        StateChip(bSpecial, "Special", VocabStore.Special, 270, 84, "Special word");
         flow.FlowDirection = FlowDirection.TopDown;
         flow.WrapContents = false;
         flow.AutoSize = true;
@@ -513,6 +513,7 @@ class Popup : Form
         RefreshWand();
         int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
         lblCount.Text = r.Loading ? "..." : n + (n == 1 ? " match" : " matches");
+        try { lblCount.Location = new Point(Math.Max(0, W - 42 - lblCount.PreferredWidth), 9); } catch { }
         scroll.SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
