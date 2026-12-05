@@ -570,6 +570,12 @@ class App : ApplicationContext
         pop.OnToggleHover = () => { S.Enabled = !S.Enabled; S.Save(); Rebuild(); };
         pop.OnOpenMain = () => { if (pop.Cur != null) win.Lookup(pop.Cur.Word); };
         win = new MainWindow(S, () => Rebuild(), () => { Dicts.Load(); Rebuild(); }, Speak, SaveWord, z => pop.Zoom = z);
+        win.OnExportCsv = () => ExportCsv();
+        win.OnImportList = () => ImportList();
+        win.OnDiagnostics = () => { try { new DiagForm(S).Show(); } catch (Exception ex) { Log.Err("diag", ex); } };
+        win.OnPause = () => { pauseUntil = DateTime.UtcNow.AddMinutes(30); Rebuild(); try { win.RefreshStates(); } catch { } };
+        win.OnPacks = () => { try { using (var pmx = new PackManager(() => { Dicts.Load(); Rebuild(); })) pmx.ShowDialog(win); } catch (Exception ex) { Log.Err("packs", ex); } };
+        win.HoverToggle = () => { S.Enabled = !S.Enabled; S.Save(); Rebuild(); try { pop.RefreshWand(); } catch { } try { win.RefreshStates(); } catch { } };
         pop.OnSearch = async t =>
         {
             var w = (t ?? "").Trim();
