@@ -399,6 +399,8 @@ class ResultView : Panel
         public List<Sense> Senses = new List<Sense>();
         public List<string> Sources = new List<string>();
         public List<string[]> Examples = new List<string[]>();
+        // Arabic that arrived without an English sense: it goes under the first sense that lands.
+        public List<string> PendingAr = new List<string>();
         public void Add(Sense s)
         {
             if ((s.Text ?? "").Length > 0)
@@ -520,8 +522,13 @@ class ResultView : Panel
     // "\"example\"" and "- example" (examples), "Usage examples:" and "Pronunciation ..." (notes).
     // Splitting a line into a label per script run turned one sense into four fragments, which is
     // why the page read as nonsense: a sense is a line, not a script run.
-    static List<Sense> ParseSenses(Entry e, string src)
+    static List<Sense> ParseSenses(Entry e, string src) { List<string> drop; return ParseSenses(e, src, out drop); }
+
+    // leftover: Arabic lines that found no English sense. They are not senses of their own; the card
+    // puts them under the first sense that does arrive, and if none ever does the entry says so.
+    static List<Sense> ParseSenses(Entry e, string src, out List<string> leftover)
     {
+        leftover = new List<string>();
         var list = new List<Sense>();
         Sense cur = null;
         var pending = new List<string>();
@@ -584,6 +591,7 @@ class ResultView : Panel
             list.Add(cur);
         }
         if (pending.Count > 0 && list.Count > 0) MergeAr(list[list.Count - 1].Ar, pending);
+        else if (pending.Count > 0) leftover.AddRange(pending);
         return list;
     }
 
@@ -613,14 +621,11 @@ class ResultView : Panel
             if (string.IsNullOrEmpty(m.Phonetic)) m.Phonetic = FirstPhonetic(e.Text);
             var src = e.Dict ?? "";
             if (src.Length > 0 && !m.Sources.Contains(src)) m.Sources.Add(src);
-            foreach (var sn in ParseSenses(e, src)) m.Add(sn);
-            // The entry arrived but nothing parsed out of it: show its own line instead of hiding it
-            // behind a "loading" line that would never clear.
-            if (m.Senses.Count == 0 && !string.IsNullOrEmpty(e.Text))
-            {
-                var raw = FirstMeaning(e.Text);
-                if (raw.Length > 0) m.Add(new Sense { Text = raw, Pos = FirstPos(e.Text), Source = src });
-            }
+            // An Arabic line with no English gloss never becomes a numbered sense, and a pronunciation
+            // line is a phonetic on the headword, never a sense: ParseSenses drops both. What is left
+            // over is not a definition, so the entry shows what it has and the card says the rest.
+            List<string> leftover;
+            foreach (var sn in ParseSenses(e, src, out leftover)) m.Add(sn);
         }
         if (r.Defs.Count > 0 || r.Examples.Count > 0 || r.Translation != null)
         {
@@ -704,7 +709,7 @@ class ResultView : Panel
         foreach (var sen in m.Senses.Take(maxSenses))
         {
             i++;
-            if (!string.IsNullOrEmpty(sen.Text)) flow.Controls.Add(Mk(i + ".  " + sen.Text, 12f, TextC, FontStyle.Regular, 0));
+            if (!string.IsNullOrEmpty(sen.Text)) flow.Controls.Add(Mk(i + ".\u200E  " + sen.Text, 12f, TextC, FontStyle.Regular, 0));
             foreach (var a in sen.Ar) flow.Controls.Add(Mk(a, 14f, TransC, FontStyle.Regular, 26));
             if (!string.IsNullOrEmpty(sen.Example)) flow.Controls.Add(Mk("\u201C" + sen.Example + "\u201D", 11f, Dim, FontStyle.Italic, 34));
         }
@@ -729,7 +734,7 @@ class ResultView : Panel
         for (int i = 0; i < show; i++)
         {
             var s = m.Senses[i];
-            if (!string.IsNullOrEmpty(s.Text)) card.Controls.Add(Mk((i + 1) + ".  " + s.Text, 11.5f, TextC, FontStyle.Regular, 2));
+            if (!string.IsNullOrEmpty(s.Text)) card.Controls.Add(Mk((i + 1) + ".\u200E  " + s.Text, 11.5f, TextC, FontStyle.Regular, 2));
             foreach (var a in s.Ar) card.Controls.Add(Mk(a, 12f, TransC, FontStyle.Regular, 26));
             if (!string.IsNullOrEmpty(s.Example)) card.Controls.Add(Mk("\u201C" + s.Example + "\u201D", 10.5f, Dim, FontStyle.Italic, 26));
         }
