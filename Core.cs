@@ -553,6 +553,7 @@ public static class Dicts
 
     static void LoadCore()
     {
+        try { System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal; } catch { }
         lock (report) report.Clear();
         Busy = true; BusyDone = 0; BusyTotal = 0; BusyFile = "";
         lock (pubLock) lastPub = 0;
@@ -579,7 +580,8 @@ public static class Dicts
             }
             var parts = new Dictionary<string, List<Entry>>[files.Count];
             lock (pubLock) { pubMap = new Dictionary<string, List<Entry>>(); lastPub = 0; }
-            int dop = Math.Max(2, Math.Min(Math.Max(files.Count, 1), Environment.ProcessorCount));
+            // One core stays free so a keystroke never queues behind a parse.
+            int dop = Math.Max(2, Math.Min(Math.Max(files.Count, 1), Math.Max(2, Environment.ProcessorCount - 1)));
             System.Threading.Tasks.Parallel.For(0, files.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = dop }, i =>
             {
                 var f = files[i];
@@ -643,11 +645,16 @@ public static class Dicts
         lock (pubLock)
         {
             MergeOne(pubMap, part);
-            if (sw.ElapsedMilliseconds - lastPub < 1500) return;
+            if (sw.ElapsedMilliseconds - lastPub < 300) return;
             lastPub = sw.ElapsedMilliseconds;
             if (pubMap.Count == 0) return;
-            Finish(pubMap);
-            Diag.Step("perf: partial index " + pubMap.Count + " keys at " + sw.ElapsedMilliseconds + " ms");
+            // Only the headword map is swapped while the files are still coming in. Sorting the keys
+            // and building the phrase token index costs about two seconds, and doing that on every
+            // publish is what made typing wait behind the loader. The full index is built once, when
+            // the last file is in.
+            map = pubMap;
+            Count = pubMap.Values.Sum(v => v.Count);
+            Diag.Step("perf: partial index " + pubMap.Count + " keys at " + sw.ElapsedMilliseconds + " ms, entries " + Count);
         }
     }
 
