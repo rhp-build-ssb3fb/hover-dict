@@ -73,8 +73,8 @@ jobs:
           New-Item -ItemType Directory -Force shots | Out-Null
           python scripts/make_mdx_fixture.py fixture.mdx
           $env:HOVERDICT_MDX = (Resolve-Path fixture.mdx).Path
-          $env:HOVERDICT_WORD = "absolutism"
-          $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main.png", "--ui-dump", "$PWD\shots\ui-mdx.txt", "--phase", "mdx") -PassThru -NoNewWindow
+          $env:HOVERDICT_WORD = "harbourlight"
+          $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main-mdx.png", "--ui-dump", "$PWD\shots\ui-mdx.txt", "--phase", "mdx") -PassThru -NoNewWindow
           if (-not $p.WaitForExit(150000)) { $p.Kill() }
           "mdx exit=$($p.ExitCode)" | Out-File shots\run.log -Append -Encoding utf8
           if (Test-Path "$PWD\shots\ui-mdx.txt") { Get-Content "$PWD\shots\ui-mdx.txt" }
