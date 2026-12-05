@@ -654,7 +654,18 @@ class App : ApplicationContext
     {
         int my = ++gen;
         Ctx c = null;
+        try { Grab.Avoid = pop.Visible ? pop.Bounds : Rectangle.Empty; } catch { }
         try { if (S.Ocr) c = await Grab.WordAt(p); } catch { }
+        try { Grab.Avoid = Rectangle.Empty; } catch { }
+        if (c == null && Dist(Cursor.Position, p) <= 4)
+        {
+            // one quiet retry: a repaint, scroll or video frame can make the first grab unreadable
+            await Task.Delay(160);
+            if (my != gen || Dist(Cursor.Position, p) > 4) return;
+            try { Grab.Avoid = pop.Visible ? pop.Bounds : Rectangle.Empty; } catch { }
+            try { if (S.Ocr) c = await Grab.WordAt(p); } catch { }
+            try { Grab.Avoid = Rectangle.Empty; } catch { }
+        }
         if (c == null) return;
         var word = Util.Clean(c.Word);
         if (word == null || my != gen) return;
