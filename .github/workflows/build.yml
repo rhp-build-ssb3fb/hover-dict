@@ -71,8 +71,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
-          python scripts/make_mdx_fixture.py fixture.mdx
-          $env:HOVERDICT_MDX = (Resolve-Path fixture.mdx).Path
+          python scripts/make_mdx_fixture.py 0-fixture.mdx
+          $env:HOVERDICT_MDX = (Resolve-Path 0-fixture.mdx).Path
           $env:HOVERDICT_WORD = "harbourlight"
           $p = Start-Process -FilePath "out1\HoverDict.exe" -ArgumentList @("--screenshot", "$PWD\shots\main-mdx.png", "--ui-dump", "$PWD\shots\ui-mdx.txt", "--phase", "mdx") -PassThru -NoNewWindow
           if (-not $p.WaitForExit(150000)) { $p.Kill() }
