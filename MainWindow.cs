@@ -304,6 +304,198 @@ class ResultView : Panel
         return n;
     }
 
+    // ---------------- card model ----------------
+    // One card per headword. Sources are merged into that card, and every line is split into
+    // runs of one script so English and Arabic never share a label: that is what moved the
+    // brackets in a mixed line and cut the definition at the card edge.
+    readonly HashSet<string> expandedCards = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    static bool ArChar(char c) { return (c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') || (c >= '\uFB50' && c <= '\uFEFF'); }
+
+    static List<KeyValuePair<string, bool>> Runs(string line)
+    {
+        var res = new List<KeyValuePair<string, bool>>();
+        var sb = new System.Text.StringBuilder();
+        int last = -1;
+        foreach (var ch in line)
+        {
+            int k = ArChar(ch) ? 1 : 0;
+            if (last >= 0 && k != last && sb.Length > 0)
+            {
+                res.Add(new KeyValuePair<string, bool>(sb.ToString().Trim(), last == 1));
+                sb.Clear();
+            }
+            sb.Append(ch);
+            last = k;
+        }
+        if (sb.Length > 0) res.Add(new KeyValuePair<string, bool>(sb.ToString().Trim(), last == 1));
+        return res.Where(x => x.Key.Length > 0).ToList();
+    }
+
+    class Sense
+    {
+        public string Pos = "", Text = "", Example = "", Source = "";
+        public List<string> Ar = new List<string>();
+    }
+
+    class CardModel
+    {
+        public string Head = "", Phonetic = "", HeadAr = "";
+        public List<Sense> Senses = new List<Sense>();
+        public List<string> Sources = new List<string>();
+        public List<string[]> Examples = new List<string[]>();
+        public void Add(Sense s)
+        {
+            if (s.Text != null && s.Text.Length > 0 && Senses.Any(x => x.Text == s.Text && x.Example == s.Example)) return;
+            Senses.Add(s);
+        }
+    }
+
+    static string FirstPhonetic(string text)
+    {
+        foreach (var raw in (text ?? "").Split('\n'))
+        {
+            var ln = raw.Trim();
+            if (ln.Length > 2 && ln[0] == '/' && ln.IndexOf('/', 1) > 1) return ln;
+        }
+        return "";
+    }
+
+    static List<Sense> ParseSenses(Entry e, string src)
+    {
+        var list = new List<Sense>();
+        Sense cur = null;
+        string pos = FirstPos(e.Text);
+        foreach (var raw in (e.Text ?? "").Split('\n'))
+        {
+            var ln = raw.Trim();
+            if (ln.Length == 0) continue;
+            if (ln[0] == '[' && ln.IndexOf(']') > 0)
+            {
+                int c = ln.IndexOf(']');
+                var tag = ln.Substring(1, c - 1).Trim();
+                var rest = ln.Substring(c + 1).Trim();
+                if (rest.Length > 0)
+                {
+                    foreach (var r in Runs(rest))
+                    {
+                        if (r.Value) { if (cur != null) cur.Ar.Add(r.Key); }
+                        else { cur = new Sense { Pos = tag, Text = r.Key, Source = src }; list.Add(cur); }
+                    }
+                }
+                continue;
+            }
+            if (ln[0] == '=') continue;
+            foreach (var r in Runs(ln))
+            {
+                if (r.Value) { if (cur != null) cur.Ar.Add(r.Key); continue; }
+                if (r.Key.Length > 0 && r.Key[0] == '"')
+                {
+                    if (cur != null && cur.Example.Length == 0) cur.Example = r.Key.Trim('"');
+                    continue;
+                }
+                cur = new Sense { Pos = pos, Text = r.Key, Source = src };
+                list.Add(cur);
+            }
+        }
+        return list;
+    }
+
+    List<CardModel> Models(Result r)
+    {
+        var order = new List<string>();
+        var byHead = new Dictionary<string, CardModel>(StringComparer.OrdinalIgnoreCase);
+        Func<string, CardModel> Get = delegate (string head)
+        {
+            CardModel m;
+            if (head == null) head = "";
+            if (!byHead.TryGetValue(head, out m)) { m = new CardModel { Head = head }; byHead[head] = m; order.Add(head); }
+            return m;
+        };
+        foreach (var e in r.Offline.OrderByDescending(x => Util.IsArabic(x.Text) ? 1 : 0))
+        {
+            var m = Get(string.IsNullOrEmpty(e.Head) ? r.Word : e.Head);
+            if (string.IsNullOrEmpty(m.Phonetic)) m.Phonetic = FirstPhonetic(e.Text);
+            var src = e.Dict ?? "";
+            if (src.Length > 0 && !m.Sources.Contains(src)) m.Sources.Add(src);
+            foreach (var sn in ParseSenses(e, src)) m.Add(sn);
+        }
+        if (r.Defs.Count > 0 || r.Examples.Count > 0 || r.Translation != null)
+        {
+            var m = Get(r.Word ?? "");
+            if (string.IsNullOrEmpty(m.Phonetic) && !string.IsNullOrEmpty(r.Phonetic)) m.Phonetic = r.Phonetic;
+            if (!string.IsNullOrEmpty(r.Translation)) m.HeadAr = r.Translation;
+            foreach (var d in r.Defs) m.Add(new Sense { Pos = d.Pos ?? "", Text = d.Text ?? "", Example = d.Example ?? "", Source = "HoverDict" });
+            foreach (var ex in r.Examples) m.Examples.Add(ex);
+            if (!m.Sources.Contains("HoverDict")) m.Sources.Add("HoverDict");
+        }
+        var list = new List<CardModel>();
+        foreach (var h in order)
+        {
+            var m = byHead[h];
+            if (m.Senses.Count > 0 || !string.IsNullOrEmpty(m.HeadAr)) list.Add(m);
+        }
+        return list;
+    }
+
+    Control HeadLine(CardModel m)
+    {
+        var row = new Panel { Width = cw, Height = (int)(32 * Math.Max(1.0, Zoom)), BackColor = lbg, Margin = new Padding(0, 0, 0, 2) };
+        var h = new Label { Text = m.Head, Font = new Font("Segoe UI", (float)(15f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 2), BackColor = lbg };
+        h.MouseWheel += Wheel;
+        row.Controls.Add(h);
+        if (!string.IsNullOrEmpty(m.Phonetic))
+        {
+            var p = new Label { Text = m.Phonetic, Font = new Font("Segoe UI", (float)(10.5f * Zoom)), ForeColor = Dim, AutoSize = true, Location = new Point(h.Width + 10, 8), BackColor = lbg };
+            p.MouseWheel += Wheel;
+            row.Controls.Add(p);
+        }
+        var pos = m.Senses.Select(x => x.Pos).FirstOrDefault(x => !string.IsNullOrEmpty(x));
+        if (!string.IsNullOrEmpty(pos))
+        {
+            var pf = new Font("Segoe UI", (float)(9f * Zoom));
+            var psz = TextRenderer.MeasureText(pos, pf);
+            var pl = new Label { Text = pos, Font = pf, ForeColor = Th.UiText, BackColor = PosC, AutoSize = false, Size = new Size(psz.Width + 14, psz.Height + 4), TextAlign = ContentAlignment.MiddleCenter };
+            pl.Location = new Point(Math.Max(0, cw - pl.Width), 6);
+            row.Controls.Add(pl);
+        }
+        return row;
+    }
+
+    void CardControls(Control card, CardModel m)
+    {
+        card.Controls.Add(HeadLine(m));
+        string ar = !string.IsNullOrEmpty(m.HeadAr) ? m.HeadAr : m.Senses.SelectMany(x => x.Ar).FirstOrDefault();
+        if (!string.IsNullOrEmpty(ar)) card.Controls.Add(Mk(ar, 13.5f, TransC, FontStyle.Regular, 2));
+        bool all = expandedCards.Contains(m.Head);
+        int show = all ? m.Senses.Count : Math.Min(3, m.Senses.Count);
+        for (int i = 0; i < show; i++)
+        {
+            var s = m.Senses[i];
+            if (!string.IsNullOrEmpty(s.Text)) card.Controls.Add(Mk((i + 1) + ".  " + s.Text, 11.5f, TextC, FontStyle.Regular, 2));
+            foreach (var a in s.Ar) card.Controls.Add(Mk(a, 12f, TransC, FontStyle.Regular, 26));
+            if (!string.IsNullOrEmpty(s.Example)) card.Controls.Add(Mk("\u201C" + s.Example + "\u201D", 10.5f, Dim, FontStyle.Italic, 26));
+        }
+        if (!all && m.Senses.Count > 3)
+        {
+            var more = new Button { Text = "+ " + (m.Senses.Count - 3) + " more", Size = new Size(110, 24), FlatStyle = FlatStyle.Flat, ForeColor = Dim, BackColor = Th.Card, Margin = new Padding(2, 2, 0, 2), TabStop = false, TextAlign = ContentAlignment.MiddleLeft };
+            more.FlatAppearance.BorderSize = 0;
+            more.MouseWheel += Wheel;
+            more.Click += (o, e) => { expandedCards.Add(m.Head); Render(cur); };
+            card.Controls.Add(more);
+        }
+        int exShown = 0;
+        foreach (var ex in m.Examples)
+        {
+            if (!all && exShown >= 2) break;
+            exShown++;
+            if (!string.IsNullOrEmpty(ex[0])) card.Controls.Add(Mk(ex[0], 10.5f, TextC, FontStyle.Regular, 26));
+            if (ex.Length > 1 && !string.IsNullOrEmpty(ex[1])) card.Controls.Add(Mk(ex[1], 11f, TransC, FontStyle.Regular, 26));
+        }
+        if (m.Sources.Count > 0) card.Controls.Add(Mk(string.Join("  \u00B7  ", m.Sources), 9f, Dim, FontStyle.Regular, 2));
+        card.Controls.Add(ActionRow(m.Head, m.Senses.Count > 0 ? m.Senses[0].Text : ""));
+    }
+
     public void Clear()
     {
         cur = null;
@@ -331,61 +523,23 @@ class ResultView : Panel
             Invalidate(true);
             return nc;
         }
-        if (!string.IsNullOrEmpty(r.Phonetic)) host.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
-        int shown = 0;
-        // Entries that carry Arabic come first: this is an English-Arabic dictionary, and the
-        // Arabic line is the most useful thing in the result.
-        foreach (var e in r.Offline.OrderByDescending(x => Util.IsArabic(x.Text) ? 1 : 0))
+        var models = Models(r);
+        int built = 0;
+        foreach (var m in models)
         {
-            if (shown >= 40)
-            {
-                host.Controls.Add(Mk("Showing the first 40 of " + r.Offline.Count + " matches. Type more letters to narrow it down.", 11f, Dim));
-                break;
-            }
-            shown++;
+            if (built >= 40) break;
+            built++;
             var card = NewCard();
             host = card; cw = W - 30; lbg = Th.Card;
-            card.Controls.Add(HeadRow(e.Head, e.Text));
-            AddLines(e.Text);
-            if (!string.IsNullOrEmpty(e.Example)) card.Controls.Add(Mk(e.Example, 11f, Dim, FontStyle.Italic, 14));
-            card.Controls.Add(Mk("[" + e.Dict + "]", 9f, Dim, FontStyle.Regular, 14));
-            card.Controls.Add(ActionRow(e.Head, e.Text));
+            CardControls(card, m);
             FitCard(card);
             host = flow; cw = W; lbg = Th.Bg;
             flow.Controls.Add(card);
         }
-        // The built-in entry is a card too, built the same way as a dictionary entry, so the list
-        // keeps one shape from the first row to the last instead of cards then a full-width block.
-        if (r.Translation != null || r.Defs.Count > 0 || r.Examples.Count > 0)
-        {
-            var card = NewCard();
-            host = card; cw = W - 30; lbg = Th.Card;
-            if (!string.IsNullOrEmpty(r.Word)) card.Controls.Add(HeadRow(r.Word, ""));
-            if (r.Translation != null) card.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
-            foreach (var d in r.Defs)
-            {
-                card.Controls.Add(Mk("[" + d.Pos + "]", 11f, PosC, FontStyle.Bold, 14));
-                card.Controls.Add(Mk(d.Text, 12f, TextC, FontStyle.Regular, 24));
-                AddTr(d.Text, 24);
-                if (!string.IsNullOrEmpty(d.Example)) card.Controls.Add(Mk("\u201C" + d.Example + "\u201D", 11f, Dim, FontStyle.Italic, 24));
-                AddTr(d.Example, 24);
-            }
-            if (r.Examples.Count > 0)
-            {
-                card.Controls.Add(Sep());
-                card.Controls.Add(Mk("Examples", 11f, PosC, FontStyle.Bold, 14));
-                foreach (var ex in r.Examples)
-                {
-                    card.Controls.Add(Mk(ex[0], 11f, TextC, FontStyle.Regular, 22));
-                    card.Controls.Add(Mk(ex[1], 11.5f, TransC, FontStyle.Regular, 22));
-                }
-            }
-            card.Controls.Add(ActionRow(r.Word ?? "", r.Translation ?? ""));
-            FitCard(card);
-            host = flow; cw = W; lbg = Th.Bg;
-            flow.Controls.Add(card);
-        }
-        int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
+        if (built < models.Count)
+            host.Controls.Add(Mk("Showing the first " + built + " of " + models.Count + " words. Type more letters to narrow it down.", 11f, Dim));
+        int n = built;
+
         if (n == 0 && !r.Loading) host.Controls.Add(Mk("No result. Check the connection or add a dictionary.", 11f, Dim));
         if (r.Loading) host.Controls.Add(Mk("Looking up...", 11f, Dim));
         flow.ResumeLayout(true);
