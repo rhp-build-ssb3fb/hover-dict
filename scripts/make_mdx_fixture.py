@@ -52,8 +52,33 @@ def block(data):
     return struct.pack("<I", 2) + struct.pack(">I", zlib.adler32(data) & 0xFFFFFFFF) + zstream(data)
 
 
+AR = ["\u0645\u0639\u0646\u0649", "\u0643\u0644\u0645\u0629", "\u062c\u0645\u0644\u0629", "\u0645\u062b\u0627\u0644",
+      "\u0627\u0633\u062a\u062e\u062f\u0627\u0645", "\u062a\u0631\u062c\u0645\u0629", "\u0642\u0627\u0645\u0648\u0633", "\u0645\u062f\u062e\u0644",
+      "\u0634\u0631\u062d", "\u062a\u0639\u0628\u064a\u0631", "\u0635\u064a\u063a\u0629", "\u0645\u0631\u0627\u062f\u0641"]
+EN = ["meaning", "word", "sentence", "example", "usage", "entry", "dictionary", "sense", "note", "phrase"]
+
+
+def big(count):
+    """The same shape of file, filled with entries written for the test. Used to time a start
+    against a dictionary the size of the ones the user has, without any of his data."""
+    out = []
+    for i in range(count):
+        w = "w%06d" % i
+        body = []
+        for k in range(3):
+            body.append(AR[(i * 7 + k * 5) % len(AR)] + " " + EN[(i * 3 + k) % len(EN)] + " " + str(i) + "-" + str(k))
+        out.append((w,
+            '<link rel="stylesheet" type="text/css" href="fixture.css" />'
+            '<br><div class="entry">' + w + '</div><span class="Phonetic">\u02c8w\u0259d</span>'
+            '<br><br><div class="pos">n.</div><ol><li>' + "\u060c ".join(body) + '.</li>'
+            '<li>' + AR[i % len(AR)] + ' ' + EN[i % len(EN)] + ' ' + str(i) + '.</li></ol>'))
+    return out
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "fixture.mdx"
+    count = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    entries = big(count) if count > 0 else ENTRIES
     header = ('<Dictionary GeneratedByEngineVersion="2.0" RequiredEngineVersion="2.0" '
               'Encrypted="2" RegisterBy="EMail" Format="Html" KeyCaseSensitive="No" '
               'Description="" Title="HoverDict test dictionary" Encoding="UTF-8" '
@@ -63,7 +88,7 @@ def main():
     # Records: one block is enough for a fixture this size.
     records = b""
     keys = []
-    for head, html in ENTRIES:
+    for head, html in entries:
         keys.append((len(records), head))
         records += html.encode("utf-8") + b"\x00"
 
