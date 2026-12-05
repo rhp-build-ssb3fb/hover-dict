@@ -311,7 +311,7 @@ class ResultView : Panel
 
     static bool ArChar(char c) { return (c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') || (c >= '\uFB50' && c <= '\uFEFF'); }
 
-    static int Script(char c)
+    internal static int Script(char c)
     {
         if ((c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') || (c >= '\uFB50' && c <= '\uFEFF')) return 1;
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '\u00C0' && c <= '\u024F') || (c >= '\u0370' && c <= '\u03FF')) return 2;
@@ -320,7 +320,7 @@ class ResultView : Panel
 
     // Split a line at script changes only. Punctuation, spaces and digits stay with the run they
     // sit in, otherwise an Arabic list separated by commas falls apart into one word per line.
-    static List<KeyValuePair<string, bool>> Runs(string line)
+    internal static List<KeyValuePair<string, bool>> Runs(string line)
     {
         var res = new List<KeyValuePair<string, bool>>();
         var sb = new System.Text.StringBuilder();
