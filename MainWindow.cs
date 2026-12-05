@@ -363,7 +363,15 @@ class ResultView : Panel
                     // "(Egyptian)" stays whole instead of leaving a stray "(" on the Arabic run.
                     var txt = sb.ToString();
                     int cut = txt.Length;
-                    while (cut > 0 && Script(txt[cut - 1]) == 0) cut--;
+                    // Only whitespace and an opening bracket move to the run that follows. A closing
+                    // bracket stays with the text it closes, otherwise "(a conveyance ... railway)"
+                    // came out as "(a conveyance ... railway" with the bracket stranded on the Arabic.
+                    while (cut > 0)
+                    {
+                        char tc = txt[cut - 1];
+                        if (char.IsWhiteSpace(tc) || tc == '(' || tc == '[' || tc == '{' || tc == '"' || tc == '\u201C' || tc == '\'') cut--;
+                        else break;
+                    }
                     var carry = txt.Substring(cut);
                     sb.Clear(); sb.Append(txt.Substring(0, cut));
                     flush();
@@ -391,7 +399,18 @@ class ResultView : Panel
         public List<string[]> Examples = new List<string[]>();
         public void Add(Sense s)
         {
-            if (s.Text != null && s.Text.Length > 0 && Senses.Any(x => x.Text == s.Text && x.Example == s.Example)) return;
+            var k = DefKey(s.Text);
+            if (k.Length > 0)
+            {
+                foreach (var x in Senses)
+                {
+                    if (DefKey(x.Text) != k) continue;
+                    MergeAr(x.Ar, s.Ar);
+                    if (x.Example.Length == 0) x.Example = s.Example;
+                    if (x.Pos.Length == 0) x.Pos = s.Pos;
+                    return;
+                }
+            }
             Senses.Add(s);
         }
     }
@@ -407,8 +426,44 @@ class ResultView : Panel
         {
             var ln = raw.Trim();
             if (ln.Length > 2 && ln[0] == '/' && ln.IndexOf('/', 1) > 1) return ln;
+            // The pronunciation packs write "Pronunciation (US): /k\u0251\u02d0r/", so the slash group
+            // has to be picked out of the line instead of requiring the line to start with it.
+            if (ln.StartsWith("Pronunciation", StringComparison.OrdinalIgnoreCase))
+            {
+                int a = ln.IndexOf('/');
+                if (a >= 0) { int b = ln.IndexOf('/', a + 1); if (b > a + 1) return ln.Substring(a, b - a + 1); }
+            }
         }
         return "";
+    }
+
+    // Two senses are the same sense when their definitions read the same once brackets and case are
+    // ignored: the packs repeat "a motor vehicle with four wheels" with and without a gloss bracket.
+    static string DefKey(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        bool gap = false;
+        foreach (var ch in s)
+        {
+            if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') continue;
+            if (char.IsWhiteSpace(ch)) { gap = true; continue; }
+            if (gap && sb.Length > 0) sb.Append(' ');
+            gap = false;
+            sb.Append(char.ToLowerInvariant(ch));
+        }
+        return sb.ToString().Trim().Trim('.', ';', ':', ',', '\u060C');
+    }
+
+    // One Arabic line per sense. Several translations of the same sense are a comma-separated list on
+    // one line, never a stack of lines.
+    static void MergeAr(List<string> into, IEnumerable<string> more)
+    {
+        var all = new List<string>();
+        foreach (var a in into) { var t = (a ?? "").Trim(); if (t.Length > 0 && !all.Contains(t)) all.Add(t); }
+        foreach (var a in more) { var t = (a ?? "").Trim(); if (t.Length > 0 && !all.Contains(t)) all.Add(t); }
+        into.Clear();
+        if (all.Count > 0) into.Add(string.Join("\u060C ", all));
     }
 
     // One line of the stored entry is one sense. The packs write a line as
@@ -420,6 +475,7 @@ class ResultView : Panel
     {
         var list = new List<Sense>();
         Sense cur = null;
+        var pending = new List<string>();
         string pos = FirstPos(e.Text);
         foreach (var raw in (e.Text ?? "").Split('\n'))
         {
@@ -456,10 +512,29 @@ class ResultView : Panel
                 if (t.Length > 0 && !ar.Contains(t)) ar.Add(t);
             }
             if (english.Length == 0 && ar.Count == 0) continue;
+            if (english.Length == 0)
+            {
+                // Arabic with no English gloss is not a sense of its own: it belongs to the sense that
+                // follows, otherwise the numbered list starts at 2 with a bare Arabic line above it.
+                pending.AddRange(ar);
+                continue;
+            }
+            var key = DefKey(english);
+            Sense same = null;
+            if (key.Length > 0) foreach (var x in list) if (DefKey(x.Text) == key) { same = x; break; }
+            if (same != null)
+            {
+                MergeAr(same.Ar, ar);
+                if (same.Example.Length == 0 && cur != null && cur.Example.Length > 0) same.Example = cur.Example;
+                cur = same;
+                continue;
+            }
             cur = new Sense { Pos = tag, Text = english, Source = src };
-            cur.Ar.AddRange(ar);
+            MergeAr(cur.Ar, pending.Concat(ar));
+            pending.Clear();
             list.Add(cur);
         }
+        if (pending.Count > 0 && list.Count > 0) MergeAr(list[list.Count - 1].Ar, pending);
         return list;
     }
 
