@@ -73,7 +73,8 @@ class ResultView : Panel
         flow.AutoSize = true;
         flow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         flow.BackColor = Bg;
-        flow.Location = new Point(14, 10);
+        flow.Dock = DockStyle.Top;
+        flow.Padding = new Padding(14, 10, 14, 10);
         host = flow;
         cw = 300;
         Controls.Add(flow);
@@ -215,8 +216,15 @@ class ResultView : Panel
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
         if (!string.IsNullOrEmpty(r.Phonetic)) host.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 11f, Dim));
+        int shown = 0;
         foreach (var e in r.Offline)
         {
+            if (shown >= 40)
+            {
+                host.Controls.Add(Mk("Showing the first 40 of " + r.Offline.Count + " matches. Type more letters to narrow it down.", 11f, Dim));
+                break;
+            }
+            shown++;
             var card = NewCard();
             host = card; cw = W - 30; lbg = Th.Card;
             card.Controls.Add(HeadRow(e.Head, e.Text));
@@ -256,7 +264,10 @@ class ResultView : Panel
         if (r.Loading) host.Controls.Add(Mk("Looking up...", 11f, Dim));
         flow.ResumeLayout(true);
         ResumeLayout(true);
+        flow.PerformLayout();
+        PerformLayout();
         AutoScrollPosition = new Point(0, 0);
+        Invalidate(true);
         return n;
     }
 }
@@ -783,25 +794,18 @@ class MainWindow : Form
 
     void BuildHeader()
     {
-        hdr = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = Bg };
+        hdr = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Bg };
         hdr.Paint += (o, e) =>
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            using (var f = new Font("Segoe UI Semibold", 21f))
-            {
-                var sz = g.MeasureString("HoverDict", f);
-                var r = new RectangleF((hdr.Width - sz.Width) / 2f, (hdr.Height - sz.Height) / 2f, sz.Width, sz.Height);
-                using (var br = new LinearGradientBrush(r, Color.FromArgb(52, 150, 246), Color.FromArgb(196, 80, 220), 0f))
-                    g.DrawString("HoverDict", f, br, r.Location);
-            }
-            using (var gf = new Font("Segoe UI Symbol", 22f))
+            using (var gf = new Font("Segoe UI Symbol", 15f))
             using (var gb = new SolidBrush(Th.Accent))
-                g.DrawString("\u2699", gf, gb, 14, 8);
-            int bx = hdr.Width - 40;
+                g.DrawString("\u2699", gf, gb, 12, 4);
+            int bx = hdr.Width - 34;
             using (var bb = new SolidBrush(Color.FromArgb(214, 60, 60)))
-                g.FillPolygon(bb, new[] { new Point(bx, 12), new Point(bx + 20, 12), new Point(bx + 20, 42), new Point(bx + 10, 33), new Point(bx, 42) });
+                g.FillPolygon(bb, new[] { new Point(bx, 6), new Point(bx + 18, 6), new Point(bx + 18, 30), new Point(bx + 9, 23), new Point(bx, 30) });
             using (var p = new Pen(Th.Side, 1))
                 g.DrawLine(p, 0, hdr.Height - 1, hdr.Width, hdr.Height - 1);
         };
@@ -832,6 +836,37 @@ class MainWindow : Form
             S.Save();
         }
         catch { }
+    }
+
+    public void ShotQuery(string q)
+    {
+        try
+        {
+            Select(0);
+            SetBox(q);
+            DoSearch(false, false);
+            for (int i = 0; i < 80 && cur == null; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+            for (int i = 0; i < 12; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+        }
+        catch (Exception ex) { Log.Err("shot", ex); }
+    }
+
+    public string DumpTree()
+    {
+        var sb = new System.Text.StringBuilder();
+        Dump(this, 0, sb);
+        return sb.ToString();
+    }
+
+    static void Dump(Control c, int d, System.Text.StringBuilder sb)
+    {
+        sb.Append(new string(' ', d * 2)).Append(c.GetType().Name);
+        var t = (c.Text ?? "").Replace("\r", " ").Replace("\n", " ");
+        if (t.Length > 30) t = t.Substring(0, 30);
+        sb.Append(" [").Append(t).Append("] ").Append(c.Bounds.X).Append(",").Append(c.Bounds.Y).Append(" ").Append(c.Bounds.Width).Append("x").Append(c.Bounds.Height).Append(c.Visible ? " vis" : " HIDDEN");
+        if (c.Parent != null) sb.Append(" z=").Append(c.Parent.Controls.GetChildIndex(c));
+        sb.AppendLine();
+        foreach (Control k in c.Controls) Dump(k, d + 1, sb);
     }
 
     public void ShowMain()
@@ -869,30 +904,33 @@ class MainWindow : Form
         box.BackColor = Field;
         box.ForeColor = Th.UiText;
         box.BorderStyle = BorderStyle.FixedSingle;
-        box.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        box.Margin = new Padding(0, 0, 8, 0);
         box.TextChanged += (o, e) => { if (settingText) return; liveT.Stop(); idleT.Stop(); liveT.Start(); idleT.Start(); };
         box.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DoSearch(false, true); } };
-        top.Controls.Add(box);
+        var row = new TableLayoutPanel { Dock = DockStyle.Top, Height = 50, ColumnCount = 3, RowCount = 1, Padding = new Padding(14, 10, 14, 0), BackColor = Bg };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106f));
+        row.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+        box.Dock = DockStyle.Fill;
+        row.Controls.Add(box, 0, 0);
         var go = Btn("Search", 90, (o, e) => DoSearch(false, true));
-        go.Location = new Point(524, 16);
-        go.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-        top.Controls.Add(go);
-        lblCount.Location = new Point(16, 60);
+        go.Dock = DockStyle.Fill;
+        go.Margin = new Padding(0);
+        row.Controls.Add(go, 2, 0);
+        lblCount.Location = new Point(16, 62);
         lblCount.AutoSize = true;
         lblCount.ForeColor = Dim;
         lblCount.Font = new Font("Segoe UI Semibold", 10.5f);
         top.Controls.Add(lblCount);
-        var bar = new FlowLayoutPanel { Location = new Point(300, 54), Size = new Size(190, 36), FlowDirection = FlowDirection.RightToLeft, Anchor = AnchorStyles.Top | AnchorStyles.Left, BackColor = Bg };
-        bar.Controls.Add(Btn("\u2605", 40, (o, e) => { if (cur != null) save(cur); }, "Save this word (export later as Anki or CSV)"));
-        bar.Controls.Add(Btn("\U0001F50A", 40, (o, e) => { if (cur != null) speak(cur); }, "Pronounce the word"));
-        bar.Controls.Add(Btn("A+", 44, (o, e) => Zoom(0.15), "Bigger text (Ctrl + mouse wheel)"));
-        bar.Controls.Add(Btn("A\u2212", 44, (o, e) => Zoom(-0.15), "Smaller text (Ctrl + mouse wheel)"));
         var clr = Btn("\u2715", 34, (o, e) => { SetBox(""); DoSearch(false, false); box.Focus(); }, "Clear the search box");
-        clr.Location = new Point(400, 16);
-        top.Controls.Add(clr);
+        clr.Dock = DockStyle.Fill;
+        clr.Margin = new Padding(0, 0, 6, 0);
+        row.Controls.Add(clr, 1, 0);
+        top.Controls.Add(row);
         tt.SetToolTip(go, "Search now (Enter). Results also appear while you type");
         tt.SetToolTip(box, "Type a word: results appear as you type. Enter also pronounces it");
-        top.Resize += (o, e) => { go.Left = top.Width - go.Width - 14; clr.Left = go.Left - clr.Width - 4; box.Width = Math.Max(120, clr.Left - 8 - box.Left); bar.Left = top.Width - bar.Width - 10; };
+        top.SizeChanged += (o, e) => { };
         view.Dock = DockStyle.Fill;
         view.Zoom = S.Zoom;
         view.IsSaved = h => IsSaved(h);
@@ -948,6 +986,7 @@ class MainWindow : Form
         tt.SetToolTip(plus, "New tab (Ctrl+T)");
         tabBar.Controls.Add(plus);
         tabBar.ResumeLayout(true);
+        tabBar.Visible = tabs.Count > 1 && !S.Compact;
     }
 
     void SwitchTab(int i)
@@ -1051,7 +1090,7 @@ class MainWindow : Form
     {
         bool c = S.Compact;
         side.Visible = !c;
-        tabBar.Visible = !c;
+        tabBar.Visible = !c && tabs.Count > 1;
         if (c && !compactApplied) { MinimumSize = new Size(440, 300); Size = new Size(460, 500); Select(0); }
         else if (!c && compactApplied) { MinimumSize = new Size(720, 480); Size = new Size(980, 680); }
         compactApplied = c;
