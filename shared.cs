@@ -177,8 +177,11 @@ public static class VocabStore
             Directory.CreateDirectory(Root);
             var arr = new JsonArray();
             foreach (var kv in raw.OrderBy(x => x.Value == null ? 0 : Num(x.Value, "updated")))
+            {
+                if (kv.Value == null) continue;
                 var copy = JsonNode.Parse(kv.Value.ToJsonString());
                 if (copy != null) arr.Add(copy);
+            }
             var rootObj = new JsonObject();
             rootObj["format"] = Format;
             rootObj["words"] = arr;
