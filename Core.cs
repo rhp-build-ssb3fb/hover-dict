@@ -577,13 +577,18 @@ public static class Dicts
                     Diag.Step("perf: index cache hit " + sw.ElapsedMilliseconds + " ms, entries " + Count);
                     return;
                 }
+                Diag.Step("perf: index cache miss at " + sw.ElapsedMilliseconds + " ms, file " + (File.Exists(CachePath) ? "present" : "absent") + ", fingerprint " + fp.Length + " chars");
             }
             var parts = new Dictionary<string, List<Entry>>[files.Count];
-            lock (pubLock) { pubMap = new Dictionary<string, List<Entry>>(); lastPub = 0; }
+            lock (pubLock) { pubMap = new Dictionary<string, List<Entry>>(); lastPub = 0; Count = 0; }
             // One core stays free so a keystroke never queues behind a parse.
             int dop = Math.Max(2, Math.Min(Math.Max(files.Count, 1), Math.Max(2, Environment.ProcessorCount - 1)));
             System.Threading.Tasks.Parallel.For(0, files.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = dop }, i =>
             {
+                // The parse threads sit below the window's thread, so a keystroke never waits behind a
+                // file being decompressed. Without this the window went 270 to 460 ms without pumping
+                // a message while the big files were being read.
+                try { System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.BelowNormal; } catch { }
                 var f = files[i];
                 var name = NameFor(f);
                 var part = new Dictionary<string, List<Entry>>();
@@ -645,7 +650,9 @@ public static class Dicts
         lock (pubLock)
         {
             MergeOne(pubMap, part);
-            if (sw.ElapsedMilliseconds - lastPub < 300) return;
+            // The first file to land is published at once: that is the difference between typing at
+            // 200 ms and finding nothing, and typing at 200 ms and finding a dictionary.
+            if (lastPub != 0 && sw.ElapsedMilliseconds - lastPub < 300) return;
             lastPub = sw.ElapsedMilliseconds;
             if (pubMap.Count == 0) return;
             // Only the headword map is swapped while the files are still coming in. Sorting the keys
@@ -653,7 +660,7 @@ public static class Dicts
             // publish is what made typing wait behind the loader. The full index is built once, when
             // the last file is in.
             map = pubMap;
-            Count = pubMap.Values.Sum(v => v.Count);
+            Count += part.Values.Sum(v => v.Count);
             Diag.Step("perf: partial index " + pubMap.Count + " keys at " + sw.ElapsedMilliseconds + " ms, entries " + Count);
         }
     }
