@@ -251,6 +251,17 @@ static class UiCheckRun
                     pop.DrawToBitmap(pb, new Rectangle(0, 0, pop.Width, pop.Height));
                     pb.Save(png.Replace(".png", "-popup.png"), System.Drawing.Imaging.ImageFormat.Png);
                     Diag.Step("popup shot saved " + pop.Width + "x" + pop.Height);
+                    // The same result in the meaning-only mode, so both modes are in the record.
+                    var s3 = Settings.Load();
+                    bool oldCompact = s3.PopupCompact;
+                    s3.PopupCompact = true; s3.Save();
+                    pop.Present(r, new Point(300, 300), false);
+                    for (int i = 0; i < 10; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(40); }
+                    var pb2 = new Bitmap(pop.Width, pop.Height);
+                    pop.DrawToBitmap(pb2, new Rectangle(0, 0, pop.Width, pop.Height));
+                    pb2.Save(png.Replace(".png", "-popup-compact.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    s3.PopupCompact = oldCompact; s3.Save();
+                    Diag.Step("compact popup shot saved");
                 }
                 catch (Exception ex) { Diag.Step("popup shot failed: " + ex.Message); }
             }
@@ -337,6 +348,7 @@ class Popup : Form
     public bool UserPinned;
     public Action OnOpenMain;
     public Result Cur;
+    Settings cfg = new Settings();
     public Func<string, Task> OnSearch;
     public Action<double> OnZoom;
     public Action OnSpeak;
@@ -408,6 +420,12 @@ class Popup : Form
         IBtn("A\u2212", Col(92, 104, 126), W - 234, 36, (o, e) => SetZoom(Zoom - 0.1), "Smaller text (Ctrl + wheel)");
         IBtn("\U0001F4CB", Col(52, 140, 128), W - 268, 36, (o, e) => { try { if (Cur != null && !string.IsNullOrEmpty(Cur.Word)) Clipboard.SetText(Cur.Word); } catch { } }, "Copy the word");
         IBtn("\U0001F4C4", Col(96, 116, 140), W - 302, 36, (o, e) => { try { var t = Plain(Cur); if (t != null) Clipboard.SetText(t); } catch { } }, "Copy the definition");
+        IBtn("\u21C4", Col(70, 90, 120), W - 336, 36, (o, e) =>
+        {
+            try { var s2 = Settings.Load(); s2.PopupCompact = !cfg.PopupCompact; s2.Save(); } catch (Exception ex) { Log.Err("popup-mode", ex); }
+            try { cfg = Settings.Load(); } catch { }
+            if (Cur != null) Present(Cur, Anchor, false);
+        }, "Popup mode: the whole entry, or the meaning only");
         foreach (Control hc in head.Controls)
         {
             var hb = hc as Button;
@@ -484,6 +502,7 @@ class Popup : Form
             case "A\u2212": return "aminus";
             case "\U0001F4CB": return "copyword";
             case "\U0001F4C4": return "copydef";
+            case "\u21C4": return "mode";
             case "\u2606": case "\u2605": return "star";
             default: return null;
         }
@@ -535,10 +554,31 @@ class Popup : Form
         return Math.Max(120, cw - bar - 6);
     }
 
+    // The definition text colour from the settings, when the user picked one.
+    Color Body()
+    {
+        try { if (!string.IsNullOrEmpty(cfg.PopColor)) return ColorTranslator.FromHtml(cfg.PopColor); } catch { }
+        return TextC;
+    }
+
+    static string FirstMeaning(string text)
+    {
+        foreach (var raw in (text ?? "").Split('\n'))
+        {
+            var ln = raw.Trim();
+            if (ln.Length == 0 || ln[0] == '=' || ln[0] == '"') continue;
+            if (ln[0] == '[' && ln.IndexOf(']') > 0) { ln = ln.Substring(ln.IndexOf(']') + 1).Trim(); if (ln.Length == 0) continue; }
+            return ln;
+        }
+        return "";
+    }
+
     Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
     {
         bool rtl = Util.IsArabic(t);
-        var f = new Font("Segoe UI", (float)(size * Zoom), st);
+        string fam = string.IsNullOrEmpty(cfg.PopFont) ? "Segoe UI" : cfg.PopFont;
+        double scale = cfg.PopFontScale <= 0.2 ? 1.0 : cfg.PopFontScale;
+        var f = new Font(fam, (float)(size * Zoom * scale), st);
         int w = Math.Max(80, Avail() - indent);
         var sz = TextRenderer.MeasureText(t, f, new Size(w, 0), TextFormatFlags.WordBreak | (rtl ? TextFormatFlags.RightToLeft : 0));
         var l = new Label { Text = t, Font = f, ForeColor = c, AutoSize = false, Width = w, Height = sz.Height + 6, Margin = new Padding(indent, 0, 0, 2), BackColor = Bg };
@@ -569,11 +609,11 @@ class Popup : Form
                 int c = ln.IndexOf(']');
                 flow.Controls.Add(Mk(ln.Substring(0, c + 1), 10.5f, PosC, FontStyle.Bold, 14));
                 var rest = ln.Substring(c + 1).Trim();
-                if (rest.Length > 0) { flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : TextC, FontStyle.Regular, 24)); AddTr(rest, 34); }
+                if (rest.Length > 0) { flow.Controls.Add(Mk(rest, 12f, Util.IsArabic(rest) ? TransC : Body(), FontStyle.Regular, 24)); AddTr(rest, 34); }
             }
             else if (ln[0] == '=') flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Regular, 24));
             else if (ln[0] == '"') { flow.Controls.Add(Mk(ln, 10.5f, Dim, FontStyle.Italic, 24)); AddTr(ln, 34); }
-            else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : TextC, FontStyle.Regular, 14));
+            else flow.Controls.Add(Mk(ln, 12f, Util.IsArabic(ln) ? TransC : Body(), FontStyle.Regular, 14));
         }
     }
 
@@ -638,6 +678,7 @@ class Popup : Form
     {
         Cur = r;
         Anchor = anchor;
+        try { cfg = Settings.Load(); } catch { }
         tr = r.Tr;
         if (!box.Focused) box.Text = r.Word;
         RefreshChips();
@@ -645,9 +686,29 @@ class Popup : Form
         int n = r.Offline.Count + (r.Translation != null ? 1 : 0) + r.Defs.Count;
         lblCount.Text = r.Loading ? "..." : n + (n == 1 ? " match" : " matches");
         try { lblCount.Location = new Point(Math.Max(0, W - 42 - lblCount.PreferredWidth), 9); } catch { }
+        // A lookup is written to the history in both popup modes.
+        if (!string.IsNullOrEmpty(r.Word) && n > 0) History.Add(r.Word);
         scroll.SuspendLayout();
         flow.SuspendLayout();
         foreach (Control c in flow.Controls.Cast<Control>().ToList()) { flow.Controls.Remove(c); c.Dispose(); }
+        if (cfg.PopupCompact)
+        {
+            // Meaning only: the word, its sound and the Arabic line.
+            var firstC = r.Offline.FirstOrDefault();
+            string headC = !string.IsNullOrEmpty(r.Word) ? r.Word : (firstC != null ? firstC.Head : "");
+            if (!string.IsNullOrEmpty(headC)) flow.Controls.Add(Mk(headC, 16f, HeadC, FontStyle.Bold));
+            if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic, 10.5f, Dim));
+            if (!string.IsNullOrEmpty(r.Translation)) flow.Controls.Add(Mk(r.Translation, 15f, TransC, FontStyle.Regular, 14));
+            else if (firstC != null)
+            {
+                var m = FirstMeaning(firstC.Text);
+                if (m.Length > 0) flow.Controls.Add(Mk(m, 12f, Util.IsArabic(m) ? TransC : Body()));
+            }
+            scroll.ResumeLayout(true);
+            flow.ResumeLayout(true);
+            PerformLayout();
+            return;
+        }
         if (!string.IsNullOrEmpty(r.Phonetic)) flow.Controls.Add(Mk(r.Phonetic + (r.Lemma != null ? "   (" + r.Lemma + ")" : ""), 10.5f, Dim));
         foreach (var e in r.Offline)
         {
