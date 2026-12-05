@@ -535,6 +535,15 @@ public static class Dicts
     // A first start of a fresh install has no headword index on disk yet, so a word can only be
     // found once a file has been parsed. One quiet line in the interface language says the index is
     // being built, so a slow first start reads as working rather than stuck.
+    // A card with no sense line yet: while the load is running it says the entry is still coming;
+    // once every file is in it says plainly that the installed dictionaries have nothing for it,
+    // so no card can sit on "loading" for good.
+    public static string EmptyLine(bool pending)
+    {
+        if (pending || Busy) return "loading the entry\u2026";
+        return "no definition in the installed dictionaries";
+    }
+
     public static string IndexLine()
     {
         return "Building the index\u2026 (" + BusyDone + " of " + BusyTotal + ")";
