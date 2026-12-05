@@ -182,7 +182,11 @@ class ResultView : Panel
 
     void AddLines(string text)
     {
-        foreach (var raw in text.Split('\n'))
+        var rows = text.Split('\n');
+        // A body that is nothing but a bracketed tag already shows as the pos badge on the head row.
+        var only = rows.Length == 1 ? rows[0].Trim() : null;
+        if (only != null && only.Length > 2 && only[0] == '[' && only[only.Length - 1] == ']') return;
+        foreach (var raw in rows)
         {
             var ln = raw.Trim();
             if (ln.Length == 0) continue;
