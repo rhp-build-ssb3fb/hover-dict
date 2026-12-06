@@ -5921,22 +5921,20 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     a.hover_busy = false;
     a.last_hover.clear();
     a.settings.dwell_ms = 150;
-    a.probe = Some((120, 540, "car".to_string()));
+    a.probe = None;
+    // The word lives in a second process's window, which exposes no accessibility text,
+    // so the word has to come off the screen the way it does in a PDF reader.
+    let mut target = std::process::Command::new(std::env::current_exe().unwrap_or_default())
+        .arg("--target")
+        .spawn()
+        .ok();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
     unsafe {
-        InvalidateRect(hwnd, None, false);
-    }
-    pump();
-    let mut wr = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(hwnd, &mut wr);
-        SetCursorPos(wr.left + 160, wr.top + 34 + 560);
-    }
-    unsafe {
-        SetWindowPos(hwnd, HWND_TOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
-        let _ = SetForegroundWindow(hwnd);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
         let _ = UpdateWindow(hwnd);
+        SetCursorPos(TARGET_X + 78, TARGET_Y + 60);
     }
-    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let mut shown = false;
     let hover_ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     for _ in 0..80 {
@@ -5957,6 +5955,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(60));
     }
     }));
+    if let Some(t) = target.as_mut() {
+        let _ = t.kill();
+        let _ = t.wait();
+    }
     lines.push(format!("   drop step completed {}, hover step completed {}", drop_ok.is_ok(), hover_ok.is_ok()));
     let last = crate::ocr::LAST.lock().ok().and_then(|g| {
         g.as_ref().map(|r| format!("{:?} grab {:.1} prep {:.1} read {:.1}", r.text, r.ms_grab, r.ms_prep, r.ms_ocr))
@@ -6028,6 +6030,80 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         0
     } else {
         1
+    }
+}
+
+pub const TARGET_X: i32 = 200;
+pub const TARGET_Y: i32 = 520;
+
+// A second window, in a second process, showing a word the accessibility tree cannot
+// see. The hover has to read it off the screen, which is the path a person meets in a
+// PDF reader or a game.
+pub fn run_target() {
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let cls = w!("HoverTargetWnd");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(target_proc),
+            hInstance: hinst.into(),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let h = match CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            cls,
+            w!("HoverTarget"),
+            WS_POPUP | WS_VISIBLE,
+            TARGET_X,
+            TARGET_Y,
+            420,
+            140,
+            None,
+            None,
+            hinst,
+            None,
+        ) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        if h.is_invalid() {
+            return;
+        }
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        UpdateWindow(h);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let _ = FillRect(dc, &rc, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+            let f = CreateFontW(-44, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, w!("Segoe UI"));
+            let old = SelectObject(dc, f);
+            SetBkMode(dc, TRANSPARENT);
+            let mut t: Vec<u16> = "car".encode_utf16().collect();
+            let mut r = RECT { left: 40, top: 30, right: rc.right - 10, bottom: rc.bottom - 10 };
+            DrawTextW(dc, &mut t, &mut r, DT_LEFT | DT_SINGLELINE);
+            SelectObject(dc, old);
+            let _ = DeleteObject(f);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
 
@@ -6572,6 +6648,10 @@ fn main() {
 
     #[cfg(windows)]
     {
+        if args.iter().any(|a| a == "--target") {
+            app::run_target();
+            return;
+        }
         app::run(args);
         return;
     }
