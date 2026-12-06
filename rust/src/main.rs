@@ -2234,6 +2234,9 @@ pub fn _unused(_: HWND) {}
 }
 
 #[cfg(windows)]
+mod ocr;
+
+#[cfg(windows)]
 mod hover {
 // The word under the mouse: a low level mouse hook to know when the pointer rests,
 // and UI Automation to read the word at that point out of the window underneath.
@@ -2254,6 +2257,8 @@ pub static MOVED: AtomicI64 = AtomicI64::new(0);
 pub static STARTED: AtomicBool = AtomicBool::new(false);
 
 static HOOK: Mutex<isize> = Mutex::new(0);
+// What the OCR stage did last, so the window can write it into the log.
+pub static OCRLOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
@@ -2554,6 +2559,8 @@ pub struct App {
     pub log: Vec<String>,
     pub hover_on: bool,
     pub last_hover: String,
+    // A word this build paints on the real screen, so the reader has something true to read.
+    pub probe: Option<(i32, i32, String)>,
     pub dwell_start: i64,
     pub dwell_pt: (i32, i32),
     pub hover_busy: bool,
@@ -2684,6 +2691,7 @@ impl App {
             log: Vec::new(),
             hover_on: true,
             last_hover: String::new(),
+            probe: None,
             dwell_start: 0,
             dwell_pt: (0, 0),
             hover_busy: false,
@@ -3329,7 +3337,7 @@ impl App {
     }
 
     fn page_top(&self) -> i32 {
-        self.shell + 34 + 10
+        self.shell + if self.view == View::Search { 34 } else { 0 } + 10
     }
 
     // ---- painting ----
@@ -3343,8 +3351,12 @@ impl App {
         self.shell = MENU_H + ICON_H + SEARCH_H + if show_tabs { TABS_H } else { 0 } + BOOK_H;
         self.paint_shell(&mut p, w);
 
-        let chips = self.chip_rects(&mut p, w);
-        self.chips = chips;
+        if self.view == View::Search {
+            let chips = self.chip_rects(&mut p, w);
+            self.chips = chips;
+        } else {
+            self.chips.clear();
+        }
 
         for (label, r) in self.chips.clone() {
             p.fill(r, t.card);
@@ -3359,12 +3371,16 @@ impl App {
         self.add_file_chip = RECT { left: hr - 92 - 8 - 104, top: hy, right: hr - 92 - 8, bottom: hy + 26 };
         self.add_dir_chip =
             RECT { left: hr - 92 - 8 - 104 - 8 - 116, top: hy, right: hr - 92 - 8 - 104 - 8, bottom: hy + 26 };
-        let hist_label = if self.view == View::History { "Back" } else { "History" };
-        let on_dicts = self.view == View::Dictionaries;
-        let mut chips: Vec<(RECT, &str)> = vec![(self.hist_chip, hist_label)];
-        if !on_dicts {
+        let on_search = self.view == View::Search;
+        let mut chips: Vec<(RECT, &str)> = Vec::new();
+        if on_search {
+            chips.push((self.hist_chip, "History"));
             chips.push((self.add_file_chip, "Add files..."));
             chips.push((self.add_dir_chip, "Add folder..."));
+        } else {
+            self.hist_chip = RECT::default();
+            self.add_file_chip = RECT::default();
+            self.add_dir_chip = RECT::default();
         }
         for (r, label) in chips {
             p.fill(r, t.card);
@@ -3382,6 +3398,9 @@ impl App {
             }
             View::Dictionaries | View::Settings | View::Favourites | View::Quiz => {
                 self.paint_pages(&mut p, w, h);
+        if let Some((bx, by, ref txt)) = self.probe {
+            p.text_at(txt, bx, by, 34.0, 600, false, t.text, false);
+        }
                 self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
                 return;
             }
@@ -4070,7 +4089,7 @@ fn hover_tick() {
         if (x - a.dwell_pt.0).abs() > 4 || (y - a.dwell_pt.1).abs() > 4 {
             a.dwell_pt = (x, y);
             a.dwell_start = now;
-            if a.show_popup && now - a.popup_shown_at > 400 {
+            if a.show_popup && a.settings.panel == 0 && now - a.popup_shown_at > 400 {
                 ShowWindow(a.popup, SW_HIDE);
                 a.show_popup = false;
                 a.last_hover.clear();
@@ -4086,8 +4105,35 @@ fn hover_tick() {
         }
         a.hover_busy = true;
         let hwnd_raw = a.hwnd.0 as isize;
+        let ocr_on = a.settings.ocr;
+        let avoid = a.popup_rect;
+        let lang = LANGS[a.settings.lang as usize % 7].to_string();
         std::thread::spawn(move || {
-            let word = crate::hover::word_at(x, y).unwrap_or_default();
+            let mut word = crate::hover::word_at(x, y).unwrap_or_default();
+            if word.is_empty() && ocr_on {
+                let tag = match lang.as_str() {
+                    "Arabic" => "ar",
+                    "English" => "en-US",
+                    "French" => "fr",
+                    "Spanish" => "es",
+                    "German" => "de",
+                    "Turkish" => "tr",
+                    "Russian" => "ru",
+                    _ => "en-US",
+                };
+                let r = crate::ocr::word_at(x, y, avoid, &[tag, "en-US", "ar"]);
+                if !r.text.is_empty() {
+                    word = r.text;
+                }
+                let mut log = crate::hover::OCRLOG.lock().unwrap();
+                log.push(format!(
+                    "ocr stages: grab {:.1} ms, prep {:.1} ms, ocr {:.1} ms",
+                    r.ms_grab, r.ms_prep, r.ms_ocr
+                ));
+                for l in r.log.iter() {
+                    log.push(l.clone());
+                }
+            }
             let b = word.into_bytes();
             let n = b.len();
             let ptr = Box::into_raw(b.into_boxed_slice()) as *mut u8;
@@ -5511,6 +5557,42 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 render(a, w, h, shot);
                 a.show_popup = false;
                 a.note(&format!("hoverlive: dwell end to popup filled {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0));
+            }
+            "hoverocr" => {
+                a.query = word.clone();
+                a.run_search(w);
+                // The word goes on the real screen first, then comes back the way a hover
+                // reads it: pixels off the desktop, then the reader.
+                a.probe = Some((120, 300, "HoverDict".to_string()));
+                let hw = a.hwnd;
+                SetWindowPos(hw, HWND_TOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
+                let _ = ShowWindow(hw, SW_SHOW);
+                let _ = InvalidateRect(hw, None, true);
+                let _ = UpdateWindow(hw);
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let r = crate::ocr::word_at(150, 316, RECT::default(), &["en-US", "ar"]);
+                a.note(&format!(
+                    "hoverocr: grab {:.1} ms, prep {:.1} ms, read {:.1} ms, total {:.1} ms",
+                    r.ms_grab,
+                    r.ms_prep,
+                    r.ms_ocr,
+                    r.ms_grab + r.ms_prep + r.ms_ocr
+                ));
+                a.note(&format!("hoverocr: the reader returned {:?}", r.text));
+                for l in r.log.iter() {
+                    a.note(l);
+                }
+                a.build_popup(&word);
+                a.popup_rect = RECT { left: 470, top: 300, right: 470 + a.popup_w, bottom: 300 + a.popup_h };
+                a.show_popup = true;
+                a.note(&format!(
+                    "hoverocr: panel mode {} of 3 (auto, click, pin), popup {}x{}",
+                    a.settings.panel, a.popup_w, a.popup_h
+                ));
+                render(a, w, h, shot);
+                a.show_popup = false;
+                a.probe = None;
+                let _ = ShowWindow(hw, SW_HIDE);
             }
             "startup" => {
                 a.query = word.clone();
