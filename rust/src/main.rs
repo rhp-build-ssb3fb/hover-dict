@@ -8872,6 +8872,28 @@ pub fn run(args: Vec<String>) {
             }
         }
         let app = app();
+        // The window has to fit the work area, not the whole screen: sized to the screen its
+        // last rows sit behind the taskbar, and the status bar at the bottom is then invisible.
+        let (mut win_w, mut win_h) = (app.settings.width, app.settings.height);
+        {
+            let mut work = RECT::default();
+            let ok = unsafe {
+                SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some(&mut work as *mut _ as *mut core::ffi::c_void),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+            };
+            if ok.is_ok() {
+                let aw = work.right - work.left;
+                let ah = work.bottom - work.top;
+                if aw > 300 && ah > 300 {
+                    win_w = win_w.min(aw - 16);
+                    win_h = win_h.min(ah - 16);
+                }
+            }
+        }
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("HoverDictRust"),
@@ -8879,8 +8901,8 @@ pub fn run(args: Vec<String>) {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            app.settings.width,
-            app.settings.height,
+            win_w,
+            win_h,
             None,
             None,
             hinst,
