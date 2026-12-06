@@ -173,6 +173,16 @@ jobs:
           Get-Content "$PWD\shots\rust-big-warm.txt"
           Get-ChildItem run-big | Format-Table Name, Length
 
+
+      - name: Attach the exe to the rust release
+        shell: pwsh
+        run: |
+          Copy-Item rust\target\release\HoverDict.exe HoverDict-rust.exe -Force
+          Get-Item HoverDict-rust.exe | Format-Table Name, Length
+          gh release upload rust HoverDict-rust.exe --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
