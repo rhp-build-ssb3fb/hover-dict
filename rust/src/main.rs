@@ -6530,6 +6530,78 @@ fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
     (shown, took, a.popup_word.clone())
 }
 
+// The tray icon: right-click for show, hover on or off, and exit.
+const WM_TRAY: u32 = WM_APP + 9;
+
+fn tray_add(hwnd: HWND) {
+    use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD};
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            ..Default::default()
+        };
+        let tip: Vec<u16> = "HoverDict".encode_utf16().collect();
+        for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
+            nid.szTip[i] = *c;
+        }
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn tray_remove(hwnd: HWND) {
+    use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIM_DELETE};
+    unsafe {
+        let nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            ..Default::default()
+        };
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+fn tray_menu(hwnd: HWND, a: &mut App) {
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let menu = CreatePopupMenu().unwrap_or_default();
+        if menu.is_invalid() {
+            return;
+        }
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Show HoverDict"));
+        let hover_label = if a.settings.hover { "Hover: on" } else { "Hover: off" };
+        let lw = crate::ui::wide(hover_label);
+        let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(lw.as_ptr()));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Exit"));
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, None);
+        let _ = DestroyMenu(menu);
+        match cmd.0 {
+            1 => {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            2 => {
+                a.settings.hover = !a.settings.hover;
+                store::save_settings(&a.dir, &a.settings);
+                a.status = if a.settings.hover { "hover on".into() } else { "hover off".into() };
+                InvalidateRect(hwnd, None, false);
+            }
+            3 => {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let a = unsafe { app() };
     let mut lines: Vec<String> = Vec::new();
@@ -7230,7 +7302,21 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_DESTROY => {
+            tray_remove(hwnd);
             PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            let a = app();
+            let ev = lp.0 as u32;
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            } else if ev == WM_RBUTTONUP {
+                tray_menu(hwnd, a);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -7332,6 +7418,7 @@ pub fn run(args: Vec<String>) {
             return;
         }
         ShowWindow(hwnd, SW_SHOW);
+        tray_add(hwnd);
         UpdateWindow(hwnd);
         // Files and folders can be dropped on the window: they are read where they sit.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
