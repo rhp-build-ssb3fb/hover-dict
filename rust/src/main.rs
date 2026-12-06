@@ -1347,6 +1347,7 @@ impl Painter {
                 return *h;
             }
         }
+        let face = wide(&crate::style::face());
         let h = unsafe {
             CreateFontW(
                 -key.0,
@@ -1362,7 +1363,7 @@ impl Painter {
                 CLIP_DEFAULT_PRECIS.0 as u32,
                 CLEARTYPE_QUALITY.0 as u32,
                 DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
-                PCWSTR(wide("Segoe UI").as_ptr()),
+                PCWSTR(face.as_ptr()),
             )
         };
         self.fonts.push((key.0, weight, italic, h));
@@ -1738,6 +1739,256 @@ pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
 }
 
 #[cfg(windows)]
+mod style {
+// Stylesheets: a global one and one per dictionary, in the data folder's styles directory.
+// They reload when the file changes, and anything unknown in them is ignored.
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+use windows::Win32::Foundation::COLORREF;
+
+#[derive(Clone, Default)]
+pub struct Style {
+    pub color: Option<u32>,
+    pub bg: Option<u32>,
+    pub face: Option<String>,
+    pub size: Option<f32>,
+    pub weight: Option<i32>,
+    pub line: Option<f32>,
+    pub sense: Option<i32>,
+    pub stamp: Option<SystemTime>,
+}
+
+static GLOBAL: Mutex<Option<Style>> = Mutex::new(None);
+static CACHE: Mutex<Vec<(String, Style)>> = Mutex::new(Vec::new());
+static FACE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn dir_of(data: &Path) -> PathBuf {
+    data.join("styles")
+}
+
+// The folder and a commented sample, so the keys are discoverable without documentation.
+pub fn ensure(data: &Path) {
+    let d = dir_of(data);
+    let _ = std::fs::create_dir_all(&d);
+    let g = d.join("global.css");
+    if !g.exists() {
+        let sample = "/* HoverDict stylesheet. It reloads when you save it.\n   Keys: color, background, font-family, font-size, font-weight,\n   line-height, sense-spacing. Anything else is ignored.\n\ncolor: #d8dee9;\nbackground: #1e2128;\nfont-family: Segoe UI;\nfont-size: 10;\nfont-weight: 400;\nline-height: 1.0;\nsense-spacing: 0;\n*/\n";
+        let _ = std::fs::write(&g, sample);
+    }
+}
+
+fn parse(t: &str) -> Style {
+    let mut s = Style::default();
+    for decl in t.split([';', '\n']) {
+        let d = decl.trim();
+        if d.is_empty() || d.starts_with("/*") || d.starts_with('*') || d.starts_with('#') || d.starts_with('@') {
+            continue;
+        }
+        let (k, v) = match d.split_once(':') {
+            Some(x) => x,
+            None => continue,
+        };
+        let k = k.trim().to_lowercase();
+        let v = v.trim().trim_matches('"').trim_matches('\'').to_string();
+        if v.is_empty() {
+            continue;
+        }
+        match k.as_str() {
+            "color" | "text-color" | "text" => s.color = Some(rgb(&v)),
+            "background" | "background-color" => s.bg = Some(rgb(&v)),
+            "font-family" | "font" => s.face = Some(v),
+            "font-size" | "size" => s.size = v.trim_end_matches("pt").trim_end_matches("px").trim().parse().ok(),
+            "font-weight" | "weight" => {
+                s.weight = v.parse().ok().or_else(|| match v.to_lowercase().as_str() {
+                    "bold" => Some(700),
+                    "normal" => Some(400),
+                    _ => None,
+                })
+            }
+            "line-height" | "line" => {
+                s.line = v.trim_end_matches('%').trim().parse::<f32>().ok().map(|x| if x > 5.0 { x / 100.0 } else { x })
+            }
+            "sense-spacing" | "sense" | "spacing" => s.sense = v.trim_end_matches("px").trim().parse().ok(),
+            _ => {}
+        }
+    }
+    s
+}
+
+// #rrggbb or #rgb, plus the few colour names people type by hand.
+fn rgb(v: &str) -> u32 {
+    let v = v.trim();
+    if let Some(h) = v.strip_prefix('#') {
+        let h = h.trim();
+        let n = |x: &str| u8::from_str_radix(x, 16).unwrap_or(0);
+        if h.len() == 3 {
+            let r = n(&h[0..1]) as u32 * 17;
+            let g = n(&h[1..2]) as u32 * 17;
+            let b = n(&h[2..3]) as u32 * 17;
+            return r | (g << 8) | (b << 16);
+        }
+        if h.len() >= 6 {
+            let r = n(&h[0..2]) as u32;
+            let g = n(&h[2..4]) as u32;
+            let b = n(&h[4..6]) as u32;
+            return r | (g << 8) | (b << 16);
+        }
+    }
+    match v.to_lowercase().as_str() {
+        "white" => 0x00FF_FFFF,
+        "black" => 0x0000_0000,
+        "gray" | "grey" => 0x0080_8080,
+        "red" => 0x0000_00FF,
+        "green" => 0x0000_8000,
+        "blue" => 0x00FF_0000,
+        "yellow" => 0x0000_FFFF,
+        _ => 0x00C0_C0C0,
+    }
+}
+
+fn load(p: &Path) -> Option<Style> {
+    let m = std::fs::metadata(p).ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    let t = std::fs::read_to_string(p).ok()?;
+    let mut s = parse(&t);
+    s.stamp = m.modified().ok();
+    Some(s)
+}
+
+// The global sheet, re-read whenever the file changes.
+pub fn global(data: &Path) -> Style {
+    let p = dir_of(data).join("global.css");
+    let now = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
+    let mut g = match GLOBAL.lock() {
+        Ok(x) => x,
+        Err(_) => return Style::default(),
+    };
+    let stale = match (g.as_ref(), now) {
+        (Some(s), Some(m)) => s.stamp != Some(m),
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if stale {
+        *g = load(&p);
+    }
+    let s = g.clone().unwrap_or_default();
+    if let Some(f) = s.face.clone() {
+        if let Ok(mut x) = FACE.lock() {
+            *x = Some(f);
+        }
+    }
+    s
+}
+
+// The dictionary's own sheet: styles/<its title>.css, matched on the entry's source line.
+pub fn per_dict(data: &Path, sources: &[String]) -> Style {
+    let mut out = Style::default();
+    if sources.is_empty() {
+        return out;
+    }
+    let mut cache = match CACHE.lock() {
+        Ok(x) => x,
+        Err(_) => return out,
+    };
+    for src in sources {
+        let key = src.to_lowercase().replace(' ', "-");
+        let p = dir_of(data).join(format!("{}.css", key));
+        let now = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
+        let fresh = match cache.iter().find(|(k, _)| k == &key) {
+            Some((_, s)) => now.is_some() && s.stamp == now,
+            None => false,
+        };
+        if !fresh {
+            cache.retain(|(k, _)| k != &key);
+            if let Some(s) = load(&p) {
+                cache.push((key.clone(), s));
+            }
+        }
+        if let Some((_, s)) = cache.iter().find(|(k, _)| k == &key) {
+            merge(&mut out, s);
+        }
+    }
+    out
+}
+
+fn merge(into: &mut Style, from: &Style) {
+    if from.color.is_some() {
+        into.color = from.color;
+    }
+    if from.bg.is_some() {
+        into.bg = from.bg;
+    }
+    if from.face.is_some() {
+        into.face = from.face.clone();
+    }
+    if from.size.is_some() {
+        into.size = from.size;
+    }
+    if from.weight.is_some() {
+        into.weight = from.weight;
+    }
+    if from.line.is_some() {
+        into.line = from.line;
+    }
+    if from.sense.is_some() {
+        into.sense = from.sense;
+    }
+}
+
+pub fn for_entry(data: &Path, sources: Vec<String>) -> Style {
+    let mut s = global(data);
+    let d = per_dict(data, &sources);
+    merge(&mut s, &d);
+    if let Some(f) = s.face.clone() {
+        if let Ok(mut x) = FACE.lock() {
+            *x = Some(f);
+        }
+    }
+    s
+}
+
+pub fn bg(data: &Path) -> Option<COLORREF> {
+    global(data).bg.map(COLORREF)
+}
+
+pub fn face() -> String {
+    match FACE.lock() {
+        Ok(x) => x.clone().unwrap_or_else(|| "Segoe UI".to_string()),
+        Err(_) => "Segoe UI".to_string(),
+    }
+}
+
+// Colour, size, weight, line height and sense spacing, applied to a built page.
+pub fn apply(page: &mut [crate::ui::Para], st: &Style) {
+    for item in page.iter_mut() {
+        if let Some(l) = st.line {
+            item.gap = ((item.gap as f32) * l).round() as i32;
+        }
+        if let Some(k) = st.sense {
+            if item.kind == crate::ui::Kind::Row {
+                item.gap += k;
+            }
+        }
+        for r in item.runs.iter_mut() {
+            if let Some(c) = st.color {
+                if r.color == crate::ui::DARK.text || r.color == crate::ui::DARK.dim {
+                    r.color = COLORREF(c);
+                }
+            }
+            if let Some(z) = st.size {
+                r.pt *= z / 10.0;
+            }
+            if let Some(w) = st.weight {
+                r.weight = w;
+            }
+        }
+    }
+}
+}
+
 mod store {
 // Portable state: settings, the lookup history, and the shared saved-word file the
 // other dictionary apps on this machine already use.
@@ -2682,6 +2933,7 @@ const CMD_PAGE_HISTORY: u16 = 1054;
 const CMD_PAGE_DICTS: u16 = 1055;
 const CMD_PAGE_SETTINGS: u16 = 1056;
 const CMD_ADD_FOLDER: u16 = 1061;
+const CMD_REMOVE_FOLDER: u16 = 1075;
 const CMD_ADD_FILES: u16 = 1062;
 const CMD_SAVE_WORD: u16 = 1063;
 const CMD_SPEAK: u16 = 1064;
@@ -2856,6 +3108,7 @@ fn measure<T>(f: impl FnOnce(&mut Painter) -> T) -> T {
 
 impl App {
     fn new(dir: PathBuf) -> App {
+        crate::style::ensure(&dir);
         let settings = store::load_settings(&dir);
         let pins = settings.pins.clone();
         App {
@@ -3296,6 +3549,12 @@ impl App {
             Some(e) => ui::page(e, usize::MAX, &DARK),
             None => Vec::new(),
         };
+        // A stylesheet, if one is there: the global one first, then the dictionary's own.
+        let st = crate::style::for_entry(
+            &self.dir,
+            self.entry.as_ref().map(|e| e.sources.clone()).unwrap_or_default(),
+        );
+        crate::style::apply(&mut self.page, &st);
         // Zoom is the reader's own setting: it scales the entry text, never the chrome.
         let z = self.settings.zoom;
         if (z - 1.0).abs() > 0.001 {
@@ -3688,7 +3947,8 @@ impl App {
         let t0 = std::time::Instant::now();
         let mut p = Painter::new(hdc);
         let t = &DARK;
-        p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+        let page_bg = crate::style::bg(&self.dir).unwrap_or(t.bg);
+        p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, page_bg);
         let show_tabs = self.tabs.len() > 1 && w >= 380;
         self.icons_h = if w >= ICON_MIN_W { ICON_H } else { 0 };
         self.shell = MENU_H + self.icons_h + SEARCH_H + if show_tabs { TABS_H } else { 0 } + BOOK_H;
@@ -3801,7 +4061,8 @@ impl App {
     fn paint_popup(&mut self, hdc: HDC, x: i32, y: i32, w: i32, h: i32) {
         let mut p = Painter::new(hdc);
         let t = &DARK;
-        p.fill(RECT { left: x, top: y, right: x + w, bottom: y + h }, t.card);
+        let card = crate::style::bg(&self.dir).unwrap_or(t.card);
+        p.fill(RECT { left: x, top: y, right: x + w, bottom: y + h }, card);
         p.hline(x, x + w, y, t.sep);
         p.hline(x, x + w, y + h - 1, t.sep);
         p.vline(x, y, y + h, t.sep);
@@ -3847,6 +4108,8 @@ impl App {
         let t_lookup = t_mark.elapsed().as_secs_f64() * 1000.0;
         t_mark = std::time::Instant::now();
         self.popup_page = ui::page(&entry, 3, &DARK);
+        let pst = crate::style::for_entry(&self.dir, entry.sources.clone());
+        crate::style::apply(&mut self.popup_page, &pst);
         // One zoom value for the whole program: the card follows it like the page does.
         let pz = self.settings.zoom;
         if (pz - 1.0).abs() > 0.001 {
@@ -4880,6 +5143,8 @@ impl App {
             };
             rows.push((name, kind, human, folder, read));
         }
+        // Grouped by folder: the page reads as folders, each with its own files.
+        rows.sort_by(|a, b| a.3.cmp(&b.3).then(a.0.cmp(&b.0)));
         self.dict_rows = rows;
         self.where_lines = folder_report(&self.dir);
     }
@@ -5088,6 +5353,25 @@ impl App {
                 let n = self.idx.as_ref().map(|i| i.n).unwrap_or(0);
                 let sub = format!("{} files, {} entries", self.dict_rows.len(), n);
                 y = self.page_title(p, y, "Dictionaries", &sub);
+                // Every folder it reads, with how many files each one gave.
+                let mut folders: Vec<(String, usize)> = Vec::new();
+                for r in self.dict_rows.iter() {
+                    match folders.iter_mut().find(|(f, _)| f == &r.3) {
+                        Some((_, c)) => *c += 1,
+                        None => folders.push((r.3.clone(), 1)),
+                    }
+                }
+                folders.sort();
+                if !folders.is_empty() {
+                    let txt = folders
+                        .iter()
+                        .map(|(f, c)| format!("{} ({})", crate::app::short_folder(f), c))
+                        .collect::<Vec<_>>()
+                        .join("    ");
+                    let line = self.fit(p, &format!("{} folders: {}", folders.len(), txt), 9.0, w - PAD * 2);
+                    p.text_at(&line, PAD, y, 9.0, 400, false, t.dim, false);
+                    y += 15;
+                }
                 let folder_w = (w - PAD * 2 - 510).max(120);
                 let cols = [("File", 280), ("Type", 90), ("Size", 80), ("Read", 150), ("Folder", (w - PAD * 2 - 600).max(90))];
                 let src = self.dict_rows.clone();
@@ -5112,6 +5396,7 @@ impl App {
                         (CMD_ADD_FOLDER, "Choose folder...", true),
                         (CMD_ADD_FILES, "Add dictionary...", true),
                         (CMD_REMOVE_DICT, "Remove selected", has_sel),
+                        (CMD_REMOVE_FOLDER, "Remove folder", has_sel),
                         (CMD_OPEN_DICT_DIR, "Open folder", true),
                         (CMD_RELOAD_DICTS, "Reload", true),
                     ],
@@ -5374,6 +5659,21 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
         CMD_ADD_FOLDER => {
             if let Some(folder) = pick_folder(hwnd) {
                 add_extra(&folder);
+                a.reindex();
+            }
+        }
+        CMD_REMOVE_FOLDER => {
+            // Take the folder of the selected row out of the list; the other folders stay.
+            let folder = a.dict_sel.and_then(|i| a.dict_rows.get(i).map(|r| r.3.clone()));
+            if let Some(f) = folder {
+                let gone = crate::app::dictpaths::remove_extra(std::path::Path::new(&f));
+                a.status = if gone {
+                    format!("removed the folder {}", f)
+                } else {
+                    format!("{} is not one of the added folders", f)
+                };
+                a.dict_rows.clear();
+                a.where_lines.clear();
                 a.reindex();
             }
         }
@@ -5684,6 +5984,42 @@ pub fn read_extra() -> Vec<PathBuf> {
         }
     }
     v
+}
+
+// Take one path out of the added list and leave every other one in place.
+pub fn remove_extra(p: &std::path::Path) -> bool {
+    let s = p.to_string_lossy().to_string();
+    let mut removed = false;
+    if let Some(f) = extra_list_path() {
+        if let Ok(t) = std::fs::read_to_string(&f) {
+            let mut out = String::new();
+            for line in t.lines() {
+                let l = line.trim();
+                if l.is_empty() {
+                    continue;
+                }
+                let same = l.eq_ignore_ascii_case(&s)
+                    || l.trim_end_matches(['\\', '/']) == s.trim_end_matches(['\\', '/']);
+                if same {
+                    removed = true;
+                    continue;
+                }
+                out.push_str(l);
+                out.push('\n');
+            }
+            let _ = std::fs::write(&f, out);
+        }
+    }
+    removed
+}
+
+// The last two parts of a path, so a folder line stays readable.
+pub fn short_folder(f: &str) -> String {
+    let parts: Vec<&str> = f.split(['\\', '/']).filter(|x| !x.is_empty()).collect();
+    if parts.len() <= 2 {
+        return f.to_string();
+    }
+    format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
 }
 
 pub fn add_extra(p: &std::path::Path) {
