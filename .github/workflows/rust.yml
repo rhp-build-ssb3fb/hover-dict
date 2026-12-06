@@ -184,16 +184,3 @@ jobs:
             shots/rust-*.err.txt
             shots/rust-*.out.txt
           if-no-files-found: warn
-
-      - name: Publish the pictures and the exe
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release view rust >/dev/null 2>&1 || gh release create rust --title "Rust build" --notes "The Rust version of the dictionary: automatic screenshots and timings from the latest build. The exe is the portable one, no runtime needed."
-          for f in shots/rust-*.png shots/rust-*.txt shots/selftest-*.png shots/selftest.txt; do if [ -e "$f" ]; then gh release upload rust "$f" --clobber; fi; done
-          cp rust/target/release/HoverDict.exe HoverDict-rust.exe
-          gh release upload rust HoverDict-rust.exe --clobber
-          echo published
