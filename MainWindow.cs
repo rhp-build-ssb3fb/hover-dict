@@ -118,31 +118,6 @@ class ResultView : Panel
         Resize += (o, e) => { if (cur != null && Math.Abs(lastW - Width) > 25) Render(cur); };
     }
 
-
-    // Every card used to build its own GDI+ font for each label, then measure every line again to
-    // fit the card. On a keystroke that is dozens of fonts and dozens of measurements for the same
-    // handful of shapes and words, so keep one font per shape and one width per line.
-    static readonly Dictionary<string, Font> fontCache = new Dictionary<string, Font>();
-    static Font F(string family, float size, FontStyle st)
-    {
-        string k = family + "|" + size.ToString("0.###") + "|" + ((int)st).ToString();
-        Font f;
-        if (!fontCache.TryGetValue(k, out f) || f == null) { f = new Font(family, size, st); fontCache[k] = f; }
-        return f;
-    }
-    static readonly Dictionary<string, int> widthCache = new Dictionary<string, int>();
-    static int TW(string text, Font f)
-    {
-        if (string.IsNullOrEmpty(text) || f == null) return 0;
-        string k = f.Name + "|" + f.SizeInPoints.ToString("0.###") + "|" + ((int)f.Style).ToString() + "|" + text;
-        int w;
-        if (widthCache.TryGetValue(k, out w)) return w;
-        w = TextRenderer.MeasureText(text, f).Width;
-        if (widthCache.Count > 20000) widthCache.Clear();
-        widthCache[k] = w;
-        return w;
-    }
-
     void Wheel(object o, MouseEventArgs e)
     {
         if ((ModifierKeys & Keys.Control) != 0 && OnCtrlWheel != null) OnCtrlWheel(e.Delta);
@@ -151,7 +126,7 @@ class ResultView : Panel
     Label Mk(string t, float size, Color c, FontStyle st = FontStyle.Regular, int indent = 0)
     {
         bool rtl = Util.MostlyArabic(t);
-        var f = F("Segoe UI", (float)(size * Zoom), st);
+        var f = new Font("Segoe UI", (float)(size * Zoom), st);
         int w = cw - indent;
         // A maximum width plus AutoSize is the only shape that reliably wraps a long line inside
         // the card. A fixed-width label drew the line once and cut it at the card edge.
@@ -203,13 +178,13 @@ class ResultView : Panel
     Control HeadRow(string head, string text)
     {
         var row = new Panel { Width = cw, Height = (int)(30 * Math.Max(1.0, Zoom)), BackColor = lbg, Margin = new Padding(0, 0, 0, 1) };
-        var l = new Label { Text = head, Font = F("Segoe UI", (float)(14f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 4), BackColor = lbg };
+        var l = new Label { Text = head, Font = new Font("Segoe UI", (float)(14f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 4), BackColor = lbg };
         l.MouseWheel += Wheel;
         row.Controls.Add(l);
         var pos = FirstPos(text);
         if (pos.Length > 0)
         {
-            var pf = F("Segoe UI", (float)(9f * Zoom), FontStyle.Regular);
+            var pf = new Font("Segoe UI", (float)(9f * Zoom), FontStyle.Regular);
             var psz = TextRenderer.MeasureText(pos, pf);
             var pl = new Label { Text = pos, Font = pf, ForeColor = Th.UiText, BackColor = PosC, AutoSize = false, Size = new Size(psz.Width + 16, psz.Height + 6), TextAlign = ContentAlignment.MiddleCenter };
             pl.Location = new Point(Math.Max(0, cw - pl.Width), 6);
@@ -221,12 +196,12 @@ class ResultView : Panel
     Control ActionRow(string head, string text)
     {
         var row = new Panel { Width = cw, Height = 32, BackColor = lbg, Margin = new Padding(0, 0, 0, 0) };
-        var sp = new Button { Text = "\U0001F50A", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(40, 170, 200), BackColor = lbg, Font = F("Segoe UI Emoji", 11f, FontStyle.Regular), Location = new Point(Math.Max(0, cw - 78), 2), TabStop = false };
+        var sp = new Button { Text = "\U0001F50A", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(40, 170, 200), BackColor = lbg, Font = new Font("Segoe UI Emoji", 11f), Location = new Point(Math.Max(0, cw - 78), 2), TabStop = false };
         sp.FlatAppearance.BorderSize = 0;
         sp.Click += (o, e) => { if (OnSpeakWord != null) OnSpeakWord(head); };
         rtt.SetToolTip(sp, "Pronounce this word");
         bool saved = IsSaved != null && IsSaved(head);
-        var st = new Button { Text = saved ? "\u2605" : "\u2606", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = saved ? Color.FromArgb(255, 200, 87) : Dim, BackColor = lbg, Font = F("Segoe UI Emoji", 11f, FontStyle.Regular), Location = new Point(Math.Max(0, cw - 40), 2), TabStop = false };
+        var st = new Button { Text = saved ? "\u2605" : "\u2606", Size = new Size(36, 32), FlatStyle = FlatStyle.Flat, ForeColor = saved ? Color.FromArgb(255, 200, 87) : Dim, BackColor = lbg, Font = new Font("Segoe UI Emoji", 11f), Location = new Point(Math.Max(0, cw - 40), 2), TabStop = false };
         st.FlatAppearance.BorderSize = 0;
         st.Click += (o, e) => { if (OnSaveWord != null) OnSaveWord(head, FirstMeaning(text)); st.Text = "\u2605"; st.ForeColor = Color.FromArgb(255, 200, 87); };
         rtt.SetToolTip(st, "Save this word to favourites");
@@ -278,7 +253,7 @@ class ResultView : Panel
             var lb = c as Label;
             if (lb != null && !string.IsNullOrEmpty(lb.Text))
             {
-                int n = TW(lb.Text, lb.Font) + lb.Margin.Left + lb.Margin.Right;
+                int n = TextRenderer.MeasureText(lb.Text, lb.Font).Width + lb.Margin.Left + lb.Margin.Right;
                 if (n > natural) natural = n;
                 continue;
             }
@@ -289,7 +264,7 @@ class ResultView : Panel
             {
                 int fromRight = row.Width - k.Left;
                 var kl = k as Label;
-                int textW = kl != null && !string.IsNullOrEmpty(kl.Text) ? TW(kl.Text, kl.Font) : k.Width;
+                int textW = kl != null && !string.IsNullOrEmpty(kl.Text) ? TextRenderer.MeasureText(kl.Text, kl.Font).Width : k.Width;
                 if (fromRight < textW + 60) { if (fromRight > tailNeed) tailNeed = fromRight; }
                 else if (k.Left + textW > leftNeed) leftNeed = k.Left + textW;
             }
@@ -686,19 +661,19 @@ class ResultView : Panel
     Control HeadLine(CardModel m)
     {
         var row = new Panel { Width = cw, Height = (int)(32 * Math.Max(1.0, Zoom)), BackColor = lbg, Margin = new Padding(0, 0, 0, 2) };
-        var h = new Label { Text = m.Head, Font = F("Segoe UI", (float)(15f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 2), BackColor = lbg };
+        var h = new Label { Text = m.Head, Font = new Font("Segoe UI", (float)(15f * Zoom), FontStyle.Bold), ForeColor = HeadC, AutoSize = true, Location = new Point(0, 2), BackColor = lbg };
         h.MouseWheel += Wheel;
         row.Controls.Add(h);
         if (!string.IsNullOrEmpty(m.Phonetic))
         {
-            var p = new Label { Text = m.Phonetic, Font = F("Segoe UI", (float)(10.5f * Zoom), FontStyle.Regular), ForeColor = Dim, AutoSize = true, Location = new Point(h.Width + 10, 8), BackColor = lbg };
+            var p = new Label { Text = m.Phonetic, Font = new Font("Segoe UI", (float)(10.5f * Zoom)), ForeColor = Dim, AutoSize = true, Location = new Point(h.Width + 10, 8), BackColor = lbg };
             p.MouseWheel += Wheel;
             row.Controls.Add(p);
         }
         var pos = m.Senses.Select(x => x.Pos).FirstOrDefault(x => !string.IsNullOrEmpty(x));
         if (!string.IsNullOrEmpty(pos))
         {
-            var pf = F("Segoe UI", (float)(9f * Zoom), FontStyle.Regular);
+            var pf = new Font("Segoe UI", (float)(9f * Zoom));
             var psz = TextRenderer.MeasureText(pos, pf);
             var pl = new Label { Text = pos, Font = pf, ForeColor = Th.UiText, BackColor = PosC, AutoSize = false, Size = new Size(psz.Width + 14, psz.Height + 4), TextAlign = ContentAlignment.MiddleCenter };
             pl.Location = new Point(Math.Max(0, cw - pl.Width), 6);
@@ -828,9 +803,14 @@ class ResultView : Panel
                 else
                 {
                     var card = NewCard();
+                    // Each control added to a live card made the card lay itself out again; on a
+                    // keystroke that is a dozen layouts per card. Build the whole card first, then
+                    // lay it out once.
+                    card.SuspendLayout();
                     host = card; cw = W - 30; lbg = Th.Card;
                     CardControls(card, m);
                     FitCard(card);
+                    card.ResumeLayout(true);
                     host = flow; cw = W; lbg = Th.Bg;
                     flow.Controls.Add(card);
                 }
@@ -1190,7 +1170,7 @@ class MainWindow : Form
     readonly CheckBox cbTr = new CheckBox();
     readonly TextBox box = new TextBox();
     readonly Label lblCount = new Label();
-    // The long "still loading" sentence gets its own line only while it has something to say.
+    // The long "still loading" sentence gets a line of its own only while it has something to say.
     readonly Label lblStatus = new Label();
     readonly ResultView view = new ResultView();
     readonly ListView lv = new ListView();
