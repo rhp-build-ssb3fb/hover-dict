@@ -2476,7 +2476,7 @@ impl App {
 
     fn layout_history(&mut self, width: i32) {
         let mut rows: Vec<(String, RECT, RECT)> = Vec::new();
-        let mut y = self.page_top() + 24;
+        let mut y = self.page_top() + 52;
         let right = width - PAD;
         for h in self.hist.iter().skip(self.hist_off).take(80) {
             let r = RECT { left: PAD, top: y, right, bottom: y + 26 };
@@ -2490,7 +2490,7 @@ impl App {
     fn paint_history(&mut self, p: &mut Painter, w: i32, h: i32) {
         let t = &DARK;
         let right = w - PAD;
-        let top = self.page_top();
+        let top = self.page_top() + 24;
         p.text_at("WORD", PAD, top, 9.5, 700, false, t.dim, false);
         p.text_at("LAST LOOKED UP", PAD + 300, top, 9.5, 700, false, t.dim, false);
         p.text_at("TIMES", PAD + 440, top, 9.5, 700, false, t.dim, false);
@@ -3352,7 +3352,13 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
             "chrome" => {
                 a.query.clear();
                 a.run_search(w);
+                a.note(&format!("chrome: welcome blocks {} height {}", a.page.len(), a.page_h));
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
+                a.note("chrome: dumped before render");
                 render(a, w, h, shot);
+                a.note("chrome: rendered");
             }
             "results" | "design" | "pages" | "mdx" => {
                 a.query = word.clone();
@@ -3552,4 +3558,4 @@ pub fn print_entry(e: &model::Entry) {
         }
     }
     println!("  src: {}", e.sources.join(" · "));
-}
+            }
