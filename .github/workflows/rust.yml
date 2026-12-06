@@ -82,6 +82,8 @@ jobs:
           Shot "hoverlive" "$PWD\shots\rust-hover2.png"    "$PWD\shots\rust-hover2.txt"
           Shot "hoverlive" "$PWD\shots\rust-hover3.png"    "$PWD\shots\rust-hover3.txt"
           Shot "history"   "$PWD\shots\rust-history.png"   "$PWD\shots\rust-history.txt"
+          Shot "menu"      "$PWD\shots\rust-menu.png"      "$PWD\shots\rust-menu.txt"
+          Shot "tabs"      "$PWD\shots\rust-tabs.png"      "$PWD\shots\rust-tabs.txt"
 
       - name: Timing, keystroke to first result
         shell: pwsh
