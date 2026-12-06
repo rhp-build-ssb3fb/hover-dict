@@ -44,13 +44,9 @@ jobs:
           New-Item -ItemType Directory -Force shots | Out-Null
           $exe = (Resolve-Path run\HoverDict.exe).Path
           function Shot($phase, $png, $dump) {
-            $err = "$dump.err.txt"
-            $out = "$dump.out.txt"
-            $p = Start-Process -FilePath $exe -ArgumentList @("--phase", $phase, "--screenshot", $png, "--ui-dump", $dump) -PassThru -NoNewWindow -RedirectStandardError $err -RedirectStandardOutput $out
+            $p = Start-Process -FilePath $exe -ArgumentList @("--phase", $phase, "--screenshot", $png, "--ui-dump", $dump) -PassThru -NoNewWindow
             if (-not $p.WaitForExit(120000)) { $p.Kill(); "phase $phase TIMED OUT" }
             "phase $phase exit=$($p.ExitCode)"
-            if (Test-Path $err) { "stderr $phase:"; Get-Content $err }
-            if (Test-Path $out) { "stdout $phase:"; Get-Content $out }
             if (Test-Path $dump) { Get-Content $dump }
           }
           Shot "chrome"    "$PWD\shots\rust-chrome.png"    "$PWD\shots\rust-chrome.txt"
