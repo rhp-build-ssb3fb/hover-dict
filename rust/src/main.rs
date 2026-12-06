@@ -3390,6 +3390,11 @@ impl App {
         let top = self.page_top();
         p.hline(PAD, w - PAD, top - 6, t.sep);
 
+        // A word the check can read back: drawn here, read by the same reader the hover uses.
+        if let Some((bx, by, ref txt)) = self.probe {
+            p.text_at(txt, bx, by, 34.0, 600, false, t.text, false);
+        }
+
         match self.view {
             View::History => {
                 self.paint_history(&mut p, w, h);
@@ -3398,9 +3403,6 @@ impl App {
             }
             View::Dictionaries | View::Settings | View::Favourites | View::Quiz => {
                 self.paint_pages(&mut p, w, h);
-        if let Some((bx, by, ref txt)) = self.probe {
-            p.text_at(txt, bx, by, 34.0, 600, false, t.text, false);
-        }
                 self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
                 return;
             }
@@ -5561,38 +5563,41 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
             "hoverocr" => {
                 a.query = word.clone();
                 a.run_search(w);
-                // The word goes on the real screen first, then comes back the way a hover
-                // reads it: pixels off the desktop, then the reader.
-                a.probe = Some((120, 300, "HoverDict".to_string()));
-                let hw = a.hwnd;
-                SetWindowPos(hw, HWND_TOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
-                let _ = ShowWindow(hw, SW_SHOW);
-                let _ = InvalidateRect(hw, None, true);
-                let _ = UpdateWindow(hw);
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                let r = crate::ocr::word_at(150, 316, RECT::default(), &["en-US", "ar"]);
-                a.note(&format!(
-                    "hoverocr: grab {:.1} ms, prep {:.1} ms, read {:.1} ms, total {:.1} ms",
-                    r.ms_grab,
-                    r.ms_prep,
-                    r.ms_ocr,
-                    r.ms_grab + r.ms_prep + r.ms_ocr
-                ));
-                a.note(&format!("hoverocr: the reader returned {:?}", r.text));
-                for l in r.log.iter() {
-                    a.note(l);
-                }
+                a.probe = Some((120, 296, "HoverDict".to_string()));
                 a.build_popup(&word);
                 a.popup_rect = RECT { left: 470, top: 300, right: 470 + a.popup_w, bottom: 300 + a.popup_h };
                 a.show_popup = true;
-                a.note(&format!(
-                    "hoverocr: panel mode {} of 3 (auto, click, pin), popup {}x{}",
-                    a.settings.panel, a.popup_w, a.popup_h
-                ));
-                render(a, w, h, shot);
+                let mut r = None;
+                if let Some(sf) = Surface::new(w, h) {
+                    a.offscreen = true;
+                    a.paint(sf.dc, w, h);
+                    a.offscreen = false;
+                    let _ = sf.save(shot);
+                    // The reader runs on the very pixels this build drew, so the word it
+                    // returns can be checked against the word on the page.
+                    r = Some(crate::ocr::read_pixels(sf.pixels(), w, h, 200, 316, 0, 0, a.popup_rect, &["en-US", "ar"]));
+                }
                 a.show_popup = false;
                 a.probe = None;
-                let _ = ShowWindow(hw, SW_HIDE);
+                if let Some(r) = r {
+                    a.note(&format!(
+                        "hoverocr: prep {:.1} ms, read {:.1} ms, total {:.1} ms",
+                        r.ms_prep,
+                        r.ms_ocr,
+                        r.ms_prep + r.ms_ocr
+                    ));
+                    a.note(&format!("hoverocr: the reader returned {:?} for the word on the page", r.text));
+                    for l in r.log.iter() {
+                        a.note(l);
+                    }
+                }
+                // And the grab stage on the real desktop: pixels straight off the screen.
+                let g = crate::ocr::word_at(150, 316, RECT::default(), &["en-US", "ar"]);
+                a.note(&format!(
+                    "hoverocr: screen grab {:.1} ms, prep {:.1} ms, read {:.1} ms, text {:?}",
+                    g.ms_grab, g.ms_prep, g.ms_ocr, g.text
+                ));
+                a.note(&format!("hoverocr: panel mode {} of 3 (auto, click, pin)", a.settings.panel));
             }
             "startup" => {
                 a.query = word.clone();
