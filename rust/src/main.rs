@@ -3293,6 +3293,10 @@ impl App {
         for p in read_extra() {
             if p.is_file() {
                 files.push(p);
+            } else if p.is_dir() {
+                // A dropped folder is a folder of dictionaries: walk it, or the drop registers
+                // a path that is never read.
+                files.extend(dict_files(&[p]));
             }
         }
         files.sort();
