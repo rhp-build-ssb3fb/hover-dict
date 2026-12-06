@@ -3806,6 +3806,70 @@ unsafe fn edit_text(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..got as usize])
 }
 
+// A drop, taken in place: the file or folder is registered where it sits and read from there.
+fn take_drop(hwnd: HWND, hd: windows::Win32::UI::Shell::HDROP) {
+    let a = unsafe { app() };
+    let mut added = 0;
+    let mut refused: Vec<String> = Vec::new();
+    let n = unsafe { windows::Win32::UI::Shell::DragQueryFileW(hd, 0xFFFFFFFF, None) };
+    for i in 0..n {
+        let len = unsafe { windows::Win32::UI::Shell::DragQueryFileW(hd, i, None) };
+        let mut buf = vec![0u16; (len + 1) as usize];
+        unsafe {
+            windows::Win32::UI::Shell::DragQueryFileW(hd, i, Some(&mut buf));
+        }
+        let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        if path.is_dir() || is_dict_ext(&path) {
+            add_extra(&path);
+            added += 1;
+        } else {
+            refused.push(path.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default());
+        }
+    }
+    unsafe {
+        windows::Win32::UI::Shell::DragFinish(hd);
+    }
+    let was_building = a.building;
+    if added > 0 {
+        a.reindex();
+        a.dict_rows.clear();
+        a.dict_table();
+    }
+    let re = format!("building was {} before reindex, now {}", was_building, a.building);
+    a.status = if refused.is_empty() {
+        match added {
+            0 => format!("nothing was dropped; {}", re),
+            1 => format!("added 1 dictionary, read from where it sits; {}", re),
+            k => format!("added {} dictionaries, read from where they sit; {}", k, re),
+        }
+    } else if added == 0 {
+        format!(
+            "{} is not a dictionary this build reads: use .mdx, .ifo, .dsl, .dz, .xdxf or .tsv",
+            refused.join(", ")
+        )
+    } else {
+        format!(
+            "added {}, refused {}: use .mdx, .ifo, .dsl, .dz, .xdxf or .tsv; {}",
+            added,
+            refused.join(", "),
+            re
+        )
+    };
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+}
+
+// The search box takes drops too, and hands them to the window.
+unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DROPFILES {
+        let parent = GetParent(hwnd).unwrap_or_default();
+        let _ = PostMessageW(parent, WM_DROPFILES, wp, lp);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
@@ -3830,6 +3894,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Err(_) => return LRESULT(0),
             };
             a.edit = e;
+            windows::Win32::UI::Shell::DragAcceptFiles(e, true);
+            SetWindowLongPtrW(e, GWLP_WNDPROC, edit_proc as usize as isize);
             let f = CreateFontW(
                 -20,
                 0,
@@ -4149,52 +4215,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_DROPFILES => {
-            let hd = windows::Win32::UI::Shell::HDROP(wp.0 as *mut std::ffi::c_void);
-            let a = app();
-            let mut rc = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rc);
-            let n = windows::Win32::UI::Shell::DragQueryFileW(hd, 0xFFFFFFFF, None);
-            let mut added = 0;
-            let mut refused: Vec<String> = Vec::new();
-            for i in 0..n {
-                let len = windows::Win32::UI::Shell::DragQueryFileW(hd, i, None);
-                let mut buf = vec![0u16; (len + 1) as usize];
-                windows::Win32::UI::Shell::DragQueryFileW(hd, i, Some(&mut buf));
-                let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-                if path.is_dir() || is_dict_ext(&path) {
-                    add_extra(&path);
-                    added += 1;
-                } else {
-                    refused.push(path.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default());
-                }
-            }
-            windows::Win32::UI::Shell::DragFinish(hd);
-            let was_building = a.building;
-            if added > 0 {
-                a.reindex();
-                a.dict_rows.clear();
-                a.dict_table();
-            }
-            let re = format!("building was {} before reindex, now {}", was_building, a.building);
-            a.status = if refused.is_empty() {
-                match added {
-                    0 => "nothing was dropped".to_string(),
-                    1 => format!("added 1 dictionary, read from where it sits; {}", re),
-                    k => format!("added {} dictionaries, read from where they sit; {}", k, re),
-                }
-            } else if added == 0 {
-                format!(
-                    "{} is not a dictionary this build reads: use .mdx, .ifo, .dsl, .dz, .xdxf or .tsv",
-                    refused.join(", ")
-                )
-            } else {
-                format!(
-                    "added {}, refused {}: use .mdx, .ifo, .dsl, .dz, .xdxf or .tsv",
-                    added,
-                    refused.join(", ")
-                )
-            };
-            InvalidateRect(hwnd, None, false);
+            take_drop(hwnd, windows::Win32::UI::Shell::HDROP(wp.0 as *mut std::ffi::c_void));
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -5821,10 +5842,17 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(60));
     }
+    let last = crate::ocr::LAST.lock().ok().and_then(|g| {
+        g.as_ref().map(|r| format!("{:?} grab {:.1} prep {:.1} read {:.1}", r.text, r.ms_grab, r.ms_prep, r.ms_ocr))
+    });
+    let ocrlog: Vec<String> = crate::hover::OCRLOG.lock().map(|g| g.clone()).unwrap_or_default();
     lines.push(format!(
-        "7 hover: popup {} at {}, word {:?}",
-        shown, a.show_popup, a.popup_word
+        "7 hover: popup {} at {}, word {:?}, reader {:?}",
+        shown, a.show_popup, a.popup_word, last
     ));
+    for l in ocrlog.iter().take(6) {
+        lines.push(format!("   stage: {}", l));
+    }
     if shown {
         let shot = out.join("selftest-hover.png");
         let ok = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
