@@ -38,6 +38,26 @@ jobs:
           Copy-Item rust\target\release\HoverDict.exe run\HoverDict.exe
           python rust\scripts\make_fixture.py run\dicts
 
+      - name: Dictionaries in the Downloads folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force run-dl | Out-Null
+          Copy-Item rust\target\release\HoverDict.exe run-dl\HoverDict.exe
+          $dl = Join-Path $env:USERPROFILE "Downloads\hdict-fixture"
+          New-Item -ItemType Directory -Force $dl | Out-Null
+          python rust\scripts\make_fixture.py $dl
+          Get-ChildItem $dl | Format-Table Name, Length
+          $exe = (Resolve-Path run-dl\HoverDict.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "startup", "--screenshot", "$PWD\shots\rust-downloads.png", "--ui-dump", "$PWD\shots\rust-downloads.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          "downloads exit=$($p.ExitCode)"
+          Get-Content "$PWD\shots\rust-downloads.txt"
+          $line = Select-String -Path "$PWD\shots\rust-downloads.txt" -Pattern 'index built: files (\d+) entries (\d+)'
+          if (-not $line) { throw "no index build line in the Downloads run" }
+          $entries = [int]$line.Matches[0].Groups[2].Value
+          "downloads: entries $entries"
+          if ($entries -lt 1) { throw "the Downloads folder scan found no dictionaries" }
+
       - name: UI check
         shell: pwsh
         run: |
