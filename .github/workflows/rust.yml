@@ -171,21 +171,6 @@ jobs:
           Get-Content "$PWD\shots\rust-big-warm.txt"
           Get-ChildItem run-big | Format-Table Name, Length
 
-      - name: Shots branch
-        if: always()
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP "shotsrepo"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Set-Location $dir
-          git init -q
-          git config user.name "ci"
-          git config user.email "ci@users.noreply.github.com"
-          Copy-Item -Recurse -Force "$env:GITHUB_WORKSPACE\shots\*" .
-          git add -A
-          git commit -q -m "ci shots $env:GITHUB_SHA"
-          git push -f "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git" HEAD:ci-shots
-
       - name: Upload
         if: always()
         uses: actions/upload-artifact@v4
@@ -196,6 +181,7 @@ jobs:
             shots/rust-*.txt
             shots/selftest-*.png
             shots/selftest.txt
+            rust/target/release/HoverDict.exe
             shots/rust-*.err.txt
             shots/rust-*.out.txt
           if-no-files-found: warn
