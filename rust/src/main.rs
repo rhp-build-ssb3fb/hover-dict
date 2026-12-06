@@ -4169,16 +4169,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             windows::Win32::UI::Shell::DragFinish(hd);
+            let was_building = a.building;
             if added > 0 {
                 a.reindex();
                 a.dict_rows.clear();
                 a.dict_table();
             }
+            let re = format!("building was {} before reindex, now {}", was_building, a.building);
             a.status = if refused.is_empty() {
                 match added {
                     0 => "nothing was dropped".to_string(),
-                    1 => "added 1 dictionary, read from where it sits".to_string(),
-                    k => format!("added {} dictionaries, read from where they sit", k),
+                    1 => format!("added 1 dictionary, read from where it sits; {}", re),
+                    k => format!("added {} dictionaries, read from where they sit; {}", k, re),
                 }
             } else if added == 0 {
                 format!(
@@ -5795,6 +5797,12 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let _ = GetWindowRect(hwnd, &mut wr);
         SetCursorPos(wr.left + 160, wr.top + 34 + 560);
     }
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = UpdateWindow(hwnd);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
     let mut shown = false;
     for _ in 0..80 {
         // Keep the dwell anchored on the pointer, so the "moved away" rule never fires
