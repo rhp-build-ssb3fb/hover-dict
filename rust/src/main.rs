@@ -2862,12 +2862,12 @@ const SEARCH_H: i32 = 64;
 
 // The menu bar, drawn in the window like the .NET menu strip. An id of 0 is a separator,
 // and the third field says whether the item is live in this build yet.
-pub const MENUS: [(&str, &[(u16, &str, bool)]); 5] = [
+pub const MENUS: [(&str, &[(u16, &str, bool)]); 6] = [
     ("File", &[
         (CMD_NEW_TAB, "New tab", true),
         (CMD_CLOSE_TAB, "Close tab", true),
         (0, "", false),
-        (CMD_EXPORT_SAVED, "Export saved words to CSV...", false),
+        (CMD_EXPORT_SAVED, "Export saved words to CSV...", true),
         (CMD_IMPORT_LIST, "Import a word list...", false),
         (0, "", false),
         (CMD_EXIT, "Exit", true),
@@ -2895,6 +2895,14 @@ pub const MENUS: [(&str, &[(u16, &str, bool)]); 5] = [
         (CMD_OPEN_DICT_DIR, "Open the dictionaries folder", true),
         (CMD_RELOAD_DICTS, "Reload dictionaries", true),
         (CMD_PACKS, "Dictionary packs...", false),
+    ]),
+    ("Globe", &[
+        (CMD_GLOBE_WIKTIONARY, "Wiktionary", true),
+        (CMD_GLOBE_TRANSLATE, "Translate to Arabic", true),
+        (CMD_GLOBE_IMAGES, "Images", true),
+        (CMD_GLOBE_FORVO, "Forvo pronunciations", true),
+        (CMD_GLOBE_YOUGLISH, "YouGlish in sentences", true),
+        (CMD_GLOBE_MW, "Merriam-Webster", true),
     ]),
     ("Help", &[
         (CMD_ABOUT, "About HoverDict", true),
@@ -2936,6 +2944,12 @@ const CMD_ADD_FOLDER: u16 = 1061;
 const CMD_REMOVE_FOLDER: u16 = 1075;
 const CMD_ADD_FILES: u16 = 1062;
 const CMD_SAVE_WORD: u16 = 1063;
+const CMD_GLOBE_WIKTIONARY: u16 = 1081;
+const CMD_GLOBE_TRANSLATE: u16 = 1082;
+const CMD_GLOBE_IMAGES: u16 = 1083;
+const CMD_GLOBE_FORVO: u16 = 1084;
+const CMD_GLOBE_YOUGLISH: u16 = 1085;
+const CMD_GLOBE_MW: u16 = 1086;
 const CMD_SPEAK: u16 = 1064;
 const CMD_WEB: u16 = 1065;
 const CMD_MENU_ALL: u16 = 1066;
@@ -4392,6 +4406,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_KEYDOWN => {
             let vk = wp.0 as u16;
             let a = app();
+            // Popup zoom keys: + and - change the size, 0 puts it back, and the card follows.
+            if a.show_popup {
+                let plus = vk == VK_ADD.0 || vk == 0xBB || vk == 0x6B;
+                let minus = vk == VK_SUBTRACT.0 || vk == 0xBD || vk == 0x6D;
+                let zero = vk == 0x30 || vk == VK_NUMPAD0.0;
+                if plus || minus || zero {
+                    let nz = if zero {
+                        1.0
+                    } else if plus {
+                        a.settings.zoom + 0.1
+                    } else {
+                        a.settings.zoom - 0.1
+                    };
+                    let nz = ((nz * 10.0).round() / 10.0).clamp(0.6, 2.0);
+                    if (nz - a.settings.zoom).abs() > 0.001 {
+                        a.set_zoom(nz, hwnd);
+                        let wd = a.popup_word.clone();
+                        a.build_popup(&wd);
+                        let r = a.popup_rect;
+                        unsafe {
+                            SetWindowPos(a.popup, HWND_TOPMOST, r.left, r.top, a.popup_w, a.popup_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                            InvalidateRect(a.popup, None, true);
+                            let _ = UpdateWindow(a.popup);
+                        }
+                        a.popup_rect = RECT {
+                            left: r.left,
+                            top: r.top,
+                            right: r.left + a.popup_w,
+                            bottom: r.top + a.popup_h,
+                        };
+                        a.status = format!("popup zoom {:.2}", nz);
+                    }
+                    return LRESULT(0);
+                }
+            }
             if vk == VK_ESCAPE.0 {
                 ShowWindow(a.popup, SW_HIDE);
                 a.show_popup = false;
@@ -5717,6 +5766,54 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                 a.status = "copying to the clipboard is not built yet".into();
             }
         }
+        CMD_GLOBE_WIKTIONARY | CMD_GLOBE_TRANSLATE | CMD_GLOBE_IMAGES | CMD_GLOBE_FORVO | CMD_GLOBE_YOUGLISH | CMD_GLOBE_MW => {
+            // The globe menu: the word in hand, looked up on the web.
+            let w = if !a.popup_word.trim().is_empty() {
+                a.popup_word.trim().to_string()
+            } else {
+                a.query.trim().to_string()
+            };
+            if w.is_empty() {
+                a.status = "type or hover a word first".into();
+            } else {
+                let u = w.replace(' ', "+");
+                let url = match id {
+                    CMD_GLOBE_WIKTIONARY => format!("https://en.wiktionary.org/wiki/{}", u),
+                    CMD_GLOBE_TRANSLATE => format!("https://translate.google.com/?sl=en&tl=ar&text={}", u),
+                    CMD_GLOBE_IMAGES => format!("https://www.google.com/search?tbm=isch&q={}", u),
+                    CMD_GLOBE_FORVO => format!("https://forvo.com/word/{}", u),
+                    CMD_GLOBE_YOUGLISH => format!("https://youglish.com/pronounce/{}/english", u),
+                    _ => format!("https://www.merriam-webster.com/dictionary/{}", u),
+                };
+                let _ = std::process::Command::new("rundll32.exe")
+                    .arg("url.dll,FileProtocolHandler")
+                    .arg(&url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                a.status = format!("opened {}", url);
+            }
+        }
+        CMD_EXPORT_SAVED => {
+            // Every word it has looked up, with its count and whether it is memorised.
+            let mut out = String::from("word,times,last_looked_up,memorised\n");
+            for h in a.hist.iter() {
+                let mem = a.hist_mem.contains(&h.word.to_lowercase());
+                out.push_str(&format!(
+                    "\"{}\",{},\"{}\",{}\n",
+                    h.word.replace('"', "\"\""),
+                    h.count,
+                    age_text(h.last),
+                    if mem { "yes" } else { "no" }
+                ));
+            }
+            let path = a.dir.join("saved-words.csv");
+            a.status = match std::fs::write(&path, out) {
+                Ok(_) => format!("exported {} words to {}", a.hist.len(), path.to_string_lossy()),
+                Err(e) => format!("could not write {}: {}", path.to_string_lossy(), e),
+            };
+        }
         CMD_ABOUT => {
             let n = a.idx.as_ref().map(|i| i.n).unwrap_or(0);
             let body = format!(
@@ -5817,7 +5914,7 @@ fn build_menu(hwnd: HWND) {
         let _ = AppendMenuW(file, MF_STRING, CMD_NEW_TAB as usize, w!("New tab\tCtrl+T"));
         let _ = AppendMenuW(file, MF_STRING, CMD_CLOSE_TAB as usize, w!("Close tab\tCtrl+W"));
         let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(file, MF_STRING | MF_GRAYED, CMD_EXPORT_SAVED as usize, w!("Export saved words to CSV..."));
+        let _ = AppendMenuW(file, MF_STRING, CMD_EXPORT_SAVED as usize, w!("Export saved words to CSV..."));
         let _ = AppendMenuW(file, MF_STRING | MF_GRAYED, CMD_IMPORT_LIST as usize, w!("Import a word list..."));
         let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(file, MF_STRING, CMD_EXIT as usize, w!("Exit"));
@@ -7158,6 +7255,14 @@ pub fn run(args: Vec<String>) {
             ..Default::default()
         };
         RegisterClassW(&pc);
+        // One window per session: a second launch raises the first instead of starting again.
+        if let Ok(open) = FindWindowW(w!("HoverDictRust"), PCWSTR::null()) {
+            if !open.is_invalid() {
+                let _ = ShowWindow(open, SW_RESTORE);
+                let _ = SetForegroundWindow(open);
+                return;
+            }
+        }
         let app = app();
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
