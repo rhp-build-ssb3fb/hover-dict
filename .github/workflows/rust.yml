@@ -1,0 +1,141 @@
+name: rust
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust/**'
+      - '.github/workflows/rust.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Build
+        working-directory: rust
+        shell: pwsh
+        run: |
+          cargo build --release
+          Get-Item target\release\HoverDict.exe | Format-Table Name, Length
+
+      - name: Run folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force run\dicts | Out-Null
+          Copy-Item rust\target\release\HoverDict.exe run\HoverDict.exe
+          python rust\scripts\make_fixture.py run\dicts
+
+      - name: UI check
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $exe = (Resolve-Path run\HoverDict.exe).Path
+          function Shot($phase, $png, $dump) {
+            $p = Start-Process -FilePath $exe -ArgumentList @("--phase", $phase, "--screenshot", $png, "--ui-dump", $dump) -PassThru -NoNewWindow
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); "phase $phase TIMED OUT" }
+            "phase $phase exit=$($p.ExitCode)"
+            if (Test-Path $dump) { Get-Content $dump }
+          }
+          Shot "chrome"    "$PWD\shots\rust-chrome.png"    "$PWD\shots\rust-chrome.txt"
+          Shot "results"   "$PWD\shots\rust-page.png"      "$PWD\shots\rust-page.txt"
+          Shot "narrow"    "$PWD\shots\rust-narrow.png"    "$PWD\shots\rust-narrow.txt"
+          Shot "popup"     "$PWD\shots\rust-popup.png"     "$PWD\shots\rust-popup.txt"
+          Shot "hoverlive" "$PWD\shots\rust-hover.png"     "$PWD\shots\rust-hover.txt"
+
+      - name: Timing, keystroke to first result
+        shell: pwsh
+        run: |
+          $env:HOVERDICT_WORD = "carburetor"
+          $exe = (Resolve-Path run\HoverDict.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "perf", "--screenshot", "$PWD\shots\rust-perf.png", "--ui-dump", "$PWD\shots\rust-perf.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(120000)) { $p.Kill() }
+          "perf exit=$($p.ExitCode)"
+          Get-Content "$PWD\shots\rust-perf.txt"
+
+      - name: Cold start, index built from the files
+        shell: pwsh
+        run: |
+          Remove-Item run\index.hdi -Force -ErrorAction SilentlyContinue
+          $env:HOVERDICT_COLD = "1"
+          $exe = (Resolve-Path run\HoverDict.exe).Path
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "startup", "--screenshot", "$PWD\shots\rust-startup-cold.png", "--ui-dump", "$PWD\shots\rust-startup-cold.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          $sw.Stop()
+          "cold exit=$($p.ExitCode) wall=$($sw.ElapsedMilliseconds) ms"
+          Remove-Item Env:\HOVERDICT_COLD
+          Get-Content "$PWD\shots\rust-startup-cold.txt"
+
+      - name: Warm start, index read from disk
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path run\HoverDict.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "startup", "--screenshot", "$PWD\shots\rust-startup-warm.png", "--ui-dump", "$PWD\shots\rust-startup-warm.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          "warm exit=$($p.ExitCode)"
+          Get-Content "$PWD\shots\rust-startup-warm.txt"
+
+      - name: Dictionary loading, one file straight in
+        shell: pwsh
+        run: |
+          $env:HOVERDICT_MDX = (Resolve-Path run\dicts\fixture-a.mdx).Path
+          $env:HOVERDICT_WORD = "harbourlight"
+          $exe = (Resolve-Path run\HoverDict.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "mdx", "--screenshot", "$PWD\shots\rust-mdx.png", "--ui-dump", "$PWD\shots\rust-mdx.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(120000)) { $p.Kill() }
+          "mdx exit=$($p.ExitCode)"
+          Get-Content "$PWD\shots\rust-mdx.txt"
+
+      - name: Scale, a dictionary the size of a real one
+        shell: pwsh
+        run: |
+          python rust\scripts\make_fixture.py big 64000
+          New-Item -ItemType Directory -Force run-big\dicts | Out-Null
+          Copy-Item rust\target\release\HoverDict.exe run-big\HoverDict.exe
+          Copy-Item big\big.mdx run-big\dicts\big.mdx
+          $exe = (Resolve-Path run-big\HoverDict.exe).Path
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "startup", "--screenshot", "$PWD\shots\rust-big-cold.png", "--ui-dump", "$PWD\shots\rust-big-cold.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          "big cold exit=$($p.ExitCode)"
+          Get-Content "$PWD\shots\rust-big-cold.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "startup", "--screenshot", "$PWD\shots\rust-big-warm.png", "--ui-dump", "$PWD\shots\rust-big-warm.txt") -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill() }
+          "big warm exit=$($p.ExitCode)"
+          Get-Content "$PWD\shots\rust-big-warm.txt"
+          Get-ChildItem run-big | Format-Table Name, Length
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-check
+          path: |
+            shots/rust-*.png
+            shots/rust-*.txt
+          if-no-files-found: warn
+
+      - name: Publish the pictures and the exe
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view rust >/dev/null 2>&1 || gh release create rust --title "Rust build" --notes "The Rust version of the dictionary: automatic screenshots and timings from the latest build. The exe is the portable one, no runtime needed."
+          for f in shots/rust-*.png shots/rust-*.txt; do if [ -e "$f" ]; then gh release upload rust "$f" --clobber; fi; done
+          cp rust/target/release/HoverDict.exe HoverDict-rust.exe
+          gh release upload rust HoverDict-rust.exe --clobber
+          echo published
