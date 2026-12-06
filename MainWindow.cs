@@ -1194,6 +1194,9 @@ class MainWindow : Form
     readonly Dictionary<string, Result> recentQ = new Dictionary<string, Result>(StringComparer.OrdinalIgnoreCase);
     int recentQAt;
     long keystrokeAt;
+    // How long the last complete search took. When it is fast, drawing the index-only cards first
+    // and then throwing them away to draw the real ones is work nobody ever sees.
+    long lastFullMs = -1;
     public int Drawn;
     public int PendingCards;
     public string CountLine { get { return lblCount.Text; } }
@@ -2347,6 +2350,7 @@ class MainWindow : Form
                 MsFirstCard = Environment.TickCount64 - keystrokeAt;
                 MsFull = MsFirstCard;
                 SearchDone = true;
+                lastFullMs = MsFirstCard;
                 Diag.Step("perf: search '" + w + "' from memory, first card " + MsFirstCard + " ms, cards " + nc);
                 if (live) return;
                 if (nc > 0) History.Add(w);
@@ -2354,8 +2358,11 @@ class MainWindow : Form
             }
         }
         // The first cards come from the index alone, before the full lookup has finished: he sees
-        // something on the keystroke, not after it.
-        if (!OldSearch)
+        // something on the keystroke, not after it. When the last search came back inside 40 ms the
+        // cards are drawn twice for no gain - the index-only ones appear and are replaced almost at
+        // once - so a fast source goes straight to the real cards.
+        bool skipQuick = !Dicts.Busy && lastFullMs >= 0 && lastFullMs <= 40;
+        if (!OldSearch && !skipQuick)
         {
             try
             {
@@ -2395,6 +2402,7 @@ class MainWindow : Form
         Diag.Step("perf: search '" + w + "' live=" + live + " old=" + OldSearch + " lookup " + msLook + " ms, related " + msRelated
             + " ms, render " + (swSearch.ElapsedMilliseconds - msBeforeRender) + " ms, cards " + n
             + ", first card " + MsFirstCard + " ms, total " + swSearch.ElapsedMilliseconds + " ms");
+        lastFullMs = swSearch.ElapsedMilliseconds;
         lblCount.Text = n + (n == 1 ? " match" : " matches");
         RefreshStar();
         if (live) return;
