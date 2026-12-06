@@ -180,6 +180,9 @@ jobs:
           Copy-Item rust\target\release\HoverDict.exe HoverDict-rust.exe -Force
           Get-Item HoverDict-rust.exe | Format-Table Name, Length
           gh release upload rust HoverDict-rust.exe --clobber
+          # The pictures go up as release assets too, so a person can look at them with a
+          # plain download instead of digging them out of a log.
+          Get-ChildItem shots\selftest-*.png, shots\rust-menu.png -ErrorAction SilentlyContinue | ForEach-Object { gh release upload rust $_.FullName --clobber }
         env:
           GH_TOKEN: ${{ github.token }}
 
