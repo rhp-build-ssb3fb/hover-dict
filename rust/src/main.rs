@@ -1493,7 +1493,7 @@ impl Painter {
 
     // A sense and its Arabic on one line: the English from the left, the Arabic
     // against the right edge, so a translation always reads with its own sense.
-    fn pair_split(&mut self, runs: &[Run], w: i32, gap: i32) -> Option<(i32, i32)> {
+    pub fn pair_split(&mut self, runs: &[Run], w: i32, gap: i32) -> Option<(i32, i32)> {
         if runs.len() < 2 {
             return None;
         }
@@ -3056,6 +3056,11 @@ pub struct App {
     pub add_file_chip: RECT,
     pub scanning: bool,
     pub icon_rects: Vec<(u16, RECT)>,
+    // Every word drawn on the entry page and where it sits, in page space. Hovering inside
+    // the dictionary picks the word from here instead of reading the screen.
+    pub words: Vec<(String, RECT)>,
+    pub local_pt: (i32, i32),
+    pub local_since: i64,
     // The bar's height this paint: zero when the window is too narrow for it.
     pub icons_h: i32,
     // Icon names, shown as a tip after a short dwell.
@@ -3199,6 +3204,9 @@ impl App {
             add_file_chip: RECT::default(),
             scanning: false,
             icon_rects: Vec::new(),
+            words: Vec::new(),
+            local_pt: (0, 0),
+            local_since: 0,
             icons_h: ICON_H,
             icon_tips: Vec::new(),
             hover_icon: None,
@@ -3659,6 +3667,65 @@ impl App {
         }
         self.page_h = measure(|p| self.measure_blocks(p, col));
         self.chips = measure(|p| self.chip_rects(p, width));
+        self.words = self.word_boxes(width);
+    }
+
+    // Where each word on the page sits, in page space: y counted from the top of the page
+    // before any scrolling. Built once per page from the same geometry the paint uses, so a
+    // pointer inside the dictionary lands on the word that was drawn under it.
+    fn word_boxes(&mut self, width: i32) -> Vec<(String, RECT)> {
+        let col = (width - PAD * 2).max(160);
+        let z = self.settings.zoom;
+        let page = self.page.clone();
+        let mut out: Vec<(String, RECT)> = Vec::new();
+        measure(|p| {
+            let mut y = 0;
+            for item in page.iter() {
+                y += item.gap;
+                if item.kind == Kind::Rule {
+                    y += 11;
+                    continue;
+                }
+                if item.kind == Kind::Row {
+                    let mut cx = PAD + item.indent;
+                    let mut hh = 0;
+                    for (i, r) in item.runs.iter().enumerate() {
+                        if i > 0 {
+                            cx += 10;
+                        }
+                        let rw = p.measure_run(r);
+                        let (_, th) = p.measure_text(&r.s, r.pt, r.weight, r.italic);
+                        if th > hh {
+                            hh = th;
+                        }
+                        words_in(p, r, cx, y, rw, false, &mut out);
+                        cx += rw;
+                    }
+                    y += hh.max(p.px(20.0 * z));
+                    continue;
+                }
+                if item.kind == Kind::Pair {
+                    let ww = col - item.indent;
+                    if let Some((rw, lw)) = p.pair_split(&item.runs, ww, 16) {
+                        if !item.runs.is_empty() {
+                            words_in(p, &item.runs[0], PAD + item.indent, y, lw, false, &mut out);
+                            let last = &item.runs[item.runs.len() - 1];
+                            words_in(p, last, PAD + item.indent + ww - rw - 4, y, rw + 4, true, &mut out);
+                        }
+                    }
+                    y += p.measure_pair(&item.runs, ww, 16);
+                    continue;
+                }
+                let x = PAD + item.indent;
+                let ww = col - item.indent;
+                for r in item.runs.iter() {
+                    let hh = p.measure_para(r, ww, item.rtl);
+                    words_in(p, r, x, y, ww, item.rtl, &mut out);
+                    y += hh;
+                }
+            }
+        });
+        out
     }
 
     fn measure_blocks(&mut self, p: &mut Painter, col: i32) -> i32 {
@@ -5277,6 +5344,13 @@ fn hover_tick() {
         if !a.hover_on && !force { return; }
         let (x, y) = crate::hover::cursor();
         let now = crate::hover::now_ms();
+        // A pointer inside our own page picks the word it is on from the words we drew: no
+        // screen read, no worker. The popup is our window too, so a pointer over it is left
+        // alone by page_point, which is what stops it looping on itself.
+        if let Some((px, py)) = page_point(x, y) {
+            local_hover(px, py, x, y, now);
+            return;
+        }
         // Ignore our entire process before starting any read or allocating a worker.
         if crate::hover::pid_at(x, y) == crate::hover::our_pid() { return; }
         if a.hover_busy {
@@ -7131,6 +7205,170 @@ pub fn b64(data: &[u8]) -> String {
     out
 }
 
+// The word a token really is, without the punctuation around it. A one-letter word or a
+// bare number is not worth a lookup.
+fn clean_hover_word(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '\'' || *c == '\u{2019}')
+        .collect();
+    if t.chars().count() < 2 {
+        return String::new();
+    }
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        return String::new();
+    }
+    t
+}
+
+// Lays the words of one run out the way the paint does, and keeps where each one landed.
+fn words_in(p: &mut Painter, r: &Run, x: i32, y: i32, w: i32, rtl: bool, out: &mut Vec<(String, RECT)>) {
+    if r.s.is_empty() || w <= 0 {
+        return;
+    }
+    let (_, th) = p.measure_text(&r.s, r.pt, r.weight, r.italic);
+    let line_h = th.max(p.px(r.pt * 1.15));
+    let space = p.measure_text(" ", r.pt, r.weight, r.italic).0.max(2);
+    let mut cx = if rtl { x + w } else { x };
+    let mut cy = y;
+    for raw in r.s.split_whitespace() {
+        let (ww, _) = p.measure_text(raw, r.pt, r.weight, r.italic);
+        let word = clean_hover_word(raw);
+        if rtl {
+            if cx - ww < x {
+                cy += line_h;
+                cx = x + w;
+            }
+            cx -= ww;
+            if !word.is_empty() {
+                out.push((word, RECT { left: cx, top: cy, right: cx + ww, bottom: cy + line_h }));
+            }
+            cx -= space;
+        } else {
+            if cx + ww > x + w && cx > x {
+                cy += line_h;
+                cx = x;
+            }
+            if !word.is_empty() {
+                out.push((word, RECT { left: cx, top: cy, right: cx + ww, bottom: cy + line_h }));
+            }
+            cx += ww + space;
+        }
+    }
+}
+
+// Where a screen point falls on the page, in page space, or None when it is not over the
+// page at all: another program, our own chrome, the status bar, or the popup we opened.
+fn page_point(x: i32, y: i32) -> Option<(i32, i32)> {
+    unsafe {
+        let a = app();
+        if a.hwnd.is_invalid() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(a.hwnd, &mut rc).is_err() {
+            return None;
+        }
+        if x < rc.left || x >= rc.right || y < rc.top || y >= rc.bottom {
+            return None;
+        }
+        let pr = a.popup_rect;
+        if a.show_popup && x >= pr.left && x < pr.right && y >= pr.top && y < pr.bottom {
+            return None;
+        }
+        let mut cr = RECT::default();
+        let _ = GetClientRect(a.hwnd, &mut cr);
+        let cx = x - rc.left;
+        let cy = y - rc.top;
+        let top = a.page_top();
+        if cy < top || cy > cr.bottom - 34 || cx < PAD || cx > cr.right - PAD {
+            return None;
+        }
+        Some((cx, cy - top + a.scroll))
+    }
+}
+
+// The hover inside our own page: the same dwell, but the word comes from the page we drew.
+fn local_hover(px: i32, py: i32, x: i32, y: i32, now: i64) {
+    unsafe {
+        let a = app();
+        let word = a
+            .words
+            .iter()
+            .find(|(_, r)| px >= r.left && px <= r.right && py >= r.top && py <= r.bottom)
+            .map(|(w, _)| w.clone())
+            .unwrap_or_default();
+        if word.is_empty() {
+            a.local_pt = (0, 0);
+            a.local_since = 0;
+            return;
+        }
+        if a.local_pt != (x, y) {
+            a.local_pt = (x, y);
+            a.local_since = now;
+            if a.show_popup && a.settings.panel == 0 && now - a.popup_shown_at > 400 {
+                ShowWindow(a.popup, SW_HIDE);
+                a.show_popup = false;
+                a.last_hover.clear();
+            }
+            return;
+        }
+        if a.local_since == 0 {
+            a.local_since = now;
+            return;
+        }
+        if now - a.local_since < a.settings.dwell_ms {
+            return;
+        }
+        if a.show_popup && a.last_hover == word {
+            return;
+        }
+        if a.popup.is_invalid() {
+            a.popup = make_popup(a.hwnd);
+        }
+        // Not late by any budget: the word was already in hand.
+        crate::hover::DROP_AFTER.store(0, std::sync::atomic::Ordering::SeqCst);
+        let b = word.into_bytes();
+        let n = b.len();
+        let ptr = Box::into_raw(b.into_boxed_slice()) as *mut u8;
+        PostMessageW(a.hwnd, WM_HOVER, WPARAM(n), LPARAM(ptr as isize));
+    }
+}
+
+// The self test drives the in-app hover the same way a person does: the pointer sits on a
+// word that was drawn on the page, and the popup that comes up has to be that word.
+fn hover_inside(at: (i32, i32), ms: u64) -> (bool, u64, String) {
+    let a = unsafe { app() };
+    if !a.popup.is_invalid() {
+        unsafe {
+            ShowWindow(a.popup, SW_HIDE);
+        }
+    }
+    a.show_popup = false;
+    a.last_hover.clear();
+    a.popup_word.clear();
+    a.hover_busy = false;
+    a.local_pt = (0, 0);
+    a.local_since = 0;
+    unsafe {
+        SetCursorPos(at.0, at.1);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let t0 = crate::hover::now_ms();
+    let mut shown = false;
+    while crate::hover::now_ms() - t0 < ms as i64 {
+        hover_tick();
+        pump();
+        if a.show_popup {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let took = (crate::hover::now_ms() - t0) as u64;
+    (shown, took, a.popup_word.clone())
+}
+
 fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
     let a = unsafe { app() };
     if !a.popup.is_invalid() {
@@ -7181,7 +7419,12 @@ fn tray_add(hwnd: HWND) -> bool {
             uID: 1,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: {
+                let hinst = GetModuleHandleW(None).unwrap_or_default();
+                LoadIconW(hinst, PCWSTR(1 as *const u16))
+                    .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                    .unwrap_or_default()
+            },
             ..Default::default()
         };
         let tip: Vec<u16> = "HoverDict".encode_utf16().collect();
@@ -7466,24 +7709,44 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     a.run_search(w);
     pump();
 
-    // 4: tabs
+    // 4: tabs: two lookups open at once, each keeping its own word, then one closes
     let before = a.tabs.len();
+    a.query = "car".to_string();
+    a.run_search(w);
+    pump();
     a.new_tab(w);
     a.query = "book".to_string();
     a.run_search(w);
     pump();
+    let two = a.tabs.len();
+    let shot_tabs = out.join("selftest-tabs.png");
+    let tabs_pic = shot_window(hwnd, &shot_tabs);
+    a.switch_tab(0, w);
+    pump();
+    let first_word = a.query.clone();
+    a.switch_tab(1, w);
+    pump();
+    let second_word = a.query.clone();
+    a.close_tab(w);
+    pump();
+    let after_close = a.tabs.len();
+    let left_word = a.query.clone();
     lines.push(format!(
-        "4 tabs: {} then {}, titles {:?}",
-        before,
-        a.tabs.len(),
-        a.tabs.iter().map(|t| t.title.clone()).collect::<Vec<String>>()
+        "4 tabs: {} then {}, first tab {:?}, second tab {:?}, after closing one {} left with {:?}, picture {}",
+        before, two, first_word, second_word, after_close, left_word, tabs_pic
     ));
-    if a.tabs.len() != before + 1 {
+    if two != before + 1 {
         fails += 1;
         lines.push("   FAIL the tab did not open".into());
     }
-    a.close_tab(w);
-    pump();
+    if first_word != "car" || second_word != "book" {
+        fails += 1;
+        lines.push("   FAIL a tab lost its own word when the other was looked at".into());
+    }
+    if after_close != before || left_word != "car" {
+        fails += 1;
+        lines.push("   FAIL closing one tab did not leave the other as it was".into());
+    }
 
     // 5: zoom, and the value it leaves behind
     a.query = "car".to_string();
@@ -8613,6 +8876,103 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             fails += 1;
             lines.push("   FAIL a dropped folder stopped the window or never landed".into());
         }
+    }
+
+    // 16: the exe carries its own icon, and the window shows it
+    {
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        // The resource the build puts in is icon 1; a window with no icon of its own takes
+        // the application's, which is what puts it in the title bar, the taskbar and Explorer.
+        let icon = unsafe { LoadIconW(hinst, PCWSTR(1 as *const u16)) };
+        let mut cw = 0i32;
+        let mut chh = 0i32;
+        if let Ok(h) = icon {
+            let mut info = ICONINFO::default();
+            if unsafe { GetIconInfo(h, &mut info) }.is_ok() {
+                let mut bm = BITMAP::default();
+                if unsafe { GetObjectW(info.hbmColor, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) } != 0 {
+                    cw = bm.bmWidth;
+                    chh = bm.bmHeight;
+                }
+            }
+        }
+        let small = unsafe { SendMessageW(hwnd, WM_GETICON, WPARAM(ICON_SMALL as usize), LPARAM(0)) };
+        let big = unsafe { SendMessageW(hwnd, WM_GETICON, WPARAM(ICON_BIG as usize), LPARAM(0)) };
+        lines.push(format!(
+            "16 icon: exe icon {} at {}x{}, window icons small {} big {}",
+            icon.is_ok(),
+            cw,
+            chh,
+            small.0 != 0,
+            big.0 != 0
+        ));
+        if icon.is_err() || cw <= 0 {
+            fails += 1;
+            lines.push("   FAIL the exe has no icon of its own".into());
+        }
+        let shot_icon = out.join("selftest-icon.png");
+        let mut wr = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+            let _ = shot_screen(wr, &shot_icon);
+        }
+    }
+
+    // 17: hovering a word inside the dictionary itself, with nothing read off the screen
+    {
+        a.query = "harbourlight".to_string();
+        a.run_search(w);
+        pump();
+        let want = "quay".to_string();
+        let found = a.words.iter().find(|(t, _)| t == &want).map(|(_, r)| *r);
+        let mut shown = false;
+        let mut took = 0u64;
+        let mut got = String::new();
+        let mut at = (0, 0);
+        if let Some(r) = found {
+            let mut wr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(hwnd, &mut wr);
+            }
+            let cx = wr.left + (r.left + r.right) / 2;
+            let cy = wr.top + a.page_top() - a.scroll + (r.top + r.bottom) / 2;
+            at = (cx, cy);
+            let (s, t, g) = hover_inside(at, 3000);
+            shown = s;
+            took = t;
+            got = g;
+        }
+        lines.push(format!(
+            "17 hover inside: word {:?} on the page {}, pointer at {},{} , popup {}, took {} ms, popup says {:?}, words on the page {}",
+            want,
+            found.is_some(),
+            at.0,
+            at.1,
+            shown,
+            took,
+            got,
+            a.words.len()
+        ));
+        if found.is_none() {
+            fails += 1;
+            lines.push("   FAIL the page does not know where its own words are".into());
+        } else if !shown || !got.eq_ignore_ascii_case(&want) {
+            fails += 1;
+            lines.push("   FAIL hovering a word inside the page did not look that word up".into());
+        }
+        let (again, _, again_word) = hover_inside(at, 1200);
+        lines.push(format!(
+            "17b hover inside again: popup {}, word {:?} (the same answer, not a loop)",
+            again, again_word
+        ));
+        if !again_word.is_empty() && !again_word.eq_ignore_ascii_case(&want) {
+            fails += 1;
+            lines.push("   FAIL the in-app hover changed its mind on a second pass".into());
+        }
+        let shot_in = out.join("selftest-hover-inside.png");
+        let _ = shot_window(hwnd, &shot_in);
+        a.query = "car".to_string();
+        a.run_search(w);
+        pump();
     }
 
     // 12: the exe's own hash and size, and the pictures as text so a report can carry them
