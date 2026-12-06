@@ -4422,6 +4422,60 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_SETFOCUS => {
+            // Whatever asked for the keyboard, the box is what takes it.
+            let a = app();
+            if !a.edit.is_invalid() {
+                unsafe {
+                    let _ = SetFocus(a.edit);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            // A printable key pressed while the window itself has the focus still belongs to
+            // the box. The .NET build behaves this way, and so do the hands that use it.
+            let ch = wp.0 as u32;
+            let a = app();
+            if !a.edit.is_invalid() {
+                let mut changed = false;
+                if ch == 8 {
+                    if a.query.pop().is_some() {
+                        changed = true;
+                    }
+                } else if ch >= 0x20 && ch != 0x7f {
+                    if let Some(c) = char::from_u32(ch) {
+                        if !c.is_control() {
+                            a.query.push(c);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    let q = crate::ui::wide(&a.query);
+                    unsafe {
+                        SetWindowTextW(a.edit, PCWSTR(q.as_ptr()));
+                        let n = a.query.encode_utf16().count() as isize;
+                        SendMessageW(
+                            a.edit,
+                            windows::Win32::UI::Controls::EM_SETSEL,
+                            WPARAM(n as usize),
+                            LPARAM(n as isize),
+                        );
+                        let _ = SetFocus(a.edit);
+                    }
+                    let mut rc = RECT::default();
+                    unsafe {
+                        let _ = GetClientRect(hwnd, &mut rc);
+                    }
+                    a.run_search(rc.right);
+                    unsafe {
+                        InvalidateRect(hwnd, None, false);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             let vk = wp.0 as u16;
             let a = app();
@@ -4784,6 +4838,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.query = label;
                     SetWindowTextW(a.edit, PCWSTR(crate::ui::wide(&a.query).as_ptr()));
                     a.run_search(w);
+                }
+                // A click on the body is a click on the box: the caret goes there and the
+                // next key lands in it.
+                unsafe {
+                    let _ = SetFocus(a.edit);
                 }
             }
             InvalidateRect(hwnd, None, false);
@@ -7789,6 +7848,46 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
+    // 13: typing, the way a person does it - real key messages into the window.
+    {
+        do_command(a, hwnd, CMD_CLEAR_BOX, w);
+        pump();
+        let box_has_focus = unsafe { GetFocus() == a.edit };
+        for c in "car".chars() {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CHAR, WPARAM(c as u32 as usize), LPARAM(1));
+            }
+        }
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        pump();
+        let typed = unsafe { edit_text(a.edit) };
+        let found = a.entry.as_ref().map(|e| e.head.clone()).unwrap_or_default();
+        // One backspace, then the same letter again: the box follows the keys exactly.
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_CHAR, WPARAM(8), LPARAM(1));
+        }
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        pump();
+        let after_back = unsafe { edit_text(a.edit) };
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_CHAR, WPARAM('r' as u32 as usize), LPARAM(1));
+        }
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        pump();
+        let restored = unsafe { edit_text(a.edit) };
+        lines.push(format!(
+            "13 typing: box had the keyboard {}, keys typed {:?} -> entry {:?}, backspace {:?}, retyped {:?}",
+            box_has_focus, typed, found, after_back, restored
+        ));
+        if !box_has_focus || typed != "car" || found.to_lowercase() != "car" || after_back != "ca" || restored != "car" {
+            fails += 1;
+            lines.push("   FAIL typing did not reach the box".into());
+        }
+    }
+
     // 12: the exe's own hash and size, and the pictures as text so a report can carry them
     // even when the build machine's artifact cannot be reached.
     {
@@ -8054,6 +8153,9 @@ pub fn run(args: Vec<String>) {
             return;
         }
         ShowWindow(hwnd, SW_SHOW);
+        // The box has the keyboard from the first moment, so the first word can be typed
+        // without clicking anything.
+        let _ = SetFocus(app.edit);
         let _ = tray_add(hwnd);
         // Ctrl+Alt+D reads the word under the pointer from any program, the same read the
         // hover does. If another program already owns the combination the window says so
