@@ -2361,7 +2361,7 @@ class MainWindow : Form
         // something on the keystroke, not after it. When the last search came back inside 40 ms the
         // cards are drawn twice for no gain - the index-only ones appear and are replaced almost at
         // once - so a fast source goes straight to the real cards.
-        bool skipQuick = !Dicts.Busy && lastFullMs >= 0 && lastFullMs <= 40;
+        bool skipQuick = !Dicts.Busy && !S.Online;
         if (!OldSearch && !skipQuick)
         {
             try
