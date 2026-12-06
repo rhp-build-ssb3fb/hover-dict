@@ -5652,6 +5652,11 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let _ = GetClientRect(hwnd, &mut rc);
     }
     let (w, h) = (rc.right, rc.bottom);
+    // The exe has no console, so a panic has to be written down somewhere.
+    let pan = out.join("selftest-panic.txt");
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::write(&pan, format!("{}\n", info));
+    }));
 
     // 1: it launched
     let entries = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
@@ -5775,6 +5780,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let before = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
     let files_before = a.all_files().len();
     let mut found = false;
+    let drop_ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     if synth_drop(hwnd, &[fixture.to_string_lossy().to_string()]) {
         pump();
         for _ in 0..80 {
@@ -5786,6 +5792,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
+    }));
     let after = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
     let built = BUILD.lock().ok().and_then(|g| g.map(|(e, f, ms)| (e, f, ms)));
     let registered = extra_list_path()
@@ -5825,6 +5832,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     }
     std::thread::sleep(std::time::Duration::from_millis(400));
     let mut shown = false;
+    let hover_ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     for _ in 0..80 {
         // Keep the dwell anchored on the pointer, so the "moved away" rule never fires
         // while the test waits for the word.
@@ -5842,6 +5850,8 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
         std::thread::sleep(std::time::Duration::from_millis(60));
     }
+    }));
+    lines.push(format!("   drop step completed {}, hover step completed {}", drop_ok.is_ok(), hover_ok.is_ok()));
     let last = crate::ocr::LAST.lock().ok().and_then(|g| {
         g.as_ref().map(|r| format!("{:?} grab {:.1} prep {:.1} read {:.1}", r.text, r.ms_grab, r.ms_prep, r.ms_ocr))
     });
