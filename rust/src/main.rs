@@ -1727,6 +1727,38 @@ pub fn saved_state(word: &str) -> String {
     String::new()
 }
 
+// Every word in the memorisation list, read once for the history page. The state
+// the other dictionary apps use for "in memorisation" is "tolearn".
+pub fn memorised() -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(p) = vocab_path() {
+        paths.push(p);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        paths.push(PathBuf::from(appdata).join("VidLingo").join("shared-vocab.json"));
+    }
+    for p in paths {
+        let t = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        for obj in split_objects(&t) {
+            let st = json_get(&obj, "state").unwrap_or("").trim().to_string();
+            if st.is_empty() {
+                continue;
+            }
+            if let Some(w) = json_get(&obj, "word") {
+                let w = w.trim().to_lowercase();
+                if !w.is_empty() {
+                    out.insert(w);
+                }
+            }
+        }
+    }
+    out
+}
+
 // Adds the word to the memorisation list in the shared file, keeping every field
 // this app does not use exactly as it was.
 pub fn set_state(word: &str, state: &str) -> std::io::Result<()> {
@@ -2155,6 +2187,10 @@ pub struct App {
     pub page_h: i32,
     pub scroll: i32,
     pub chips: Vec<(String, RECT)>,
+    pub hist_chip: RECT,
+    pub hist_rows: Vec<(String, RECT, RECT)>,
+    pub hist_mem: std::collections::HashSet<String>,
+    pub hist_off: usize,
     pub hist: Vec<HistItem>,
     pub view: View,
     pub status: String,
@@ -2188,6 +2224,24 @@ pub struct App {
 
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+// "3 h ago" rather than a clock time: no timezone guess, and it reads at a glance.
+fn age_text(ms: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let s = ((now - ms).max(0)) / 1000;
+    if s < 90 {
+        "just now".to_string()
+    } else if s < 3600 {
+        format!("{} min ago", s / 60)
+    } else if s < 86400 {
+        format!("{} h ago", s / 3600)
+    } else {
+        format!("{} d ago", s / 86400)
+    }
 }
 
 fn filetime_ms(ft: FILETIME) -> i64 {
@@ -2234,6 +2288,10 @@ impl App {
             page_h: 0,
             scroll: 0,
             chips: Vec::new(),
+            hist_chip: RECT::default(),
+            hist_rows: Vec::new(),
+            hist_mem: std::collections::HashSet::new(),
+            hist_off: 0,
             hist: store::load_history(&dir),
             view: View::Search,
             status: String::new(),
@@ -2405,6 +2463,60 @@ impl App {
         self.count_line.clear();
     }
 
+    // ---- history page ----
+
+    fn open_history(&mut self, width: i32) {
+        self.view = View::History;
+        self.hist = store::load_history(&self.dir);
+        self.hist_mem = store::memorised();
+        self.hist_off = 0;
+        self.count_line = format!("{} words", self.hist.len());
+        self.layout_history(width);
+    }
+
+    fn layout_history(&mut self, width: i32) {
+        let mut rows: Vec<(String, RECT, RECT)> = Vec::new();
+        let mut y = self.page_top() + 24;
+        let right = width - PAD;
+        for h in self.hist.iter().skip(self.hist_off).take(80) {
+            let r = RECT { left: PAD, top: y, right, bottom: y + 26 };
+            let s = RECT { left: right - 30, top: y + 2, right: right - 4, bottom: y + 24 };
+            rows.push((h.word.clone(), r, s));
+            y += 26;
+        }
+        self.hist_rows = rows;
+    }
+
+    fn paint_history(&mut self, p: &mut Painter, w: i32, h: i32) {
+        let t = &DARK;
+        let right = w - PAD;
+        let top = self.page_top();
+        p.text_at("WORD", PAD, top, 9.5, 700, false, t.dim, false);
+        p.text_at("LAST LOOKED UP", PAD + 300, top, 9.5, 700, false, t.dim, false);
+        p.text_at("TIMES", PAD + 440, top, 9.5, 700, false, t.dim, false);
+        p.text_at("MEMORISED", right - 92, top, 9.5, 700, false, t.dim, false);
+        p.hline(PAD, right, top + 16, t.sep);
+        if self.hist.is_empty() {
+            p.text_at("nothing looked up yet", PAD, top + 34, 11.0, 400, true, t.dim, false);
+            return;
+        }
+        let rows = self.hist_rows.clone();
+        for (i, (word, r, s)) in rows.iter().enumerate() {
+            let idx = self.hist_off + i;
+            if idx >= self.hist.len() || r.bottom > h {
+                break;
+            }
+            let item = &self.hist[idx];
+            let rtl = crate::model::mostly_arabic(word);
+            p.text_at(word, PAD, r.top + 4, 11.5, 400, false, t.text, rtl);
+            p.text_at(&age_text(item.last), PAD + 300, r.top + 6, 10.0, 400, false, t.dim, false);
+            p.text_at(&item.count.to_string(), PAD + 440, r.top + 6, 10.0, 400, false, t.dim, false);
+            let on = self.hist_mem.contains(&word.to_lowercase());
+            let star = if on { "\u{2605}" } else { "\u{2606}" };
+            p.text_at(star, s.left + 4, r.top + 2, 13.0, 400, false, if on { t.pos } else { t.dim }, false);
+        }
+    }
+
     fn build_page(&mut self, width: i32) {
         let col = (width - PAD * 2).max(160);
         self.page = match self.entry.as_ref() {
@@ -2449,7 +2561,7 @@ impl App {
     fn chip_rects(&mut self, p: &mut Painter, width: i32) -> Vec<(String, RECT)> {
         let mut out = Vec::new();
         let mut x = PAD;
-        let right = width - PAD;
+        let right = width - PAD - 104;
         for (head, _) in self.hits.iter() {
             let (tw, th) = p.measure_text(head, 10.5, 400, false);
             let cw = tw + 22;
@@ -2516,8 +2628,23 @@ impl App {
             let rtl = crate::model::mostly_arabic(&label);
             p.text_at(&label, r.left + 11, r.top + (r.bottom - r.top - th) / 2, 10.5, 400, false, t.text, rtl);
         }
+        // The history switch, pinned to the right end of the chip row.
+        self.hist_chip = RECT { left: w - PAD - 92, top: HEAD_H, right: w - PAD, bottom: HEAD_H + 26 };
+        {
+            let r = self.hist_chip;
+            p.fill(r, t.card);
+            let label = if self.view == View::History { "Back" } else { "History" };
+            let (lw, lh) = p.measure_text(label, 10.5, 400, false);
+            p.text_at(label, r.left + (92 - lw) / 2, r.top + (26 - lh) / 2, 10.5, 400, false, t.text, false);
+        }
         let top = self.page_top();
         p.hline(PAD, w - PAD, top - 6, t.sep);
+
+        if self.view == View::History {
+            self.paint_history(&mut p, w, h);
+            self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
+            return;
+        }
 
         let col = (w - PAD * 2).max(160);
         unsafe {
@@ -2586,6 +2713,7 @@ impl App {
 
     fn build_popup(&mut self, word: &str) {
         let t0 = std::time::Instant::now();
+        let mut t_mark = t0;
         let mut entry = match self.idx.as_ref() {
             Some(i) => i.exact(word),
             None => None,
@@ -2600,12 +2728,21 @@ impl App {
         if entry.head.is_empty() {
             entry.head = word.to_string();
         }
+        let t_lookup = t_mark.elapsed().as_secs_f64() * 1000.0;
+        t_mark = std::time::Instant::now();
         self.popup_page = ui::page(&entry, 3, &DARK);
+        let t_page = t_mark.elapsed().as_secs_f64() * 1000.0;
+        t_mark = std::time::Instant::now();
         let col = self.popup_w - 24;
         let h = measure(|p| self.measure_popup(p, col));
+        let t_meas = t_mark.elapsed().as_secs_f64() * 1000.0;
         self.popup_h = (h + 14).clamp(48, 460);
         self.popup_word = word.to_string();
         self.t_popup = t0.elapsed().as_secs_f64() * 1000.0;
+        self.note(&format!(
+            "popup parts: lookup {:.2} page {:.2} measure {:.2} ms",
+            t_lookup, t_page, t_meas
+        ));
     }
 
     fn measure_popup(&mut self, p: &mut Painter, col: i32) -> i32 {
@@ -2745,6 +2882,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_SIZE => {
             let a = app();
             let w = (lp.0 & 0xFFFF) as i32;
+            if a.view == View::History {
+                a.layout_history(w);
+            }
             let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
             SetWindowPos(a.edit, None, PAD + 8, 20, field_w - 16, 28, SWP_NOZORDER);
             InvalidateRect(hwnd, None, true);
@@ -2773,6 +2913,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let code = ((wp.0 >> 16) & 0xFFFF) as u32;
             if code == EN_CHANGE {
                 let a = app();
+                a.view = View::Search;
                 a.query = edit_text(a.edit);
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
@@ -2788,7 +2929,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ShowWindow(a.popup, SW_HIDE);
                 a.show_popup = false;
             } else if vk == VK_F9.0 {
-                a.view = if a.view == View::Search { View::History } else { View::Search };
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if a.view == View::History {
+                    a.view = View::Search;
+                    a.run_search(rc.right);
+                } else {
+                    a.open_history(rc.right);
+                }
                 InvalidateRect(hwnd, None, false);
             } else if vk == VK_RETURN.0 {
                 let mut rc = RECT::default();
@@ -2816,6 +2964,50 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let w = rc.right;
+            let hc = a.hist_chip;
+            if x >= hc.left && x <= hc.right && y >= hc.top && y <= hc.bottom {
+                if a.view == View::History {
+                    a.view = View::Search;
+                    a.run_search(w);
+                } else {
+                    a.open_history(w);
+                }
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            if a.view == View::History {
+                let mut hit: Option<(usize, bool)> = None;
+                for (i, (_, r, s)) in a.hist_rows.iter().enumerate() {
+                    if x >= s.left && x <= s.right && y >= s.top && y <= s.bottom {
+                        hit = Some((i, true));
+                    } else if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                        hit = Some((i, false));
+                    }
+                }
+                if let Some((i, star)) = hit {
+                    let idx = a.hist_off + i;
+                    if idx < a.hist.len() {
+                        let word = a.hist[idx].word.clone();
+                        if star {
+                            let on = a.hist_mem.contains(&word.to_lowercase());
+                            let _ = store::set_state(&word, if on { "" } else { "tolearn" });
+                            if on {
+                                a.hist_mem.remove(&word.to_lowercase());
+                            } else {
+                                a.hist_mem.insert(word.to_lowercase());
+                            }
+                        } else {
+                            a.query = word;
+                            a.view = View::Search;
+                            SetWindowTextW(a.edit, PCWSTR(crate::ui::wide(&a.query).as_ptr()));
+                            a.run_search(w);
+                            SetFocus(a.edit);
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let bx = w - PAD - 92;
             if x >= bx - 44 && x <= bx - 6 && y >= 14 && y <= 50 {
                 a.query.clear();
@@ -3112,7 +3304,18 @@ pub fn run(args: Vec<String>) {
                 };
                 p.para(&en, 0, 0, 320, false);
                 p.para(&ar, 0, 24, 320, true);
-                p.row(&[en], 0, 48, 10);
+                p.row(&[en.clone()], 0, 48, 10);
+                // The same shapes the popup and the page measure, so the first
+                // measurement in a session costs what every later one costs.
+                let v: Vec<Para> = vec![
+                    Para { runs: vec![en.clone()], indent: 0, gap: 2, rtl: false, kind: Kind::Para },
+                    Para { runs: vec![ar.clone()], indent: 26, gap: 2, rtl: true, kind: Kind::Para },
+                ];
+                for it in v.iter() {
+                    for r in it.runs.iter() {
+                        p.measure_para(r, 380, it.rtl);
+                    }
+                }
             }
         });
         SetTimer(hwnd, 1, 60, None);
@@ -3201,8 +3404,12 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 render(a, w, h, shot);
             }
             "history" => {
-                a.query = word.clone();
-                a.run_search(w);
+                for q in ["car", "carburetor", "road", "engine"] {
+                    a.query = q.to_string();
+                    a.run_search(w);
+                }
+                let _ = store::set_state("car", "tolearn");
+                a.open_history(w);
                 render(a, w, h, shot);
             }
             _ => {
