@@ -1298,7 +1298,7 @@ mod ui {
 
 use crate::model::{mostly_arabic, Entry};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -1372,6 +1372,15 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+// The same, with the terminating zero Win32 text calls read to the end of. Passing a
+// buffer without it hands Windows whatever follows in memory: that is how a tab came
+// back as its word plus a tail of other strings.
+pub fn wz(s: &str) -> Vec<u16> {
+    let mut v = wide(s);
+    v.push(0);
+    v
+}
+
 impl Painter {
     pub fn new(hdc: HDC) -> Painter {
         let mut dpi = 96;
@@ -1403,7 +1412,7 @@ impl Painter {
                 return *h;
             }
         }
-        let face = wide(&crate::style::face());
+        let face = wz(&crate::style::face());
         let h = unsafe {
             CreateFontW(
                 -key.0,
@@ -1441,6 +1450,34 @@ impl Painter {
         let b = self.brush(c);
         unsafe {
             FillRect(self.hdc, &r, b);
+        }
+    }
+
+    // A small speaker, drawn instead of typed: no font has to carry the glyph.
+    pub fn speaker(&mut self, r: RECT, c: COLORREF) {
+        let s = (r.right - r.left).min(r.bottom - r.top);
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let x0 = r.left;
+        let body = [
+            POINT { x: x0 + s / 8, y: cy - s / 10 },
+            POINT { x: x0 + s * 3 / 8, y: cy - s / 10 },
+            POINT { x: x0 + s * 3 / 5, y: cy - s * 2 / 5 },
+            POINT { x: x0 + s * 3 / 5, y: cy + s * 2 / 5 },
+            POINT { x: x0 + s * 3 / 8, y: cy + s / 10 },
+            POINT { x: x0 + s / 8, y: cy + s / 10 },
+        ];
+        unsafe {
+            let b = self.brush(c);
+            let old = SelectObject(self.hdc, b);
+            let oldp = SelectObject(self.hdc, GetStockObject(NULL_PEN));
+            let _ = Polygon(self.hdc, &body);
+            SelectObject(self.hdc, oldp);
+            SelectObject(self.hdc, old);
+        }
+        let wx = x0 + s * 3 / 4;
+        for k in 0..2 {
+            let half = s / 6 + k * s / 5;
+            self.vline(wx + k * 2, cy - half, cy + half, c);
         }
     }
 
@@ -2808,14 +2845,16 @@ mod app {
 // The window, the search box, the printed page, the hover popup and the UI check.
 
 use crate::index::Index;
-use crate::model::Entry;
+use crate::model::{mostly_arabic, Entry};
 use crate::shot::Surface;
 use crate::store::{self, HistItem, Settings};
-use crate::ui::{self, Kind, Painter, Para, Run, DARK};
+use crate::ui::{self, wide, Kind, Painter, Para, Run, DARK};
 use dictpaths::*;
 use crate::{build_index, dict_files};
 use std::path::PathBuf;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, GUID, PCWSTR, PWSTR};
+use windows::Win32::Media::Speech::{IEnumSpObjectTokens, ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -3059,6 +3098,11 @@ pub struct App {
     // Every word drawn on the entry page and where it sits, in page space. Hovering inside
     // the dictionary picks the word from here instead of reading the screen.
     pub words: Vec<(String, RECT)>,
+    // Where the speaker sits on the page and in the popup, so a click on it speaks.
+    pub speak_page: RECT,
+    pub speak_popup: RECT,
+    pub voice: Option<ISpVoice>,
+    pub voice_used: String,
     pub local_pt: (i32, i32),
     pub local_since: i64,
     // The bar's height this paint: zero when the window is too narrow for it.
@@ -3205,6 +3249,10 @@ impl App {
             scanning: false,
             icon_rects: Vec::new(),
             words: Vec::new(),
+            speak_page: RECT::default(),
+            speak_popup: RECT::default(),
+            voice: None,
+            voice_used: String::new(),
             local_pt: (0, 0),
             local_since: 0,
             icons_h: ICON_H,
@@ -3508,6 +3556,7 @@ impl App {
             store::note_lookup(&self.dir, &mut self.hist, &e.head);
         }
         self.t_search = t0.elapsed().as_secs_f64() * 1000.0;
+        self.say_if_asked();
     }
 
     // The page before anything is typed: what is loaded and how fast it opened.
@@ -3876,7 +3925,7 @@ impl App {
         self.tab_rects.clear();
         self.closetab_rects.clear();
         self.newtab_rect = RECT::default();
-        if self.tabs.len() > 1 && !narrow {
+        if !narrow {
             p.fill(RECT { left: 0, top: ty, right: w, bottom: ty + TABS_H }, t.bg);
             let mut tx = PAD;
             for (i, tab) in self.tabs.clone().iter().enumerate() {
@@ -3936,6 +3985,23 @@ impl App {
         // over it and nothing it covers is painted on top of it.
     }
 
+    // The setting the Settings page offers: say the word when it is looked up. A hover is
+    // not a search, so the card only speaks when its speaker is clicked.
+    fn say_if_asked(&mut self) {
+        if !self.settings.pronounce_auto {
+            return;
+        }
+        let q = crate::model::norm(&self.query);
+        if let Some(e) = self.entry.as_ref() {
+            // Only the word that was asked for: a suggestion shown under a half-typed word
+            // is not something to read out.
+            if !e.head.is_empty() && crate::model::norm(&e.head) == q {
+                let w = e.head.clone();
+                let _ = speak_word(&w);
+            }
+        }
+    }
+
     fn set_tab_title(&mut self, word: &str) {
         let title = tab_title(word);
         if let Some(t) = self.tabs.get_mut(self.tab) {
@@ -3966,7 +4032,7 @@ impl App {
         self.view = t.view;
         self.scroll = t.scroll;
         unsafe {
-            let q = crate::ui::wide(&self.query);
+            let q = crate::ui::wz(&self.query);
             SetWindowTextW(self.edit, PCWSTR(q.as_ptr()));
         }
         if self.view == View::History {
@@ -4009,7 +4075,7 @@ impl App {
         self.view = t.view;
         self.scroll = t.scroll;
         unsafe {
-            let q = crate::ui::wide(&self.query);
+            let q = crate::ui::wz(&self.query);
             SetWindowTextW(self.edit, PCWSTR(q.as_ptr()));
         }
         if self.query.is_empty() {
@@ -4085,7 +4151,9 @@ impl App {
         let t = &DARK;
         let page_bg = crate::style::bg(&self.dir).unwrap_or(t.bg);
         p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, page_bg);
-        let show_tabs = self.tabs.len() > 1 && w >= 380;
+        // The strip is there from the first tab, because New Tab has to be visible: a
+        // control nobody can find is the same as no control.
+        let show_tabs = w >= 380;
         self.icons_h = if w >= ICON_MIN_W { ICON_H } else { 0 };
         self.shell = MENU_H + self.icons_h + SEARCH_H + if show_tabs { TABS_H } else { 0 } + BOOK_H;
         self.paint_shell(&mut p, w);
@@ -4155,6 +4223,8 @@ impl App {
             SelectClipRgn(hdc, rgn);
             let _ = DeleteObject(rgn);
             let mut y = top - self.scroll;
+            let mut done_speaker = false;
+            self.speak_page = RECT::default();
             for item in self.page.clone() {
                 y += item.gap;
                 if item.kind == Kind::Rule {
@@ -4163,7 +4233,23 @@ impl App {
                     continue;
                 }
                 if item.kind == Kind::Row {
-                    let (_, hh) = p.row(&item.runs, PAD + item.indent, y, 10);
+                    let (rw, hh) = p.row(&item.runs, PAD + item.indent, y, 10);
+                    // The first row is the headword: the speaker goes right after it.
+                    if !done_speaker {
+                        done_speaker = true;
+                        let sz = p.px(16.0);
+                        let rh = hh.max(p.px(20.0));
+                        let sr = RECT {
+                            left: PAD + item.indent + rw + 10,
+                            top: y + (rh - sz) / 2,
+                            right: PAD + item.indent + rw + 10 + sz,
+                            bottom: y + (rh - sz) / 2 + sz,
+                        };
+                        if sr.right < w - PAD {
+                            p.speaker(sr, t.pos);
+                            self.speak_page = sr;
+                        }
+                    }
                     y += hh.max(p.px(20.0));
                     continue;
                 }
@@ -4230,6 +4316,12 @@ impl App {
                 cy += hh;
             }
         }
+        // The same speaker as on the page, in the corner of the card: a word read off the
+        // screen can be heard without leaving the popup.
+        let sz = p.px(15.0);
+        let sr = RECT { left: x + w - sz - 10, top: y + 7, right: x + w - 10, bottom: y + 7 + sz };
+        p.speaker(sr, t.pos);
+        self.speak_popup = sr;
     }
 
     fn build_popup(&mut self, word: &str) {
@@ -4693,11 +4785,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 CLIP_DEFAULT_PRECIS.0 as u32,
                 CLEARTYPE_QUALITY.0 as u32,
                 DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
-                PCWSTR(crate::ui::wide("Segoe UI").as_ptr()),
+                PCWSTR(crate::ui::wz("Segoe UI").as_ptr()),
             );
             SendMessageW(e, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
             // The hint is the box's own cue text, so it goes away on the first character.
-            let cue = crate::ui::wide("search a word");
+            let cue = crate::ui::wz("search a word");
             SendMessageW(e, EM_SETCUEBANNER, WPARAM(1), LPARAM(cue.as_ptr() as isize));
             SetFocus(e);
             LRESULT(0)
@@ -5001,6 +5093,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
+            let sp = a.speak_page;
+            if sp.right > sp.left && x >= sp.left && x <= sp.right && y >= sp.top && y <= sp.bottom {
+                let word = a.entry.as_ref().map(|e| e.head.clone()).unwrap_or_else(|| a.query.clone());
+                let (ok, voice) = speak_word(&word);
+                a.status = if ok {
+                    format!("said \"{}\" in voice {}", word, voice)
+                } else {
+                    "this machine has no voice to speak with".to_string()
+                };
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let nr = a.newtab_rect;
             if x >= nr.left && x <= nr.right && y >= nr.top && y <= nr.bottom {
                 a.new_tab(w);
@@ -5085,7 +5189,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         } else {
                             a.query = word;
                             a.view = View::Search;
-                            SetWindowTextW(a.edit, PCWSTR(crate::ui::wide(&a.query).as_ptr()));
+                            let q = crate::ui::wz(&a.query);
+                            SetWindowTextW(a.edit, PCWSTR(q.as_ptr()));
                             a.run_search(w);
                             SetFocus(a.edit);
                         }
@@ -5314,6 +5419,19 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            // A click on the speaker in the card says the word again; the card is a hover
+            // card, so a click anywhere else leaves it alone.
+            let x = (lp.0 & 0xFFFF) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let a = app();
+            let sp = a.speak_popup;
+            if sp.right > sp.left && x >= sp.left && x <= sp.right && y >= sp.top && y <= sp.bottom {
+                let word = a.popup_word.clone();
+                let _ = speak_word(&word);
+            }
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -5347,12 +5465,16 @@ fn hover_tick() {
         // A pointer inside our own page picks the word it is on from the words we drew: no
         // screen read, no worker. The popup is our window too, so a pointer over it is left
         // alone by page_point, which is what stops it looping on itself.
-        if let Some((px, py)) = page_point(x, y) {
-            local_hover(px, py, x, y, now);
+        // Our own windows first, and only when one of them is really what is under the
+        // pointer: the page then reads its own words, and the card is left alone so the
+        // hover cannot loop on itself. A page hidden under another program is not ours
+        // to read, which is what keeps hovering other programs working.
+        if crate::hover::pid_at(x, y) == crate::hover::our_pid() {
+            if let Some((px, py)) = page_point(x, y) {
+                local_hover(px, py, x, y, now);
+            }
             return;
         }
-        // Ignore our entire process before starting any read or allocating a worker.
-        if crate::hover::pid_at(x, y) == crate::hover::our_pid() { return; }
         if a.hover_busy {
             let due = crate::hover::DROP_AFTER.load(std::sync::atomic::Ordering::SeqCst);
             if due > 0 && now > due { a.hover_busy = false; }
@@ -6134,7 +6256,7 @@ fn page_button(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                     a.query = f.word.clone();
                     a.view = View::Search;
                     unsafe {
-                        let q = crate::ui::wide(&a.query);
+                        let q = crate::ui::wz(&a.query);
                         SetWindowTextW(a.edit, PCWSTR(q.as_ptr()));
                         SetFocus(a.edit);
                     }
@@ -7203,6 +7325,142 @@ pub fn b64(data: &[u8]) -> String {
         out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
+}
+
+// ---- saying the word out loud ----
+// The voices are the ones already on the machine, through SAPI: nothing is bundled and
+// nothing goes to the network. An Arabic word is given to an Arabic voice when one is
+// installed, and an English word to an English one, because an English voice reading
+// Arabic is noise rather than a pronunciation.
+
+const CLSID_SPVOICE: GUID = GUID::from_u128(0x96749377_3391_11d2_9ee3_00c04f797396);
+const CLSID_SPTOKENCAT: GUID = GUID::from_u128(0xa910187f_0c7a_45ac_92cc_59edafb77b53);
+const SPCAT_VOICES: &str = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices";
+
+fn take_pwstr(p: windows::core::PWSTR) -> String {
+    unsafe {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut n = 0usize;
+        while *p.0.add(n) != 0 {
+            n += 1;
+        }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p.0, n));
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+// The voices installed here, as (language, description). The language is the LCID SAPI
+// keeps as hex text, and its low ten bits are the language itself.
+fn voices_here() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        let cat: ISpObjectTokenCategory = match CoCreateInstance(&CLSID_SPTOKENCAT, None, CLSCTX_ALL) {
+            Ok(c) => c,
+            Err(_) => return out,
+        };
+        let id = crate::ui::wz(SPCAT_VOICES);
+        if cat.SetId(PCWSTR(id.as_ptr()), false).is_err() {
+            return out;
+        }
+        let toks: IEnumSpObjectTokens = match cat.EnumTokens(PCWSTR::null(), PCWSTR::null()) {
+            Ok(t) => t,
+            Err(_) => return out,
+        };
+        let mut n: u32 = 0;
+        let _ = toks.GetCount(&mut n);
+        for i in 0..n {
+            if let Ok(t) = toks.Item(i) {
+                let lang = match t.GetStringValue(w!("Language")) {
+                    Ok(p) => take_pwstr(p),
+                    Err(_) => String::new(),
+                };
+                let desc = match t.GetStringValue(w!("")) {
+                    Ok(p) => take_pwstr(p),
+                    Err(_) => String::new(),
+                };
+                out.push((lang, desc));
+            }
+        }
+    }
+    out
+}
+
+fn lcid_language(lang: &str) -> u32 {
+    let t = lang.trim().trim_start_matches("0x");
+    u32::from_str_radix(t, 16).unwrap_or(0) & 0x3ff
+}
+
+// Arabic is 0x01 and English 0x09 in the low ten bits of the LCID.
+fn pick_voice(want_arabic: bool) -> Option<(ISpObjectToken, String)> {
+    unsafe {
+        let cat: ISpObjectTokenCategory = CoCreateInstance(&CLSID_SPTOKENCAT, None, CLSCTX_ALL).ok()?;
+        let id = crate::ui::wz(SPCAT_VOICES);
+        cat.SetId(PCWSTR(id.as_ptr()), false).ok()?;
+        let toks: IEnumSpObjectTokens = cat.EnumTokens(PCWSTR::null(), PCWSTR::null()).ok()?;
+        let mut n: u32 = 0;
+        let _ = toks.GetCount(&mut n);
+        let mut first: Option<(ISpObjectToken, String)> = None;
+        for i in 0..n {
+            let t = match toks.Item(i) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let lang = match t.GetStringValue(w!("Language")) {
+                Ok(p) => take_pwstr(p),
+                Err(_) => String::new(),
+            };
+            let primary = lcid_language(&lang);
+            if first.is_none() {
+                first = Some((t.clone(), lang.clone()));
+            }
+            if want_arabic && primary == 0x01 {
+                return Some((t, lang));
+            }
+            if !want_arabic && primary == 0x09 {
+                return Some((t, lang));
+            }
+        }
+        // Nothing matched the script: the first voice is still better than silence.
+        first
+    }
+}
+
+// Speak a word, and say which voice took it. Ok(false) means the machine has no voice at
+// all, which is a fact worth reporting rather than hiding.
+fn speak_word(word: &str) -> (bool, String) {
+    let w = word.trim();
+    if w.is_empty() {
+        return (false, String::new());
+    }
+    unsafe {
+        let a = app();
+        if a.voice.is_none() {
+            match CoCreateInstance::<_, ISpVoice>(&CLSID_SPVOICE, None, CLSCTX_ALL) {
+                Ok(v) => a.voice = Some(v),
+                Err(_) => return (false, String::new()),
+            }
+        }
+        let v = match a.voice.as_ref() {
+            Some(v) => v,
+            None => return (false, String::new()),
+        };
+        let arabic = mostly_arabic(w);
+        let mut used = a.voice_used.clone();
+        if let Some((tok, lang)) = pick_voice(arabic) {
+            if v.SetVoice(&tok).is_ok() {
+                used = lang;
+                a.voice_used = used.clone();
+            }
+        }
+        let mut buf = wide(w);
+        buf.push(0);
+        let flags = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+        let ok = v.Speak(PCWSTR(buf.as_ptr()), flags, None).is_ok();
+        (ok, used)
+    }
 }
 
 // The word a token really is, without the punctuation around it. A one-letter word or a
@@ -8975,6 +9233,95 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         pump();
     }
 
+    // 18: the speaker beside the headword, the one in the card, and the voice that takes it
+    {
+        let voices = voices_here();
+        let mut names = Vec::new();
+        for (lang, desc) in voices.iter() {
+            names.push(format!("{} ({})", desc, lang));
+        }
+        lines.push(format!(
+            "18 voices on this machine: {} [{}]",
+            voices.len(),
+            names.join(", ")
+        ));
+        a.query = "harbourlight".to_string();
+        a.run_search(w);
+        pump();
+        let sp = a.speak_page;
+        lines.push(format!(
+            "18a speaker beside the headword: drawn {}, rect {},{},{},{} , headword {:?}",
+            sp.right > sp.left,
+            sp.left,
+            sp.top,
+            sp.right,
+            sp.bottom,
+            a.entry.as_ref().map(|e| e.head.clone()).unwrap_or_default()
+        ));
+        if sp.right <= sp.left {
+            fails += 1;
+            lines.push("   FAIL no speaker was drawn beside the headword".into());
+        }
+        // The click goes through the window procedure, the same path a person's click takes.
+        let cx = (sp.left + sp.right) / 2;
+        let cy = (sp.top + sp.bottom) / 2;
+        a.status.clear();
+        unsafe {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), LPARAM(((cy as isize) << 16) | (cx as isize & 0xFFFF)));
+        }
+        pump();
+        let said = a.status.clone();
+        lines.push(format!("18b click on the speaker: {:?}", said));
+        if !said.contains("said") {
+            fails += 1;
+            lines.push("   FAIL clicking the speaker did not speak".into());
+        }
+        let shot_sp = out.join("selftest-speak.png");
+        let _ = shot_window(hwnd, &shot_sp);
+        // And the same control in the hover card.
+        let want = "quay".to_string();
+        let found = a.words.iter().find(|(t, _)| t == &want).map(|(_, r)| *r);
+        if let Some(r) = found {
+            let mut wr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(hwnd, &mut wr);
+            }
+            let px = wr.left + (r.left + r.right) / 2;
+            let py = wr.top + a.page_top() - a.scroll + (r.top + r.bottom) / 2;
+            let (shown, _, _) = hover_inside((px, py), 3000);
+            let ps = a.speak_popup;
+            lines.push(format!(
+                "18c speaker in the hover card: popup {}, drawn {}, rect {},{},{},{}",
+                shown,
+                ps.right > ps.left,
+                ps.left,
+                ps.top,
+                ps.right,
+                ps.bottom
+            ));
+            if shown && ps.right <= ps.left {
+                fails += 1;
+                lines.push("   FAIL the hover card has no speaker".into());
+            }
+            if shown && ps.right > ps.left {
+                let hw = a.popup;
+                let cx = (ps.left + ps.right) / 2;
+                let cy = (ps.top + ps.bottom) / 2;
+                unsafe {
+                    SendMessageW(hw, WM_LBUTTONDOWN, WPARAM(1), LPARAM(((cy as isize) << 16) | (cx as isize & 0xFFFF)));
+                }
+                pump();
+                let ok = a.voice_used.clone();
+                lines.push(format!("18d click on the card's speaker: sent, voice {:?}", ok));
+            }
+        } else {
+            lines.push("18c speaker in the hover card: the page does not know where quay is".into());
+        }
+        a.query = "car".to_string();
+        a.run_search(w);
+        pump();
+    }
+
     // 12: the exe's own hash and size, and the pictures as text so a report can carry them
     // even when the build machine's artifact cannot be reached.
     {
@@ -8992,6 +9339,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "selftest-panel0.png",
             "selftest-arabic.png",
             "selftest-menu.png",
+            "selftest-tabs.png",
+            "selftest-hover-inside.png",
+            "selftest-icon.png",
+            "selftest-speak.png",
         ] {
             let p = out.join(name);
             if let Ok(bytes) = std::fs::read(&p) {
@@ -9271,6 +9622,18 @@ pub fn run(args: Vec<String>) {
         .unwrap_or_default();
         if hwnd.is_invalid() {
             return;
+        }
+        // The icon in the exe, on the window too: the taskbar button, Alt+Tab and the
+        // title bar all take it from here rather than showing the default blank one.
+        {
+            let small = LoadImageW(hinst, PCWSTR(1 as *const u16), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR).unwrap_or_default();
+            let big = LoadImageW(hinst, PCWSTR(1 as *const u16), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR).unwrap_or_default();
+            if !small.is_invalid() {
+                SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(small.0 as isize));
+            }
+            if !big.is_invalid() {
+                SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
+            }
         }
         ShowWindow(hwnd, SW_SHOW);
         // The box has the keyboard from the first moment, so the first word can be typed
