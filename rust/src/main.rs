@@ -2727,6 +2727,7 @@ pub struct App {
     pub page: Vec<Para>,
     pub page_h: i32,
     pub scroll: i32,
+    pub dict_page_h: i32,
     pub chips: Vec<(String, RECT)>,
     pub hist_chip: RECT,
     pub add_dir_chip: RECT,
@@ -2867,6 +2868,7 @@ impl App {
             page: Vec::new(),
             page_h: 0,
             scroll: 0,
+            dict_page_h: 0,
             chips: Vec::new(),
             add_dir_chip: RECT::default(),
             add_file_chip: RECT::default(),
@@ -3069,9 +3071,35 @@ impl App {
 
     fn open_index(&mut self) -> bool {
         let t0 = std::time::Instant::now();
-        self.idx = Index::open(&self.index_path());
+        let p = self.index_path();
+        self.idx = Index::open(&p);
         self.t_open = t0.elapsed().as_secs_f64() * 1000.0;
-        self.idx.is_some()
+        let ok = self.idx.is_some();
+        if ok {
+            // Warm start: the index was built by an earlier run, so take the per-file results
+            // from beside it. Without this the page showed a dash for files it had read.
+            let empty = crate::FILEINFO.lock().map(|g| g.is_empty()).unwrap_or(false);
+            if empty {
+                if let Ok(txt) = std::fs::read_to_string(p.with_extension("files")) {
+                    let mut v: Vec<(String, usize, String)> = Vec::new();
+                    for line in txt.lines() {
+                        let mut it = line.splitn(3, '\t');
+                        let name = it.next().unwrap_or("").to_string();
+                        let n: usize = it.next().unwrap_or("0").trim().parse().unwrap_or(0);
+                        let e = it.next().unwrap_or("").to_string();
+                        if !name.is_empty() {
+                            v.push((name, n, e));
+                        }
+                    }
+                    if !v.is_empty() {
+                        if let Ok(mut g) = crate::FILEINFO.lock() {
+                            *g = v;
+                        }
+                    }
+                }
+            }
+        }
+        ok
     }
 
     fn rebuild_index(&mut self) {
@@ -4801,7 +4829,9 @@ impl App {
     fn hint(&mut self, p: &mut Painter, w: i32, y: i32, text: &str) -> i32 {
         let t = &DARK;
         let run = Run { s: text.to_string(), pt: 9.5, weight: 400, italic: false, color: t.dim };
-        p.para(&run, PAD, y, (w - PAD * 2).max(200), false)
+        // para returns the height it used, not the y it ended at.
+        let hh = p.para(&run, PAD, y, (w - PAD * 2).max(200), false);
+        y + hh + 8
     }
 
     fn dict_paths(&self) -> Vec<PathBuf> {
@@ -4844,7 +4874,7 @@ impl App {
                 Some((_, 0, e)) if !e.is_empty() => format!("unreadable: {}", e),
                 Some((_, 0, _)) => "0 entries".to_string(),
                 Some((_, n, _)) => format!("{} entries", n),
-                None => "-".to_string(),
+                None => "not read yet".to_string(),
             };
             rows.push((name, kind, human, folder, read));
         }
@@ -5032,12 +5062,27 @@ impl App {
         self.page_btn.clear();
         self.page_row.clear();
         let t = &DARK;
+        // A page is drawn only inside its body: never over the menu, the icon bar, the search
+        // row, the tabs or the Pinned row, however tall its content gets.
+        let clip_top = (self.page_top() - 6).max(0);
+        let saved_dc = unsafe { SaveDC(p.hdc) };
+        unsafe {
+            let rgn = CreateRectRgn(0, clip_top, w, h);
+            SelectClipRgn(p.hdc, rgn);
+            let _ = DeleteObject(rgn);
+        }
         let mut y = self.page_top() + 6;
         match self.view {
             View::Dictionaries => {
                 if self.dict_rows.is_empty() {
                     self.dict_table();
                 }
+                let vis = (h - self.page_top()).max(1);
+                let maxs = (self.dict_page_h - vis).max(0);
+                if self.scroll > maxs {
+                    self.scroll = maxs;
+                }
+                y = self.page_top() + 6 - self.scroll;
                 let n = self.idx.as_ref().map(|i| i.n).unwrap_or(0);
                 let sub = format!("{} files, {} entries", self.dict_rows.len(), n);
                 y = self.page_title(p, y, "Dictionaries", &sub);
@@ -5092,7 +5137,8 @@ impl App {
                     p.text_at(&l, PAD + 10, y, 9.0, 400, false, t.dim, false);
                     y += 14;
                 }
-                let _ = y;
+                self.dict_page_h = (y - (self.page_top() + 6)).max(0);
+                self.page_h = self.dict_page_h;
                 let foot = format!("Data folder: {}", self.dir.to_string_lossy());
                 let f = self.fit(p, &foot, 9.0, w - PAD * 2);
                 p.text_at(&f, PAD, h - 24, 9.0, 400, false, t.dim, false);
@@ -5227,6 +5273,9 @@ impl App {
                 }
             }
             _ => {}
+        }
+        unsafe {
+            RestoreDC(p.hdc, saved_dc);
         }
     }
 }
@@ -6295,6 +6344,167 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let _ = t.kill();
         let _ = t.wait();
     }
+    // (e) a real third-party program whose text the accessibility tree can see: notepad.
+    // Same dwell, same heartbeat and CPU check, same popup and word assertion.
+    let mut np = std::process::Command::new("notepad.exe").spawn().ok();
+    let mut npw: HWND = HWND::default();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        npw = unsafe { FindWindowW(w!("Notepad"), PCWSTR::null()) }.unwrap_or_default();
+        if !npw.is_invalid() {
+            break;
+        }
+    }
+    if npw.is_invalid() {
+        fails += 1;
+        lines.push("7e notepad: it did not open, so the third-party text check could not run".into());
+    } else {
+        unsafe {
+            SetWindowPos(npw, HWND_TOPMOST, TARGET_X, TARGET_Y, 540, 200, SWP_SHOWWINDOW);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let ed = unsafe { FindWindowExW(npw, HWND::default(), w!("Edit"), PCWSTR::null()) }.unwrap_or_default();
+        if !ed.is_invalid() {
+            let _ = unsafe { SetWindowTextW(ed, w!("car")) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let mut er = RECT::default();
+        let _ = unsafe { GetWindowRect(ed, &mut er) };
+        let mut hit: Option<((i32, i32), String, u64)> = None;
+        'note: for dy in [14, 30] {
+            for k in 0..6 {
+                let x = er.left + 22 + k * 24;
+                let y = er.top + dy;
+                let hh = hover_case((x, y), 1000);
+                if hh.0 && hh.2.to_lowercase().contains("car") {
+                    hit = Some(((x, y), hh.2.clone(), hh.1));
+                    break 'note;
+                }
+            }
+        }
+        let (n_live, n_cpu, n_ans, n_sent) = responsiveness(hwnd, 10);
+        match hit {
+            Some(((x, y), wd, ms)) => lines.push(format!(
+                "7e notepad text: popup true at ({}, {}), took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
+                x, y, ms, wd, n_ans, n_sent, n_cpu
+            )),
+            None => {
+                fails += 1;
+                lines.push(format!(
+                    "7e notepad text: no popup with the word over notepad; ten seconds: answered {}/{}, cpu +{:.2} s",
+                    n_ans, n_sent, n_cpu
+                ));
+            }
+        }
+        if !n_live || n_cpu > 3.0 {
+            fails += 1;
+            lines.push("   FAIL the window stopped answering over notepad".into());
+        }
+        if let Some(t) = np.as_mut() {
+            let _ = t.kill();
+            let _ = t.wait();
+        }
+    }
+
+    // (f) a third-party window with no text in its accessibility tree: the word shown as a
+    // picture, in Paint. The word can only come off the screen.
+    let word_png = out.join("third-party-word.png");
+    let mut tgt3 = std::process::Command::new(&exe).arg("--target").spawn().ok();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let tw = unsafe { FindWindowW(w!("HoverTargetWnd"), PCWSTR::null()) }.unwrap_or_default();
+    let mut shot_ok = false;
+    if !tw.is_invalid() {
+        shot_ok = shot_window(tw, &word_png);
+    }
+    if let Some(t) = tgt3.as_mut() {
+        let _ = t.kill();
+        let _ = t.wait();
+    }
+    if !shot_ok {
+        fails += 1;
+        lines.push("7f image of the word: could not make the picture".into());
+    } else {
+        let mut paint = std::process::Command::new("mspaint.exe").arg(&word_png).spawn().ok();
+        let mut pw: HWND = HWND::default();
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            pw = unsafe { FindWindowW(w!("MSPaintApp"), PCWSTR::null()) }.unwrap_or_default();
+            if !pw.is_invalid() {
+                break;
+            }
+        }
+        let mut which = "paint";
+        if pw.is_invalid() {
+            // No Paint on this machine: the browser shows the same picture, also with no text.
+            if let Some(p) = paint.as_mut() {
+                let _ = p.kill();
+                let _ = p.wait();
+            }
+            let url = format!("file:///{}", word_png.to_string_lossy().replace('\\', "/"));
+            let edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+            paint = std::process::Command::new(edge)
+                .arg(format!("--app={}", url))
+                .arg("--window-position=200,520")
+                .arg("--window-size=560,300")
+                .arg("--no-first-run")
+                .spawn()
+                .ok();
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                pw = unsafe { FindWindowW(w!("Chrome_WidgetWin_1"), PCWSTR::null()) }.unwrap_or_default();
+                if !pw.is_invalid() {
+                    break;
+                }
+            }
+            which = "browser";
+        }
+        if pw.is_invalid() {
+            fails += 1;
+            lines.push("7f image of the word: neither Paint nor the browser opened".into());
+        } else {
+            unsafe {
+                SetWindowPos(pw, HWND_TOPMOST, TARGET_X, TARGET_Y, 560, 260, SWP_SHOWWINDOW);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let mut pr = RECT::default();
+            let _ = unsafe { GetWindowRect(pw, &mut pr) };
+            let mut hit: Option<((i32, i32), String, u64)> = None;
+            'paint: for dy in [70, 110, 150, 190] {
+                for k in 0..4 {
+                    let x = pr.left + 50 + k * 50;
+                    let y = pr.top + dy;
+                    let hh = hover_case((x, y), 1000);
+                    if hh.0 && hh.2.to_lowercase().contains("car") {
+                        hit = Some(((x, y), hh.2.clone(), hh.1));
+                        break 'paint;
+                    }
+                }
+            }
+            let (p_live, p_cpu, p_ans, p_sent) = responsiveness(hwnd, 10);
+            match hit {
+                Some(((x, y), wd, ms)) => lines.push(format!(
+                    "7f {} picture, no accessibility text: popup true at ({}, {}), took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
+                    which, x, y, ms, wd, p_ans, p_sent, p_cpu
+                )),
+                None => {
+                    fails += 1;
+                    lines.push(format!(
+                        "7f {} picture: no popup with the word; ten seconds: answered {}/{}, cpu +{:.2} s",
+                        which, p_ans, p_sent, p_cpu
+                    ));
+                }
+            }
+            if !p_live || p_cpu > 3.0 {
+                fails += 1;
+                lines.push("   FAIL the window stopped answering over the picture".into());
+            }
+        }
+        if let Some(p) = paint.as_mut() {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+    }
+
     if drop_ok.is_err() {
         fails += 1;
     }
@@ -7036,6 +7246,18 @@ pub fn build_index(files: &[PathBuf], out: &Path) -> BuildReport {
     }
     let entries = items.len();
     let bytes = index::build(out, items).unwrap_or(0);
+    // What each file gave, kept beside the index: after a restart the page can still say it.
+    let side = out.with_extension("files");
+    let mut txt = String::new();
+    for (name, n, e) in per_file.iter() {
+        txt.push_str(&format!(
+            "{}\t{}\t{}\n",
+            name.replace('\t', " ").replace('\n', " "),
+            n,
+            e.replace('\t', " ").replace('\n', " ")
+        ));
+    }
+    let _ = std::fs::write(&side, txt);
     if let Ok(mut g) = FILEINFO.lock() {
         *g = per_file.clone();
     }
