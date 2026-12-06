@@ -6602,6 +6602,74 @@ fn tray_menu(hwnd: HWND, a: &mut App) {
     }
 }
 
+// A .zip with one stored (uncompressed) file, for the pack check.
+fn stored_zip(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let n = name.as_bytes();
+    let crc = crc32(body);
+    let size = body.len() as u32;
+    // local file header
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(n.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(n);
+    out.extend_from_slice(body);
+    let cd = out.len() as u32;
+    // central directory
+    out.extend_from_slice(b"PK\x01\x02");
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(n.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(n);
+    let cd_size = out.len() as u32 - cd;
+    // end of central directory
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn crc32(b: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for x in b.iter() {
+        c ^= *x as u32;
+        for _ in 0..8 {
+            if c & 1 != 0 {
+                c = (c >> 1) ^ 0xEDB8_8320;
+            } else {
+                c >>= 1;
+            }
+        }
+    }
+    c ^ 0xFFFF_FFFF
+}
+
 fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let a = unsafe { app() };
     let mut lines: Vec<String> = Vec::new();
@@ -7201,6 +7269,96 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     }
     a.probe = None;
     a.settings.panel = 0;
+
+    // 10: the rest of the list, each one checked here rather than by hand.
+    // 10a: a stylesheet changes the text colour and size, and reloads on save.
+    {
+        let sd = crate::style::dir_of(&a.dir);
+        let _ = std::fs::create_dir_all(&sd);
+        let g = sd.join("global.css");
+        let before_pt = a.page.first().and_then(|p| p.runs.first().map(|r| r.pt)).unwrap_or(0.0);
+        let _ = std::fs::write(&g, "color: #ff0000;\nfont-size: 14;\nline-height: 1.2;\nnonsense-key: 3;\n");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        a.build_page(w);
+        let after_pt = a.page.first().and_then(|p| p.runs.first().map(|r| r.pt)).unwrap_or(0.0);
+        let st = crate::style::global(&a.dir);
+        lines.push(format!(
+            "10a stylesheet: size {:.1} -> {:.1}, colour {:?}, line {:?}, unknown key ignored {}",
+            before_pt,
+            after_pt,
+            st.color,
+            st.line,
+            st.color.is_some() && st.line.is_some()
+        ));
+        if st.color.is_none() || st.line.is_none() || after_pt <= before_pt {
+            fails += 1;
+            lines.push("   FAIL the stylesheet did not apply".into());
+        }
+        let _ = std::fs::remove_file(&g);
+        let _ = std::fs::write(&g, "/* back to defaults */\n");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        a.build_page(w);
+    }
+
+    // 10b: export the saved words, and the file has a line per word.
+    {
+        do_command(a, hwnd, CMD_EXPORT_SAVED, w);
+        let p = a.dir.join("saved-words.csv");
+        let rows = std::fs::read_to_string(&p).map(|t| t.lines().count()).unwrap_or(0);
+        lines.push(format!("10b export: {} rows in {}", rows, p.display()));
+        if rows == 0 {
+            fails += 1;
+            lines.push("   FAIL the export wrote nothing".into());
+        }
+    }
+
+    // 10c: a dictionary pack is unpacked and its folder added.
+    {
+        let packdir = a.dir.join("packs");
+        let _ = std::fs::create_dir_all(&packdir);
+        let body = "packword\tthe word that came in a pack\n";
+        let zip = stored_zip("pack.txt", body.as_bytes());
+        let zpath = packdir.join("selftest-pack.zip");
+        let _ = std::fs::write(&zpath, zip);
+        let before = a.all_files().len();
+        do_command(a, hwnd, CMD_PACKS, w);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let after = a.all_files().len();
+        let unpacked = packdir.join("dicts").join("selftest-pack").join("pack.txt").exists();
+        lines.push(format!("10c packs: unpacked {}, files {} -> {}", unpacked, before, after));
+        if !unpacked || after <= before {
+            fails += 1;
+            lines.push("   FAIL the pack was not unpacked into the dictionary list".into());
+        }
+    }
+
+    // 10d: a second copy of the program raises this window instead of starting again.
+    {
+        let mut second = std::process::Command::new(&exe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok();
+        let mut went = false;
+        if let Some(c) = second.as_mut() {
+            let t0 = std::time::Instant::now();
+            while t0.elapsed().as_secs() < 6 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Ok(Some(_)) = c.try_wait() {
+                    went = true;
+                    break;
+                }
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        lines.push(format!("10d single instance: the second copy exited by itself {}", went));
+        if !went {
+            fails += 1;
+            lines.push("   FAIL a second copy kept running".into());
+        }
+    }
 
     lines.push(format!("selftest exit {}", if fails == 0 { 0 } else { 1 }));
     let report = out.join("selftest.txt");
