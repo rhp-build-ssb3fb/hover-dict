@@ -526,7 +526,6 @@ pub fn parse_senses(text: &str, src: &str, head: &str) -> (Vec<Sense>, Vec<Strin
     let _ = src;
     (list, leftover)
 }
-
 }
 
 mod mdx {
@@ -935,7 +934,6 @@ pub fn load_into(map: &mut HashMap<String, Vec<Entry>>, path: &str) -> Result<(S
     }
     Ok((m.title, added))
 }
-
 }
 
 mod index {
@@ -1157,7 +1155,6 @@ pub fn build(path: &std::path::Path, mut items: Vec<(String, Entry)>) -> std::io
     std::fs::rename(&tmp, path)?;
     Ok(out.len() as u64)
 }
-
 }
 
 #[cfg(windows)]
@@ -1319,6 +1316,14 @@ impl Painter {
         }
     }
 
+    pub fn vline(&mut self, x: i32, y1: i32, y2: i32, c: COLORREF) {
+        let b = self.brush(c);
+        let r = RECT { left: x, top: y1, right: x + 1, bottom: y2 };
+        unsafe {
+            FillRect(self.hdc, &r, b);
+        }
+    }
+
     // One wrapped paragraph. Returns the height it took.
     pub fn para(&mut self, r: &Run, x: i32, y: i32, w: i32, rtl: bool) -> i32 {
         let f = self.font(r.pt, r.weight, r.italic);
@@ -1327,14 +1332,16 @@ impl Painter {
             let old = SelectObject(self.hdc, f);
             SetTextColor(self.hdc, r.color);
             SetBkMode(self.hdc, TRANSPARENT);
-            let mut rc = RECT { left: x, top: y, right: x + w, bottom: y };
+            // Measure on its own rect: measuring rewrites the rect, and drawing into
+            // the rewritten one squeezes the line, which is what broke right alignment.
+            let mut calc = RECT { left: x, top: y, right: x + w, bottom: y };
             let mut flags = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
             if rtl {
                 flags |= DT_RTLREADING | DT_RIGHT;
             }
-            DrawTextW(self.hdc, &mut text, &mut rc, flags);
-            let h = rc.bottom - rc.top;
-            rc.bottom = y + h;
+            DrawTextW(self.hdc, &mut text, &mut calc, flags);
+            let h = calc.bottom - calc.top;
+            let mut rc = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let mut flags2 = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
             if rtl {
                 flags2 |= DT_RTLREADING | DT_RIGHT;
@@ -1539,7 +1546,6 @@ pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
     }
     out
 }
-
 }
 
 #[cfg(windows)]
@@ -1879,7 +1885,6 @@ fn set_field(o: &str, key: &str, val: &str) -> String {
 pub fn map_len(m: &BTreeMap<String, i64>) -> usize {
     m.len()
 }
-
 }
 
 #[cfg(windows)]
@@ -1994,7 +1999,6 @@ impl Drop for Surface {
 }
 
 pub fn _unused(_: HWND) {}
-
 }
 
 #[cfg(windows)]
@@ -2103,7 +2107,6 @@ pub fn word_at(x: i32, y: i32) -> Option<String> {
 }
 
 pub fn _unused(_: HWND) {}
-
 }
 
 #[cfg(windows)]
@@ -2114,7 +2117,7 @@ use crate::index::Index;
 use crate::model::Entry;
 use crate::shot::Surface;
 use crate::store::{self, HistItem, Settings};
-use crate::ui::{self, Kind, Painter, Para, DARK};
+use crate::ui::{self, Kind, Painter, Para, Run, DARK};
 use crate::{build_index, dict_files};
 use std::path::PathBuf;
 use windows::core::{w, PCWSTR};
@@ -2128,6 +2131,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_HOVER: u32 = WM_APP + 1;
+const WM_INDEXED: u32 = WM_APP + 2;
+// What the first-run index build found, handed back to the window thread.
+static BUILD: std::sync::Mutex<Option<(usize, usize, f64)>> = std::sync::Mutex::new(None);
 const PAD: i32 = 26;
 const HEAD_H: i32 = 62;
 const EN_CHANGE: u32 = 0x0300;
@@ -2152,6 +2158,7 @@ pub struct App {
     pub hist: Vec<HistItem>,
     pub view: View,
     pub status: String,
+    pub building: bool,
     pub count_line: String,
     pub hwnd: HWND,
     pub edit: HWND,
@@ -2230,6 +2237,7 @@ impl App {
             hist: store::load_history(&dir),
             view: View::Search,
             status: String::new(),
+            building: false,
             count_line: String::new(),
             hwnd: HWND::default(),
             edit: HWND::default(),
@@ -2320,10 +2328,7 @@ impl App {
         self.entry = None;
         self.scroll = 0;
         if q.is_empty() {
-            self.count_line.clear();
-            self.page.clear();
-            self.page_h = 0;
-            self.chips.clear();
+            self.welcome_page(width);
             self.t_search = 0.0;
             return;
         }
@@ -2349,6 +2354,55 @@ impl App {
             store::note_lookup(&self.dir, &mut self.hist, &e.head);
         }
         self.t_search = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    // The page before anything is typed: what is loaded and how fast it opened.
+    fn welcome_page(&mut self, width: i32) {
+        let col = (width - PAD * 2).max(160);
+        let t = &DARK;
+        let n = self.idx.as_ref().map(|i| i.n).unwrap_or(0);
+        let mut page: Vec<Para> = Vec::new();
+        let (head, sub) = if self.building {
+            ("Reading the dictionaries".to_string(), "the first run builds the index once".to_string())
+        } else if n == 0 {
+            ("No dictionary yet".to_string(), "put the .mdx files next to the program, or in a dicts subfolder".to_string())
+        } else {
+            (
+                format!("{} entries", n),
+                format!("index opened in {:.2} ms, read straight from disk", self.t_open),
+            )
+        };
+        page.push(Para {
+            runs: vec![Run { s: head, pt: 17.0, weight: 700, italic: false, color: t.head }],
+            indent: 0,
+            gap: 6,
+            rtl: false,
+            kind: Kind::Para,
+        });
+        page.push(Para {
+            runs: vec![Run { s: sub, pt: 10.5, weight: 400, italic: false, color: t.dim }],
+            indent: 0,
+            gap: 3,
+            rtl: false,
+            kind: Kind::Para,
+        });
+        page.push(Para {
+            runs: vec![Run {
+                s: "Type to search. Rest the mouse on a word in any window to look it up here.".into(),
+                pt: 11.5,
+                weight: 400,
+                italic: false,
+                color: t.text,
+            }],
+            indent: 0,
+            gap: 22,
+            rtl: false,
+            kind: Kind::Para,
+        });
+        self.page = page;
+        self.page_h = measure(|p| self.measure_blocks(p, col));
+        self.chips = measure(|p| self.chip_rects(p, width));
+        self.count_line.clear();
     }
 
     fn build_page(&mut self, width: i32) {
@@ -2510,10 +2564,10 @@ impl App {
         let mut p = Painter::new(hdc);
         let t = &DARK;
         p.fill(RECT { left: x, top: y, right: x + w, bottom: y + h }, t.card);
-        p.hline(x, x + w - 1, y, t.sep);
-        p.hline(x, x + w - 1, y + h - 1, t.sep);
-        p.hline(x, x, y, t.sep);
-        p.hline(x + w - 1, x + w - 1, y, t.sep);
+        p.hline(x, x + w, y, t.sep);
+        p.hline(x, x + w, y + h - 1, t.sep);
+        p.vline(x, y, y + h, t.sep);
+        p.vline(x + w - 1, y, y + h, t.sep);
         let mut cy = y + 8;
         let col = w - 24;
         for item in self.popup_page.clone() {
@@ -2790,6 +2844,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hover_tick();
             LRESULT(0)
         }
+        WM_INDEXED => {
+            let a = app();
+            let info = BUILD.lock().ok().and_then(|mut g| g.take());
+            a.building = false;
+            a.status.clear();
+            if let Some((entries, files, ms)) = info {
+                a.note(&format!("index built: files {} entries {} in {:.0} ms", files, entries, ms));
+            }
+            let t0 = std::time::Instant::now();
+            a.open_index();
+            a.t_open = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(a.hwnd, &mut rc);
+            let w = rc.right - rc.left;
+            if a.query.is_empty() {
+                a.welcome_page(w);
+            } else {
+                a.run_search(w);
+            }
+            InvalidateRect(a.hwnd, None, false);
+            LRESULT(0)
+        }
         WM_HOVER => {
             let word = String::from_raw_parts(lp.0 as *mut u8, wp.0, wp.0);
             let a = app();
@@ -2936,8 +3012,16 @@ pub fn run(args: Vec<String>) {
     if phase == "startup" && std::env::var("HOVERDICT_COLD").is_ok() {
         let _ = std::fs::remove_file(a.index_path());
     }
+    // The index is the whole speed story: open it straight from disk. On a true
+    // first run there is nothing to open yet, so the window comes up first and the
+    // build runs on a worker thread instead of holding the launch.
     if !a.open_index() {
-        a.rebuild_index();
+        if shot.is_some() {
+            a.rebuild_index();
+        } else {
+            a.building = true;
+            a.status = "first run: building the index from the dictionary files, once".into();
+        }
     }
     a.t_ready = since_launch_ms();
     unsafe {
@@ -2989,6 +3073,48 @@ pub fn run(args: Vec<String>) {
         }
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
+        app.t_ready = since_launch_ms();
+        if app.building {
+            let files = dict_files(&app.dict_dirs());
+            let out = app.index_path();
+            let h = hwnd.0 as usize;
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                let r = build_index(&files, &out);
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if let Ok(mut g) = BUILD.lock() {
+                    *g = Some((r.entries, r.files, ms));
+                }
+                unsafe {
+                    let _ = PostMessageW(HWND(h as *mut _), WM_INDEXED, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+        // Warm the text path (font loading, Arabic shaping) off the message loop, so
+        // the first keystroke after launch costs the same as every one after it.
+        std::thread::spawn(|| unsafe {
+            if let Some(s) = Surface::new(360, 140) {
+                let mut p = Painter::new(s.dc);
+                let t = &DARK;
+                let en = Run {
+                    s: "a road vehicle with four wheels".into(),
+                    pt: 11.5,
+                    weight: 400,
+                    italic: false,
+                    color: t.text,
+                };
+                let ar = Run {
+                    s: "\u{0633}\u{064A}\u{0627}\u{0631}\u{0629}: \u{0645}\u{0631}\u{0643}\u{0628}\u{0629}".into(),
+                    pt: 14.0,
+                    weight: 400,
+                    italic: false,
+                    color: t.trans,
+                };
+                p.para(&en, 0, 0, 320, false);
+                p.para(&ar, 0, 24, 320, true);
+                p.row(&[en], 0, 48, 10);
+            }
+        });
         SetTimer(hwnd, 1, 60, None);
         crate::hover::start();
         let mut msg = MSG::default();
@@ -3011,6 +3137,9 @@ fn render(app: &mut App, w: i32, h: i32, path: &str) {
 }
 
 fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
+    if let Some(d) = dump {
+        let _ = std::fs::write(d, format!("phase {} started\n", phase));
+    }
     unsafe {
         let a = app();
         let word = std::env::var("HOVERDICT_WORD").unwrap_or_else(|_| "car".to_string());
@@ -3087,7 +3216,6 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
         }
     }
 }
-
 }
 
 use std::collections::HashMap;
@@ -3217,4 +3345,4 @@ pub fn print_entry(e: &model::Entry) {
         }
     }
     println!("  src: {}", e.sources.join(" · "));
-  }
+}
