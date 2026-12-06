@@ -5538,6 +5538,315 @@ pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
 }
 }
 
+
+// ---- the self test: the exe runs itself the way a person would, and photographs itself ----
+
+fn pump() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+// The window's own pixels, off its own device context.
+fn shot_window(hwnd: HWND, path: &std::path::Path) -> bool {
+    unsafe {
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_err() {
+            return false;
+        }
+        let (w, h) = (rc.right, rc.bottom);
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let sf = match Surface::new(w, h) {
+            Some(x) => x,
+            None => return false,
+        };
+        let src = GetDC(hwnd);
+        let ok = BitBlt(sf.dc, 0, 0, w, h, src, 0, 0, SRCCOPY).is_ok();
+        ReleaseDC(hwnd, src);
+        ok && sf.save(&path.to_string_lossy()).is_ok()
+    }
+}
+
+fn post_hover(hwnd: HWND, word: &str) {
+    let b = word.as_bytes().to_vec().into_boxed_slice();
+    let n = b.len();
+    let ptr = Box::into_raw(b) as *mut u8;
+    unsafe {
+        let _ = PostMessageW(hwnd, WM_HOVER, WPARAM(n), LPARAM(ptr as isize));
+    }
+    pump();
+}
+
+// A drop the way Explorer makes one: the same message, the same list of paths.
+fn synth_drop(hwnd: HWND, paths: &[String]) -> bool {
+    unsafe {
+        let mut names: Vec<u16> = Vec::new();
+        for p in paths {
+            for u in p.encode_utf16() {
+                names.push(u);
+            }
+            names.push(0);
+        }
+        names.push(0);
+        let size = 20 + names.len() * 2;
+        let h = match windows::Win32::System::Memory::GlobalAlloc(
+            windows::Win32::System::Memory::GMEM_MOVEABLE | windows::Win32::System::Memory::GMEM_ZEROINIT,
+            size,
+        ) {
+            Ok(h) => h,
+            Err(_) => return false,
+        };
+        if h.0.is_null() {
+            return false;
+        }
+        let base = windows::Win32::System::Memory::GlobalLock(h) as *mut u8;
+        if base.is_null() {
+            return false;
+        }
+        std::ptr::write_unaligned(base as *mut u32, 20);
+        std::ptr::write_unaligned(base.add(16) as *mut i32, 1);
+        let dst = base.add(20) as *mut u16;
+        std::ptr::copy_nonoverlapping(names.as_ptr(), dst, names.len());
+        let _ = windows::Win32::System::Memory::GlobalUnlock(h);
+        let _ = PostMessageW(hwnd, WM_DROPFILES, WPARAM(h.0 as usize), LPARAM(0));
+    }
+    true
+}
+
+fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
+    let a = unsafe { app() };
+    let mut lines: Vec<String> = Vec::new();
+    let mut fails = 0;
+    let _ = std::fs::create_dir_all(out);
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    let (w, h) = (rc.right, rc.bottom);
+
+    // 1: it launched
+    let entries = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
+    lines.push(format!(
+        "1 launch: window {}x{}, index {} entries, ready {:.0} ms",
+        w, h, entries, a.t_ready
+    ));
+    if entries == 0 {
+        fails += 1;
+        lines.push("   FAIL the index is empty".into());
+    }
+
+    // 2: a search, the way typing does it
+    a.query = "car".to_string();
+    unsafe {
+        SetWindowTextW(a.edit, w!("car"));
+    }
+    a.run_search(w);
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    lines.push(format!(
+        "2 search car: {} matches, page {} blocks, height {}",
+        a.hits.len(),
+        a.page.len(),
+        a.page_h
+    ));
+    if a.entry.is_none() {
+        fails += 1;
+        lines.push("   FAIL no entry for the word".into());
+    }
+    let shot = out.join("selftest-search.png");
+    lines.push(format!("   picture {} {}", shot.display(), shot_window(hwnd, &shot)));
+
+    // 3: every page
+    let mut page_report: Vec<String> = Vec::new();
+    a.dict_table();
+    page_report.push(format!("Dictionaries {} rows", a.dict_rows.len()));
+    a.view = View::Dictionaries;
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    let shot = out.join("selftest-dictionaries.png");
+    let _ = shot_window(hwnd, &shot);
+    a.view = View::Settings;
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    page_report.push(format!("Settings {} rows", a.settings_rows().len()));
+    let shot = out.join("selftest-settings.png");
+    let _ = shot_window(hwnd, &shot);
+    a.view = View::Favourites;
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    page_report.push(format!("Favourites {} rows", a.favs.len()));
+    let shot = out.join("selftest-favourites.png");
+    let _ = shot_window(hwnd, &shot);
+    a.new_question();
+    a.view = View::Quiz;
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    page_report.push(format!("Quiz {} choices", a.quiz.opts.len()));
+    let shot = out.join("selftest-quiz.png");
+    let _ = shot_window(hwnd, &shot);
+    lines.push(format!("3 pages: {}", page_report.join(", ")));
+    a.view = View::Search;
+    a.run_search(w);
+    pump();
+
+    // 4: tabs
+    let before = a.tabs.len();
+    a.new_tab(w);
+    a.query = "book".to_string();
+    a.run_search(w);
+    pump();
+    lines.push(format!(
+        "4 tabs: {} then {}, titles {:?}",
+        before,
+        a.tabs.len(),
+        a.tabs.iter().map(|t| t.title.clone()).collect::<Vec<String>>()
+    ));
+    if a.tabs.len() != before + 1 {
+        fails += 1;
+        lines.push("   FAIL the tab did not open".into());
+    }
+    a.close_tab(w);
+    pump();
+
+    // 5: zoom, and the value it leaves behind
+    a.query = "car".to_string();
+    a.run_search(w);
+    pump();
+    let h100 = a.page_h;
+    a.set_zoom(1.15, hwnd);
+    pump();
+    let h115 = a.page_h;
+    a.set_zoom(0.85, hwnd);
+    pump();
+    let h85 = a.page_h;
+    a.set_zoom(1.0, hwnd);
+    pump();
+    lines.push(format!(
+        "5 zoom: page height {} at 1.00, {} at 1.15, {} at 0.85, saved zoom {}",
+        h100, h115, h85, a.settings.zoom
+    ));
+    if !(h115 > h100 && h85 < h100) {
+        fails += 1;
+        lines.push("   FAIL the zoom did not change the page".into());
+    }
+
+    // 6: a dictionary dropped on the window, read where it sits
+    let fixture = out.join("selftest-drop.tsv");
+    let _ = std::fs::write(&fixture, "hoverprobe\tn.\ta word dropped on the window\n");
+    let before = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
+    if synth_drop(hwnd, &[fixture.to_string_lossy().to_string()]) {
+        pump();
+        for _ in 0..40 {
+            if a.idx.as_ref().map(|i| i.count()).unwrap_or(0) > before {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            pump();
+        }
+    }
+    let after = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
+    let registered = extra_list_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.contains("selftest-drop.tsv"))
+        .unwrap_or(false);
+    lines.push(format!(
+        "6 drop: {} entries before, {} after, registered in place {}, status: {}",
+        before, after, registered, a.status
+    ));
+    if !registered || after <= before {
+        fails += 1;
+        lines.push("   FAIL the dropped file was not taken".into());
+    }
+
+    // 7: a hover over real text in a real window, read off the screen
+    a.probe = Some((120, 300, "car".to_string()));
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    let mut wr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut wr);
+        SetCursorPos(wr.left + 150, wr.top + 34 + 316);
+    }
+    a.dwell_start = 0;
+    let mut shown = false;
+    for _ in 0..80 {
+        hover_tick();
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if a.show_popup {
+            shown = true;
+            break;
+        }
+    }
+    lines.push(format!(
+        "7 hover: popup {} at {}, word {:?}",
+        shown, a.show_popup, a.popup_word
+    ));
+    if shown {
+        let shot = out.join("selftest-hover.png");
+        let ok = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
+        lines.push(format!("   picture {} {}", shot.display(), ok));
+    } else {
+        fails += 1;
+        lines.push("   FAIL no popup appeared".into());
+    }
+
+    // 8: the three panel modes, each photographed
+    let word = if a.popup_word.is_empty() { "car".to_string() } else { a.popup_word.clone() };
+    for mode in 0..3u8 {
+        a.settings.panel = mode;
+        unsafe {
+            ShowWindow(a.popup, SW_HIDE);
+        }
+        a.show_popup = false;
+        a.last_hover.clear();
+        post_hover(hwnd, &word);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        pump();
+        let shot = out.join(format!("selftest-panel{}.png", mode));
+        let ok = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
+        lines.push(format!(
+            "8 panel {}: popup {}x{}, shown {}, picture {} {}",
+            mode, a.popup_w, a.popup_h, a.show_popup, shot.display(), ok
+        ));
+        if !ok {
+            fails += 1;
+        }
+    }
+    a.probe = None;
+    a.settings.panel = 0;
+
+    lines.push(format!("selftest exit {}", if fails == 0 { 0 } else { 1 }));
+    let report = out.join("selftest.txt");
+    let _ = std::fs::write(&report, lines.join("\n") + "\n");
+    for l in lines.iter() {
+        println!("{}", l);
+    }
+    if fails == 0 {
+        0
+    } else {
+        1
+    }
+}
+
 pub fn run(args: Vec<String>) {
     crate::ocr::start();
     unsafe {
@@ -5628,6 +5937,11 @@ pub fn run(args: Vec<String>) {
         UpdateWindow(hwnd);
         // Files and folders can be dropped on the window: they are read where they sit.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
+        // The self test drives this same window and photographs it.
+        if let Some(dir) = arg(&args, "--selftest") {
+            let code = selftest(hwnd, std::path::Path::new(&dir));
+            std::process::exit(code);
+        }
         app.t_ready = since_launch_ms();
         if app.building {
             let files = app.all_files();
