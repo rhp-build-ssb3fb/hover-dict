@@ -2356,6 +2356,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, BSTR};
@@ -2401,6 +2402,45 @@ pub fn start() {
             DispatchMessageW(&msg);
         }
     });
+}
+
+// Which process owns the window under a point, and which process we are.
+pub fn pid_at(x: i32, y: i32) -> u32 {
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        if h.is_invalid() {
+            return 0;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(h, Some(&mut pid));
+        pid
+    }
+}
+
+pub fn our_pid() -> u32 {
+    unsafe { GetCurrentProcessId() }
+}
+
+// One read at a time, and never longer than the caller allows. A read that hangs keeps
+// the flag set, so the app stops asking instead of piling up stuck threads.
+pub static READING: AtomicBool = AtomicBool::new(false);
+// A hover answer that arrives after this instant is dropped instead of shown.
+pub static DROP_AFTER: AtomicI64 = AtomicI64::new(0);
+
+pub fn read_word_bounded(x: i32, y: i32, ms: u64) -> Option<String> {
+    if READING.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let w = word_at(x, y);
+        let _ = tx.send(w);
+        READING.store(false, Ordering::SeqCst);
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(ms)) {
+        Ok(w) => w,
+        Err(_) => None,
+    }
 }
 
 pub fn cursor() -> (i32, i32) {
@@ -2712,6 +2752,7 @@ pub struct App {
     pub hist: Vec<HistItem>,
     pub view: View,
     pub dict_rows: Vec<(String, String, String, String)>,
+    pub where_lines: Vec<String>,
     pub dict_sel: Option<usize>,
     pub favs: Vec<Fav>,
     pub fav_sel: Option<usize>,
@@ -2849,6 +2890,7 @@ impl App {
             hist: store::load_history(&dir),
             view: View::Search,
             dict_rows: Vec::new(),
+            where_lines: Vec::new(),
             dict_sel: None,
             favs: store::load_favs(&dir),
             fav_sel: None,
@@ -2902,6 +2944,10 @@ impl App {
     }
 
     fn dict_dirs(&self) -> Vec<PathBuf> {
+        search_dirs(&self.dir)
+    }
+
+    fn dict_dirs_old(&self) -> Vec<PathBuf> {
         let mut v = vec![self.dir.clone()];
         let d = self.dir.join("dicts");
         if d.exists() {
@@ -4368,6 +4414,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_HOVER => {
             let word = String::from_raw_parts(lp.0 as *mut u8, wp.0, wp.0);
+            // A late answer is dropped: a hover that takes longer than the allowance is
+            // worse than no popup at all.
+            let due = crate::hover::DROP_AFTER.swap(0, std::sync::atomic::Ordering::SeqCst);
+            let late = due > 0 && crate::hover::now_ms() > due;
             let a = app();
             a.hover_busy = false;
             if let Ok(mut log) = crate::hover::OCRLOG.lock() {
@@ -4375,6 +4425,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.note(l);
                 }
                 log.clear();
+            }
+            if late {
+                if let Ok(mut log) = crate::hover::OCRLOG.lock() {
+                    log.push("tick: the answer came too late, dropped".to_string());
+                }
+                a.hover_busy = false;
+                return LRESULT(0);
             }
             if !word.is_empty() && word != a.last_hover {
                 a.last_hover = word.clone();
@@ -4495,17 +4552,15 @@ fn hover_tick() {
         let avoid = a.popup_rect;
         let lang = LANGS[a.settings.lang as usize % 7].to_string();
         std::thread::spawn(move || {
-            let got = std::panic::catch_unwind(|| crate::hover::word_at(x, y));
-            let mut word = match &got {
-                Ok(Some(w)) => w.clone(),
-                Ok(None) => String::new(),
-                Err(_) => {
-                    if let Ok(mut l) = crate::hover::OCRLOG.lock() {
-                        l.push("tick: the accessibility read panicked".to_string());
-                    }
-                    String::new()
+            // Our own windows are never read. Reading them deadlocks the window we are
+            // hovering over, and the answer would be our own text anyway.
+            if crate::hover::pid_at(x, y) == crate::hover::our_pid() {
+                if let Ok(mut l) = crate::hover::OCRLOG.lock() {
+                    l.push("tick: our own window, no read".to_string());
                 }
-            };
+                return;
+            }
+            let mut word = crate::hover::read_word_bounded(x, y, 150).unwrap_or_default();
             if let Ok(mut l) = crate::hover::OCRLOG.lock() {
                 l.push(format!("tick: word {:?} ocr {}", word, ocr_on));
             }
@@ -4525,6 +4580,7 @@ fn hover_tick() {
                 if let Ok(mut l) = crate::hover::OCRLOG.lock() {
                     l.push("tick: reader asked".to_string());
                 }
+                crate::hover::DROP_AFTER.store(crate::hover::now_ms() + 150, std::sync::atomic::Ordering::SeqCst);
                 crate::ocr::request(hwnd_raw, x, y, avoid, &[tag.to_string(), "en-US".to_string(), "ar".to_string()]);
                 return;
             }
@@ -4763,6 +4819,7 @@ impl App {
             rows.push((name, kind, human, folder));
         }
         self.dict_rows = rows;
+        self.where_lines = folder_report(&self.dir);
     }
 
     fn settings_rows(&self) -> Vec<(String, String, Vec<String>)> {
@@ -4983,6 +5040,27 @@ impl App {
                 );
                 let hint = "Supported formats: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict or .dict.dz), XDXF (.xdxf), MDict (.mdx, including files that only encrypt their index). Babylon .bgl and SQLite are not supported.";
                 y = self.hint(p, w, y, hint);
+                // Where it looked, and what each folder held. An empty list has to say why.
+                if self.where_lines.is_empty() {
+                    self.where_lines = folder_report(&self.dir);
+                }
+                let head = if self.dict_rows.is_empty() {
+                    "No dictionaries found. These are the folders it looked in:"
+                } else {
+                    "Folders it looks in:"
+                };
+                let hl = self.fit(p, head, 9.0, w - PAD * 2);
+                p.text_at(&hl, PAD, y, 9.0, 400, false, t.dim, false);
+                y += 16;
+                let wl = self.where_lines.clone();
+                for line in wl.iter().take(8) {
+                    if y > h - 110 {
+                        break;
+                    }
+                    let l = self.fit(p, line, 9.0, w - PAD * 2);
+                    p.text_at(&l, PAD + 10, y, 9.0, 400, false, t.dim, false);
+                    y += 14;
+                }
                 let _ = y;
                 let foot = format!("Data folder: {}", self.dir.to_string_lossy());
                 let f = self.fit(p, &foot, 9.0, w - PAD * 2);
@@ -5426,10 +5504,82 @@ pub fn profile_dir() -> Option<PathBuf> {
     std::env::var("USERPROFILE").ok().map(PathBuf::from)
 }
 
+// Every folder the app looks in for dictionaries, in the order it looks.
+pub fn search_dirs(exe_dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut v = vec![exe_dir.to_path_buf()];
+    let d = exe_dir.join("dicts");
+    if d.exists() {
+        v.push(d);
+    }
+    if let Some(appdata) = crate::app::dictpaths::appdata_dir() {
+        let hd = appdata.join("HoverDict");
+        v.push(hd.join("dicts"));
+        v.push(hd.join("packs"));
+        let vl = appdata.join("VidLingoDictionaries");
+        v.push(vl.join("dicts"));
+        v.push(vl.join("packs"));
+        if let Ok(t) = std::fs::read_to_string(hd.join("settings.json")) {
+            for f in crate::app::json_strings_after(&t, "DictFolders") {
+                if !f.trim().is_empty() {
+                    v.push(PathBuf::from(f.trim()));
+                }
+            }
+        }
+    }
+    if let Some(profile) = crate::app::dictpaths::profile_dir() {
+        v.push(profile.join("Downloads"));
+    }
+    for p in crate::app::dictpaths::read_extra() {
+        if p.is_dir() {
+            v.push(p);
+        }
+    }
+    if let Ok(extra) = std::env::var("HOVERDICT_MDX_DIRS") {
+        for p in extra.split(';') {
+            if !p.trim().is_empty() {
+                v.push(PathBuf::from(p.trim()));
+            }
+        }
+    }
+    v
+}
+
+// What each folder held, so an empty list says where it looked instead of nothing.
+pub fn folder_report(exe_dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in search_dirs(exe_dir) {
+        let exists = d.is_dir();
+        let n = if exists {
+            let mut files = Vec::new();
+            crate::collect(&d, &mut files, 0);
+            files.iter().filter(|p| is_dict_ext(p)).count()
+        } else {
+            0
+        };
+        out.push(format!(
+            "{}  {}",
+            d.to_string_lossy(),
+            if exists { format!("{} files", n) } else { "missing".to_string() }
+        ));
+    }
+    out
+}
+
 pub fn is_dict_ext(p: &std::path::Path) -> bool {
     matches!(
         p.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref(),
-        Some("mdx") | Some("ifo") | Some("dsl") | Some("dz") | Some("xdxf") | Some("tsv")
+        Some("mdx")
+            | Some("ifo")
+            | Some("dsl")
+            | Some("dz")
+            | Some("xdxf")
+            | Some("tsv")
+            | Some("txt")
+            | Some("csv")
+            | Some("json")
+            | Some("dict")
+            | Some("dic")
+            | Some("dct")
     )
 }
 
@@ -5739,6 +5889,45 @@ fn synth_drop(hwnd: HWND, paths: &[String]) -> bool {
     true
 }
 
+// One hover case, bounded: it never waits longer than the caller allows, so a read that
+// hangs cannot freeze the window or the test.
+fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
+    let a = unsafe { app() };
+    if !a.popup.is_invalid() {
+        unsafe {
+            ShowWindow(a.popup, SW_HIDE);
+        }
+    }
+    a.show_popup = false;
+    a.last_hover.clear();
+    a.popup_word.clear();
+    a.hover_busy = false;
+    a.dwell_start = 0;
+    unsafe {
+        SetCursorPos(at.0, at.1);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let t0 = crate::hover::now_ms();
+    let mut shown = false;
+    while crate::hover::now_ms() - t0 < ms as i64 {
+        let (cx, cy) = crate::hover::cursor();
+        a.dwell_pt = (cx, cy);
+        if a.dwell_start == 0 {
+            a.dwell_start = crate::hover::now_ms() - 500;
+        }
+        a.hover_busy = false;
+        hover_tick();
+        pump();
+        if a.show_popup {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let took = (crate::hover::now_ms() - t0) as u64;
+    (shown, took, a.popup_word.clone())
+}
+
 fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let a = unsafe { app() };
     let mut lines: Vec<String> = Vec::new();
@@ -5761,6 +5950,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         "1 launch: window {}x{}, index {} entries, ready {:.0} ms",
         w, h, entries, a.t_ready
     ));
+    for l in folder_report(&a.dir).iter().take(14) {
+        lines.push(format!("   looked in: {}", l));
+    }
     if entries == 0 {
         fails += 1;
         lines.push("   FAIL the index is empty".into());
@@ -5914,70 +6106,80 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         lines.push("   FAIL the dropped file was not taken".into());
     }
 
-    // 7: a hover over real text in a real window, read off the screen
+    // 7: hover, four cases, each one bounded so a stuck read cannot freeze the window
     a.settings.hover = true;
     a.settings.ocr = true;
+    a.settings.dwell_ms = 150;
     a.hover_on = true;
     a.hover_busy = false;
-    a.last_hover.clear();
-    a.settings.dwell_ms = 150;
-    a.probe = None;
-    // The word lives in a second process's window, which exposes no accessibility text,
-    // so the word has to come off the screen the way it does in a PDF reader.
-    let mut target = std::process::Command::new(std::env::current_exe().unwrap_or_default())
-        .arg("--target")
-        .spawn()
-        .ok();
+    let exe = std::env::current_exe().unwrap_or_default();
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
+        let _ = UpdateWindow(hwnd);
+    }
+    let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+
+    // (a) our own window: never read, never a popup
+    let own = hover_case((140, 120), 1500);
+    lines.push(format!("7a own window: popup {}, took {} ms, word {:?}", own.0, own.1, own.2));
+    if own.0 {
+        fails += 1;
+        lines.push("   FAIL the popup opened over our own window".into());
+    }
+    if own.1 > 1400 {
+        fails += 1;
+        lines.push("   FAIL the own-window case was slow".into());
+    }
+
+    // (b) empty desktop
+    let desk = hover_case((sw - 6, 6), 1500);
+    lines.push(format!("7b desktop: popup {}, took {} ms, word {:?}", desk.0, desk.1, desk.2));
+    if desk.0 {
+        fails += 1;
+        lines.push("   FAIL the popup opened over empty desktop".into());
+    }
+
+    // (c) another process, no accessibility text: the word has to come off the screen
+    let mut target = std::process::Command::new(&exe).arg("--target").spawn().ok();
     std::thread::sleep(std::time::Duration::from_millis(1200));
     unsafe {
         SetWindowPos(hwnd, HWND_NOTOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
-        let _ = UpdateWindow(hwnd);
-        SetCursorPos(TARGET_X + 78, TARGET_Y + 60);
     }
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let mut shown = false;
-    let hover_ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    for _ in 0..80 {
-        // Keep the dwell anchored on the pointer, so the "moved away" rule never fires
-        // while the test waits for the word.
-        let (cx, cy) = crate::hover::cursor();
-        a.dwell_pt = (cx, cy);
-        if a.dwell_start == 0 {
-            a.dwell_start = crate::hover::now_ms() - 500;
-        }
-        a.hover_busy = false;
-        hover_tick();
-        pump();
-        if a.show_popup {
-            shown = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(60));
+    let ocr = hover_case((TARGET_X + 78, TARGET_Y + 60), 4000);
+    lines.push(format!("7c other process, no text: popup {}, took {} ms, word {:?}", ocr.0, ocr.1, ocr.2));
+    if !ocr.0 {
+        fails += 1;
+        lines.push("   FAIL no popup over a window without accessibility text".into());
     }
-    }));
-    if let Some(t) = target.as_mut() {
-        let _ = t.kill();
-        let _ = t.wait();
-    }
-    lines.push(format!("   drop step completed {}, hover step completed {}", drop_ok.is_ok(), hover_ok.is_ok()));
-    let last = crate::ocr::LAST.lock().ok().and_then(|g| {
-        g.as_ref().map(|r| format!("{:?} grab {:.1} prep {:.1} read {:.1}", r.text, r.ms_grab, r.ms_prep, r.ms_ocr))
-    });
-    let ocrlog: Vec<String> = crate::hover::OCRLOG.lock().map(|g| g.clone()).unwrap_or_default();
-    lines.push(format!(
-        "7 hover: popup {} at {}, word {:?}, reader {:?}",
-        shown, a.show_popup, a.popup_word, last
-    ));
-    for l in ocrlog.iter().take(6) {
-        lines.push(format!("   stage: {}", l));
-    }
-    if shown {
+    if ocr.0 {
         let shot = out.join("selftest-hover.png");
         let ok = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
         lines.push(format!("   picture {} {}", shot.display(), ok));
-    } else {
+    }
+    let last = crate::ocr::LAST.lock().ok().and_then(|g| {
+        g.as_ref().map(|r| format!("{:?} grab {:.1} prep {:.1} read {:.1}", r.text, r.ms_grab, r.ms_prep, r.ms_ocr))
+    });
+    lines.push(format!("   reader {:?}", last));
+    let ocrlog: Vec<String> = crate::hover::OCRLOG.lock().map(|g| g.clone()).unwrap_or_default();
+    for l in ocrlog.iter().rev().take(5) {
+        lines.push(format!("   stage: {}", l));
+    }
+
+    // (d) another process whose text the accessibility tree can see
+    let mut target2 = std::process::Command::new(&exe).arg("--target-edit").spawn().ok();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let acc = hover_case((TARGET_X + 60, TARGET_Y + 250), 4000);
+    lines.push(format!("7d other process, readable text: popup {}, took {} ms, word {:?}", acc.0, acc.1, acc.2));
+    if !acc.0 {
         fails += 1;
-        lines.push("   FAIL no popup appeared".into());
+        lines.push("   FAIL no popup over readable text in another process".into());
+    }
+    for t in [target.as_mut(), target2.as_mut()].into_iter().flatten() {
+        let _ = t.kill();
+        let _ = t.wait();
+    }
+    if drop_ok.is_err() {
+        fails += 1;
     }
 
     // 8: the three panel modes, each photographed
@@ -6039,7 +6241,7 @@ pub const TARGET_Y: i32 = 520;
 // A second window, in a second process, showing a word the accessibility tree cannot
 // see. The hover has to read it off the screen, which is the path a person meets in a
 // PDF reader or a game.
-pub fn run_target() {
+pub fn run_target(edit: bool) {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let cls = w!("HoverTargetWnd");
@@ -6056,7 +6258,7 @@ pub fn run_target() {
             w!("HoverTarget"),
             WS_POPUP | WS_VISIBLE,
             TARGET_X,
-            TARGET_Y,
+            if edit { TARGET_Y + 200 } else { TARGET_Y },
             420,
             140,
             None,
@@ -6069,6 +6271,26 @@ pub fn run_target() {
         };
         if h.is_invalid() {
             return;
+        }
+        if edit {
+            // A real edit control: the accessibility tree can read this one.
+            let f = CreateFontW(-30, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, w!("Segoe UI"));
+            if let Ok(e) = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                w!("car"),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_LEFT as u32),
+                20,
+                20,
+                320,
+                50,
+                h,
+                None,
+                hinst,
+                None,
+            ) {
+                SendMessageW(e, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
+            }
         }
         ShowWindow(h, SW_SHOWNOACTIVATE);
         UpdateWindow(h);
@@ -6617,6 +6839,32 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
 
     // Headless paths: used by the build check and by the self test on any platform.
+    if let Some(pos) = args.iter().position(|a| a == "--where") {
+        let out = PathBuf::from(args.get(pos + 1).cloned().unwrap_or_else(|| "where.txt".into()));
+        let exe = std::env::current_exe().unwrap_or_default();
+        let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+        let mut t = String::new();
+        t.push_str(&format!("exe: {}\n", exe.to_string_lossy()));
+        t.push_str(&format!(
+            "appdata: {}\n",
+            crate::app::dictpaths::appdata_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "unknown".into())
+        ));
+        t.push_str(&format!(
+            "profile: {}\n",
+            crate::app::dictpaths::profile_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "unknown".into())
+        ));
+        for l in crate::app::dictpaths::folder_report(&dir) {
+            t.push_str(&format!("{}\n", l));
+        }
+        let files = crate::dict_files(&crate::app::dictpaths::search_dirs(&dir));
+        t.push_str(&format!("dictionary files found: {}\n", files.len()));
+        for f in files.iter().take(40) {
+            t.push_str(&format!("  {}\n", f.to_string_lossy()));
+        }
+        let _ = std::fs::write(&out, t);
+        return;
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--build-index") {
         let out = PathBuf::from(args.get(pos + 1).cloned().unwrap_or_default());
         let dirs: Vec<PathBuf> = args[pos + 2..].iter().map(PathBuf::from).collect();
@@ -6649,7 +6897,11 @@ fn main() {
     #[cfg(windows)]
     {
         if args.iter().any(|a| a == "--target") {
-            app::run_target();
+            app::run_target(false);
+            return;
+        }
+        if args.iter().any(|a| a == "--target-edit") {
+            app::run_target(true);
             return;
         }
         app::run(args);
