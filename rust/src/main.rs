@@ -2230,6 +2230,7 @@ use crate::model::Entry;
 use crate::shot::Surface;
 use crate::store::{self, HistItem, Settings};
 use crate::ui::{self, Kind, Painter, Para, Run, DARK};
+use dictpaths::*;
 use crate::{build_index, dict_files};
 use std::path::PathBuf;
 use windows::core::{w, PCWSTR};
@@ -2244,6 +2245,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_HOVER: u32 = WM_APP + 1;
 const WM_INDEXED: u32 = WM_APP + 2;
+const WM_SCAN: u32 = WM_APP + 3;
+// What the first-run search of the user's own folders found.
+static SCAN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 // What the first-run index build found, handed back to the window thread.
 static BUILD: std::sync::Mutex<Option<(usize, usize, f64)>> = std::sync::Mutex::new(None);
 const PAD: i32 = 26;
@@ -2268,6 +2272,9 @@ pub struct App {
     pub scroll: i32,
     pub chips: Vec<(String, RECT)>,
     pub hist_chip: RECT,
+    pub add_dir_chip: RECT,
+    pub add_file_chip: RECT,
+    pub scanning: bool,
     pub hist_rows: Vec<(String, RECT, RECT)>,
     pub hist_mem: std::collections::HashSet<String>,
     pub hist_off: usize,
@@ -2368,6 +2375,9 @@ impl App {
             page_h: 0,
             scroll: 0,
             chips: Vec::new(),
+            add_dir_chip: RECT::default(),
+            add_file_chip: RECT::default(),
+            scanning: false,
             hist_chip: RECT::default(),
             hist_rows: Vec::new(),
             hist_mem: std::collections::HashSet::new(),
@@ -2418,18 +2428,17 @@ impl App {
         if d.exists() {
             v.push(d);
         }
-        // The folders the .NET app already uses on this machine, so his dictionaries
-        // are found where they are and nothing has to be added again.
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let hd = PathBuf::from(&appdata).join("HoverDict");
+        // Exactly the folders the .NET app looks in on this machine, so his
+        // dictionaries are found where they already are.
+        if let Some(appdata) = appdata_dir() {
+            let hd = appdata.join("HoverDict");
             for sub in ["dicts", "packs"] {
                 let p = hd.join(sub);
                 if p.exists() {
                     v.push(p);
                 }
             }
-            // The pack folder the .NET app downloads optional dictionaries into.
-            let vl = PathBuf::from(&appdata).join("VidLingoDictionaries");
+            let vl = appdata.join("VidLingoDictionaries");
             for sub in ["dicts", "packs"] {
                 let p = vl.join(sub);
                 if p.exists() {
@@ -2437,19 +2446,16 @@ impl App {
                 }
             }
             if let Ok(t) = std::fs::read_to_string(hd.join("settings.json")) {
-                if let Some(i) = t.find("\"DictFolders\"") {
-                    let rest = &t[i..];
-                    if let (Some(a), Some(b)) = (rest.find('['), rest.find(']')) {
-                        if b > a {
-                            for part in rest[a + 1..b].split(',') {
-                                let p = part.trim().trim_matches('"').replace("\\\\", "\\");
-                                if !p.is_empty() {
-                                    v.push(PathBuf::from(p));
-                                }
-                            }
-                        }
+                for f in json_strings_after(&t, "DictFolders") {
+                    if !f.trim().is_empty() {
+                        v.push(PathBuf::from(f.trim()));
                     }
                 }
+            }
+        }
+        for p in read_extra() {
+            if p.is_dir() {
+                v.push(p);
             }
         }
         if let Ok(extra) = std::env::var("HOVERDICT_MDX_DIRS") {
@@ -2462,6 +2468,76 @@ impl App {
         v
     }
 
+    // Every file the index is built from: the folders above, the loose dictionary files
+    // the .NET app reads straight out of the Downloads folder, and anything he added by hand.
+    fn all_files(&self) -> Vec<PathBuf> {
+        let mut files = dict_files(&self.dict_dirs());
+        if let Some(profile) = profile_dir() {
+            let dl = profile.join("Downloads");
+            if let Ok(rd) = std::fs::read_dir(&dl) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_file() && is_dict_ext(&p) {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+        for p in read_extra() {
+            if p.is_file() {
+                files.push(p);
+            }
+        }
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    // Build again from every file found now, off the message loop, and redraw when it lands.
+    fn reindex(&mut self) {
+        let files = self.all_files();
+        if files.is_empty() {
+            self.status = "no dictionaries found yet - use Add files or Add folder".into();
+            self.start_scan();
+            return;
+        }
+        self.building = true;
+        self.status = format!("reading {} dictionary files...", files.len());
+        let out = self.index_path();
+        let h = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let r = build_index(&files, &out);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if let Ok(mut g) = BUILD.lock() {
+                *g = Some((r.entries, r.files, ms));
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_INDEXED, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    // Nothing found where the app expects it: walk his profile in the background and say
+    // what turned up in the status line. The window is never held up by it.
+    fn start_scan(&mut self) {
+        if self.scanning || self.hwnd.is_invalid() {
+            return;
+        }
+        self.scanning = true;
+        self.status = "looking for dictionaries in your folders...".into();
+        let h = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let found = scan_profile();
+            if let Ok(mut g) = SCAN.lock() {
+                *g = Some(found);
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(h as *mut _), WM_SCAN, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
     fn open_index(&mut self) -> bool {
         let t0 = std::time::Instant::now();
         self.idx = Index::open(&self.index_path());
@@ -2470,9 +2546,10 @@ impl App {
     }
 
     fn rebuild_index(&mut self) {
-        let files = dict_files(&self.dict_dirs());
+        let files = self.all_files();
         if files.is_empty() {
-            self.status = "no dictionary files next to the program".into();
+            self.status = "no dictionaries found yet - use Add files or Add folder".into();
+            self.start_scan();
             return;
         }
         self.status = format!("building the index from {} files...", files.len());
@@ -2746,14 +2823,21 @@ impl App {
             let rtl = crate::model::mostly_arabic(&label);
             p.text_at(&label, r.left + 11, r.top + (r.bottom - r.top - th) / 2, 10.5, 400, false, t.text, rtl);
         }
-        // The history switch, pinned to the right end of the chip row.
-        self.hist_chip = RECT { left: w - PAD - 92, top: HEAD_H, right: w - PAD, bottom: HEAD_H + 26 };
-        {
-            let r = self.hist_chip;
+        // The history switch and the two dictionary buttons, at the right end of the chip row.
+        let hr = w - PAD;
+        self.hist_chip = RECT { left: hr - 92, top: HEAD_H, right: hr, bottom: HEAD_H + 26 };
+        self.add_file_chip = RECT { left: hr - 92 - 8 - 104, top: HEAD_H, right: hr - 92 - 8, bottom: HEAD_H + 26 };
+        self.add_dir_chip =
+            RECT { left: hr - 92 - 8 - 104 - 8 - 116, top: HEAD_H, right: hr - 92 - 8 - 104 - 8, bottom: HEAD_H + 26 };
+        let hist_label = if self.view == View::History { "Back" } else { "History" };
+        for (r, label) in [
+            (self.hist_chip, hist_label),
+            (self.add_file_chip, "Add files..."),
+            (self.add_dir_chip, "Add folder..."),
+        ] {
             p.fill(r, t.card);
-            let label = if self.view == View::History { "Back" } else { "History" };
             let (lw, lh) = p.measure_text(label, 10.5, 400, false);
-            p.text_at(label, r.left + (92 - lw) / 2, r.top + (26 - lh) / 2, 10.5, 400, false, t.text, false);
+            p.text_at(label, r.left + ((r.right - r.left) - lw) / 2, r.top + (26 - lh) / 2, 10.5, 400, false, t.text, false);
         }
         let top = self.page_top();
         p.hline(PAD, w - PAD, top - 6, t.sep);
@@ -3096,6 +3180,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let w = rc.right;
+            let ad = a.add_dir_chip;
+            if x >= ad.left && x <= ad.right && y >= ad.top && y <= ad.bottom {
+                if let Some(folder) = pick_folder(hwnd) {
+                    add_extra(&folder);
+                    a.reindex();
+                }
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let af = a.add_file_chip;
+            if x >= af.left && x <= af.right && y >= af.top && y <= af.bottom {
+                let picks = pick_files(hwnd);
+                if !picks.is_empty() {
+                    for f in picks.iter() {
+                        add_extra(f);
+                    }
+                    a.reindex();
+                }
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let hc = a.hist_chip;
             if x >= hc.left && x <= hc.right && y >= hc.top && y <= hc.bottom {
                 if a.view == View::History {
@@ -3168,6 +3273,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hover_tick();
             LRESULT(0)
         }
+        WM_SCAN => {
+            let a = app();
+            a.scanning = false;
+            let found = SCAN.lock().ok().and_then(|mut g| g.take()).unwrap_or_default();
+            if found.is_empty() {
+                a.status = "no dictionaries found - use Add files or Add folder".into();
+            } else {
+                for f in found.iter() {
+                    add_extra(f);
+                }
+                a.status = format!("found {} dictionaries in your folders", found.len());
+                a.note(&format!("profile scan: {} files", found.len()));
+                a.reindex();
+            }
+            InvalidateRect(a.hwnd, None, false);
+            LRESULT(0)
+        }
         WM_INDEXED => {
             let a = app();
             let info = BUILD.lock().ok().and_then(|mut g| g.take());
@@ -3175,6 +3297,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             a.status.clear();
             if let Some((entries, files, ms)) = info {
                 a.note(&format!("index built: files {} entries {} in {:.0} ms", files, entries, ms));
+                if entries == 0 {
+                    a.start_scan();
+                }
             }
             let t0 = std::time::Instant::now();
             a.open_index();
@@ -3320,6 +3445,246 @@ fn hover_tick() {
 
 // ---------------- run ----------------
 
+// ---- where dictionaries live, and how he points at them ----
+#[cfg(windows)]
+mod dictpaths {
+use std::path::PathBuf;
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
+use windows::Win32::UI::Shell::{
+    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+    BROWSEINFOW,
+};
+
+pub fn appdata_dir() -> Option<PathBuf> {
+    std::env::var("APPDATA").ok().map(PathBuf::from)
+}
+
+pub fn profile_dir() -> Option<PathBuf> {
+    std::env::var("USERPROFILE").ok().map(PathBuf::from)
+}
+
+pub fn is_dict_ext(p: &std::path::Path) -> bool {
+    matches!(
+        p.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref(),
+        Some("mdx") | Some("ifo") | Some("dsl") | Some("dz") | Some("xdxf") | Some("tsv")
+    )
+}
+
+// The folders he added himself, kept in our own file so the .NET app's settings.json
+// is never rewritten behind its back.
+fn extra_list_path() -> Option<PathBuf> {
+    appdata_dir().map(|a| a.join("HoverDict").join("rust-dicts.txt"))
+}
+
+pub fn read_extra() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(p) = extra_list_path() {
+        if let Ok(t) = std::fs::read_to_string(&p) {
+            for line in t.lines() {
+                let s = line.trim().trim_start_matches('\u{feff}');
+                if !s.is_empty() {
+                    v.push(PathBuf::from(s));
+                }
+            }
+        }
+    }
+    v
+}
+
+pub fn add_extra(p: &std::path::Path) {
+    if let Some(f) = extra_list_path() {
+        if let Some(parent) = f.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut t = std::fs::read_to_string(&f).unwrap_or_default();
+        let s = p.to_string_lossy().to_string();
+        if !t.lines().any(|l| l.trim().eq_ignore_ascii_case(&s)) {
+            if !t.is_empty() && !t.ends_with('\n') {
+                t.push('\n');
+            }
+            t.push_str(&s);
+            t.push('\n');
+            let _ = std::fs::write(&f, t);
+        }
+    }
+}
+
+// Reads a JSON array of strings under a key, escapes and all, so a Windows path written
+// as "C:\\Dicts" comes back as C:\Dicts instead of being dropped.
+pub fn json_strings_after(text: &str, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let text = text.trim_start_matches('\u{feff}');
+    let k = format!("\"{}\"", key);
+    let i = match text.find(&k) {
+        Some(i) => i + k.len(),
+        None => return out,
+    };
+    let rest = &text[i..];
+    let bytes = rest.as_bytes();
+    let a = match rest.find('[') {
+        Some(a) => a,
+        None => return out,
+    };
+    let mut j = a + 1;
+    while j < bytes.len() {
+        match bytes[j] as char {
+            ']' => break,
+            '"' => {
+                let mut s = String::new();
+                j += 1;
+                while j < bytes.len() {
+                    let ch = bytes[j] as char;
+                    if ch == '\\' {
+                        j += 1;
+                        if j >= bytes.len() {
+                            break;
+                        }
+                        match bytes[j] as char {
+                            'n' => s.push('\n'),
+                            't' => s.push('\t'),
+                            'r' => s.push('\r'),
+                            'u' => {
+                                let end = (j + 5).min(bytes.len());
+                                let hex = String::from_utf8_lossy(&bytes[j + 1..end]).to_string();
+                                if let Ok(code) = u32::from_str_radix(hex.trim(), 16) {
+                                    if let Some(c) = char::from_u32(code) {
+                                        s.push(c);
+                                    }
+                                }
+                                j += 4;
+                            }
+                            other => s.push(other),
+                        }
+                    } else if ch == '"' {
+                        break;
+                    } else {
+                        s.push(ch);
+                    }
+                    j += 1;
+                }
+                out.push(s);
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    out
+}
+
+// Walk the user profile for dictionary files, skipping the folders that would make this
+// take minutes. Used only when nothing was found where the app expects dictionaries.
+pub fn scan_profile() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(root) = profile_dir() {
+        scan_walk(&root, 0, &mut out, 64);
+    }
+    out
+}
+
+fn scan_walk(d: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>, budget: usize) {
+    if depth > 4 || out.len() >= budget {
+        return;
+    }
+    let name = d.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if matches!(name.as_str(), "appdata" | "node_modules" | ".git" | "windows" | "temp" | "cache") {
+        return;
+    }
+    let rd = match std::fs::read_dir(d) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            scan_walk(&p, depth + 1, out, budget);
+        } else if is_dict_ext(&p) {
+            out.push(p);
+        }
+        if out.len() >= budget {
+            return;
+        }
+    }
+}
+
+pub fn pick_files(owner: HWND) -> Vec<PathBuf> {
+    unsafe {
+        let mut buf = vec![0u16; 65536];
+        let filter: Vec<u16> = "Dictionary files\0*.mdx;*.ifo;*.dsl;*.dz;*.tsv\0All files\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title: Vec<u16> = "Add dictionary files".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut ofn = OPENFILENAMEW::default();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = PCWSTR(filter.as_ptr());
+        ofn.lpstrFile = PWSTR(buf.as_mut_ptr());
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = PCWSTR(title.as_ptr());
+        ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+        if !GetOpenFileNameW(&mut ofn).as_bool() {
+            return Vec::new();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < buf.len() {
+            let start = i;
+            while i < buf.len() && buf[i] != 0 {
+                i += 1;
+            }
+            if i == start {
+                break;
+            }
+            parts.push(String::from_utf16_lossy(&buf[start..i]));
+            i += 1;
+        }
+        let mut out = Vec::new();
+        if parts.len() == 1 {
+            out.push(PathBuf::from(&parts[0]));
+        } else if parts.len() > 1 {
+            let dir = PathBuf::from(&parts[0]);
+            for n in parts.iter().skip(1) {
+                out.push(dir.join(n));
+            }
+        }
+        out
+    }
+}
+
+pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let mut name = vec![0u16; 1024];
+        let title: Vec<u16> = "Add a dictionary folder".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut bi = BROWSEINFOW::default();
+        bi.hwndOwner = owner;
+        bi.pszDisplayName = PWSTR(name.as_mut_ptr());
+        bi.lpszTitle = PCWSTR(title.as_ptr());
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+        let pidl = SHBrowseForFolderW(&bi);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, &mut path).as_bool();
+        CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+        if !ok {
+            return None;
+        }
+        let s: String = String::from_utf16_lossy(&path).trim_end_matches('\u{0}').to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(s))
+        }
+    }
+}
+}
+
 pub fn run(args: Vec<String>) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -3409,7 +3774,7 @@ pub fn run(args: Vec<String>) {
         UpdateWindow(hwnd);
         app.t_ready = since_launch_ms();
         if app.building {
-            let files = dict_files(&app.dict_dirs());
+            let files = app.all_files();
             let out = app.index_path();
             let h = hwnd.0 as usize;
             std::thread::spawn(move || {
