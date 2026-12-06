@@ -1213,6 +1213,7 @@ pub struct Run {
 pub enum Kind {
     Para,
     Row,
+    Pair,
     Rule,
     Space,
 }
@@ -1321,6 +1322,59 @@ impl Painter {
         let r = RECT { left: x, top: y1, right: x + 1, bottom: y2 };
         unsafe {
             FillRect(self.hdc, &r, b);
+        }
+    }
+
+    // A sense and its Arabic on one line: the English from the left, the Arabic
+    // against the right edge, so a translation always reads with its own sense.
+    fn pair_split(&mut self, runs: &[Run], w: i32, gap: i32) -> Option<(i32, i32)> {
+        if runs.len() < 2 {
+            return None;
+        }
+        let rw = self.measure_run(&runs[runs.len() - 1]);
+        if rw > (w * 62) / 100 {
+            return None;
+        }
+        Some((rw, (w - rw - gap).max(80)))
+    }
+
+    pub fn measure_pair(&mut self, runs: &[Run], w: i32, gap: i32) -> i32 {
+        match self.pair_split(runs, w, gap) {
+            Some((rw, lw)) => {
+                let lrtl = mostly_arabic(&runs[0].s);
+                let hl = self.measure_para(&runs[0], lw, lrtl);
+                let hr = self.measure_para(&runs[runs.len() - 1], rw + 4, true);
+                hl.max(hr)
+            }
+            None => {
+                let mut h = 0;
+                for r in runs.iter() {
+                    let rtl = mostly_arabic(&r.s);
+                    h += self.measure_para(r, w, rtl);
+                }
+                h
+            }
+        }
+    }
+
+    pub fn pair(&mut self, runs: &[Run], x: i32, y: i32, w: i32, gap: i32) -> i32 {
+        match self.pair_split(runs, w, gap) {
+            Some((rw, lw)) => {
+                let l = runs[0].clone();
+                let r = runs[runs.len() - 1].clone();
+                let lrtl = mostly_arabic(&l.s);
+                let hl = self.para(&l, x, y, lw, lrtl);
+                let hr = self.para(&r, x + w - rw - 4, y, rw + 4, true);
+                hl.max(hr)
+            }
+            None => {
+                let mut h = 0;
+                for r in runs.iter() {
+                    let rtl = mostly_arabic(&r.s);
+                    h += self.para(r, x, y + h, w, rtl);
+                }
+                h
+            }
         }
     }
 
@@ -1495,25 +1549,37 @@ pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
     let mut i = 0;
     for s in entry.senses.iter().take(max_senses) {
         i += 1;
+        let ar: Vec<String> = s.ar.iter().filter(|a| !a.is_empty()).cloned().collect();
         if !s.text.is_empty() {
             let text = format!("{}.\u{200E}  {}", i, s.text);
-            out.push(Para {
-                runs: vec![Run { s: text.clone(), pt: 12.0, weight: 400, italic: false, color: t.text }],
-                indent: 0,
-                gap: 12,
-                rtl: mostly_arabic(&text),
-                kind: Kind::Para,
-            });
-        }
-        for a in s.ar.iter() {
-            if a.is_empty() {
-                continue;
+            let en = Run { s: text.clone(), pt: 12.0, weight: 400, italic: false, color: t.text };
+            if ar.is_empty() {
+                out.push(Para {
+                    runs: vec![en],
+                    indent: 0,
+                    gap: 12,
+                    rtl: mostly_arabic(&text),
+                    kind: Kind::Para,
+                });
+            } else {
+                // The Arabic sits beside its own sense, on the same line.
+                out.push(Para {
+                    runs: vec![
+                        en,
+                        Run { s: ar.join(" "), pt: 14.0, weight: 400, italic: false, color: t.trans },
+                    ],
+                    indent: 0,
+                    gap: 12,
+                    rtl: false,
+                    kind: Kind::Pair,
+                });
             }
+        } else if !ar.is_empty() {
             out.push(Para {
-                runs: vec![Run { s: a.clone(), pt: 14.0, weight: 400, italic: false, color: t.trans }],
+                runs: vec![Run { s: ar.join(" "), pt: 14.0, weight: 400, italic: false, color: t.trans }],
                 indent: 26,
                 gap: 3,
-                rtl: mostly_arabic(a),
+                rtl: true,
                 kind: Kind::Para,
             });
         }
@@ -2352,6 +2418,32 @@ impl App {
         if d.exists() {
             v.push(d);
         }
+        // The folders the .NET app already uses on this machine, so his dictionaries
+        // are found where they are and nothing has to be added again.
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let hd = PathBuf::from(&appdata).join("HoverDict");
+            for sub in ["dicts", "packs"] {
+                let p = hd.join(sub);
+                if p.exists() {
+                    v.push(p);
+                }
+            }
+            if let Ok(t) = std::fs::read_to_string(hd.join("settings.json")) {
+                if let Some(i) = t.find("\"DictFolders\"") {
+                    let rest = &t[i..];
+                    if let (Some(a), Some(b)) = (rest.find('['), rest.find(']')) {
+                        if b > a {
+                            for part in rest[a + 1..b].split(',') {
+                                let p = part.trim().trim_matches('"').replace("\\\\", "\\");
+                                if !p.is_empty() {
+                                    v.push(PathBuf::from(p));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Ok(extra) = std::env::var("HOVERDICT_MDX_DIRS") {
             for p in extra.split(';') {
                 if !p.trim().is_empty() {
@@ -2560,6 +2652,10 @@ impl App {
                 y += h.max(p.px(20.0));
                 continue;
             }
+            if item.kind == Kind::Pair {
+                y += p.measure_pair(&item.runs, col - item.indent, 16);
+                continue;
+            }
             let mut h = 0;
             for r in item.runs.iter() {
                 let hh = p.measure_para(r, col - item.indent, item.rtl);
@@ -2679,6 +2775,11 @@ impl App {
                     y += hh.max(p.px(20.0));
                     continue;
                 }
+                if item.kind == Kind::Pair {
+                    let hh = p.pair(&item.runs, PAD + item.indent, y, col - item.indent, 16);
+                    y += hh;
+                    continue;
+                }
                 let x = PAD + item.indent;
                 let ww = col - item.indent;
                 for r in item.runs.iter() {
@@ -2716,6 +2817,11 @@ impl App {
             if item.kind == Kind::Row {
                 let (_, hh) = p.row(&item.runs, x + 12, cy, 10);
                 cy += hh.max(p.px(18.0));
+                continue;
+            }
+            if item.kind == Kind::Pair {
+                let hh = p.pair(&item.runs, x + 12 + item.indent, cy, col - item.indent, 12);
+                cy += hh;
                 continue;
             }
             for run in item.runs.iter() {
@@ -2772,6 +2878,10 @@ impl App {
                     }
                 }
                 y += h.max(p.px(18.0));
+                continue;
+            }
+            if item.kind == Kind::Pair {
+                y += p.measure_pair(&item.runs, col - item.indent, 12);
                 continue;
             }
             for run in item.runs.iter() {
@@ -3582,4 +3692,4 @@ pub fn print_entry(e: &model::Entry) {
         }
     }
     println!("  src: {}", e.sources.join(" · "));
-                }
+    }
