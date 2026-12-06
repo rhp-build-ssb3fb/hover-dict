@@ -143,7 +143,20 @@ fn engines(prefer: &[&str]) -> Vec<OcrEngine> {
     out
 }
 
-fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32) -> (String, Vec<String>, f64) {
+fn is_ar(c: char) -> bool {
+    let u = c as u32;
+    (0x0600..=0x06FF).contains(&u) || (0x0750..=0x077F).contains(&u) || (0xFB50..=0xFEFF).contains(&u)
+}
+
+// How many characters came back as presentation forms. The reader can hand back shaped
+// Arabic; the log has to say so, because that is what the lookup key normalises.
+pub fn presentation_forms(s: &str) -> usize {
+    s.chars().filter(|c| (0xFB50..=0xFEFF).contains(&(*c as u32))).count()
+}
+
+// want_ar: the caller is reading a word in Arabic, so a word the Latin engine picked up is
+// the wrong answer and the next engine gets its turn.
+fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32, want_ar: bool) -> (String, Vec<String>, f64) {
     let t0 = Instant::now();
     let mut log = Vec::new();
     let bmp = match to_bitmap(g) {
@@ -219,7 +232,8 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32) -
                 let pick = inside.or(band).or(near);
                 if let Some((_, w)) = pick {
                     let w = w.trim().trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'').to_string();
-                    if !w.is_empty() {
+                    let right_script = !want_ar || w.chars().any(is_ar);
+                    if !w.is_empty() && right_script {
                         return (w, log, t0.elapsed().as_secs_f64() * 1000.0);
                     }
                 }
@@ -262,7 +276,7 @@ pub fn word_at(px: i32, py: i32, avoid: RECT, prefer: &[&str]) -> Read {
         out.ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
         let engs = engines(prefer);
         let t2 = Instant::now();
-        let (text, log, _ms) = recognize(&engs, &plain, px, py, ox, oy);
+        let (text, log, _ms) = recognize(&engs, &plain, px, py, ox, oy, prefer.first() == Some(&"ar"));
         out.log.extend(log);
         out.ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
         if !text.is_empty() {
@@ -270,7 +284,7 @@ pub fn word_at(px: i32, py: i32, avoid: RECT, prefer: &[&str]) -> Read {
             return out;
         }
         let t3 = Instant::now();
-        let (text2, log2, _ms2) = recognize(&engs, &flipped, px, py, ox, oy);
+        let (text2, log2, _ms2) = recognize(&engs, &flipped, px, py, ox, oy, prefer.first() == Some(&"ar"));
         out.log.extend(log2);
         out.ms_ocr += t3.elapsed().as_secs_f64() * 1000.0;
         out.text = text2;
@@ -289,7 +303,7 @@ pub fn read_pixels(bgra: &[u8], w: i32, h: i32, px: i32, py: i32, ox: i32, oy: i
     out.ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
     let engs = engines(prefer);
     let t2 = Instant::now();
-    let (text, log, _ms) = recognize(&engs, &plain, px, py, ox, oy);
+    let (text, log, _ms) = recognize(&engs, &plain, px, py, ox, oy, prefer.first() == Some(&"ar"));
     out.log.extend(log);
     out.ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
     if !text.is_empty() {
@@ -297,7 +311,7 @@ pub fn read_pixels(bgra: &[u8], w: i32, h: i32, px: i32, py: i32, ox: i32, oy: i
         return out;
     }
     let t3 = Instant::now();
-    let (text2, log2, _ms2) = recognize(&engs, &flipped, px, py, ox, oy);
+    let (text2, log2, _ms2) = recognize(&engs, &flipped, px, py, ox, oy, prefer.first() == Some(&"ar"));
     out.log.extend(log2);
     out.ms_ocr += t3.elapsed().as_secs_f64() * 1000.0;
     out.text = text2;
@@ -335,8 +349,10 @@ pub fn start() {
     }
     let (tx, rx) = channel::<Job>();
     std::thread::spawn(move || {
-        let tags: Vec<&str> = vec!["en-US", "ar"];
-        let engs = engines(&tags);
+        // The engines follow the tags the caller asked for: an Arabic read puts the Arabic
+        // engine first, so the Latin engine never answers for an Arabic word. Each tag list is
+        // built once and kept, so a warm engine stays warm.
+        let mut cache: Vec<(Vec<String>, Vec<OcrEngine>)> = Vec::new();
         for job in rx {
             let t0 = Instant::now();
             let w = 260;
@@ -350,6 +366,20 @@ pub fn start() {
                     Some(g) => g,
                     None => continue,
                 };
+                let key: Vec<String> = if job.tags.is_empty() {
+                    vec!["en-US".to_string(), "ar".to_string()]
+                } else {
+                    job.tags.clone()
+                };
+                let at = match cache.iter().position(|(k, _)| *k == key) {
+                    Some(i) => i,
+                    None => {
+                        let refs: Vec<&str> = key.iter().map(|s| s.as_str()).collect();
+                        cache.push((key.clone(), engines(&refs)));
+                        cache.len() - 1
+                    }
+                };
+                let engs = &cache[at].1;
                 let ms_grab = t0.elapsed().as_secs_f64() * 1000.0;
                 let t1 = Instant::now();
                 mask(&mut g, job.avoid, ox, oy);
@@ -357,9 +387,10 @@ pub fn start() {
                 let flipped = binarize(&g, true);
                 let ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
                 let t2 = Instant::now();
-                let (mut text, log, _) = recognize(&engs, &plain, job.px, job.py, ox, oy);
+                let want_ar = job.tags.first().map(|t| t == "ar").unwrap_or(false);
+                let (mut text, log, _) = recognize(engs, &plain, job.px, job.py, ox, oy, want_ar);
                 if text.is_empty() {
-                    let (t2b, log2, _) = recognize(&engs, &flipped, job.px, job.py, ox, oy);
+                    let (t2b, log2, _) = recognize(engs, &flipped, job.px, job.py, ox, oy, want_ar);
                     text = t2b;
                     let mut l = crate::hover::OCRLOG.lock().unwrap();
                     for x in log2.iter() {
