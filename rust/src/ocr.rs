@@ -156,6 +156,36 @@ pub fn presentation_forms(s: &str) -> usize {
 
 // want_ar: the caller is reading a word in Arabic, so a word the Latin engine picked up is
 // the wrong answer and the next engine gets its turn.
+// What this machine can actually read. A Windows install without the Arabic OCR
+// language pack has no Arabic engine, and every Arabic read comes back empty; saying
+// that once is better than an empty word the reader has to guess about.
+pub fn available_languages() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    unsafe {
+        if let Ok(list) = OcrEngine::AvailableRecognizerLanguages() {
+            if let Ok(n) = list.Size() {
+                for i in 0..n {
+                    if let Ok(l) = list.GetAt(i) {
+                        if let Ok(t) = l.LanguageTag() {
+                            out.push(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// Does this machine have an engine for that language? Compared on the primary subtag,
+// because a machine may offer ar-SA where we ask for ar.
+pub fn has_language(tag: &str) -> bool {
+    let want = tag.split('-').next().unwrap_or(tag).to_lowercase();
+    available_languages()
+        .iter()
+        .any(|x| x.to_lowercase().split('-').next().unwrap_or("") == want)
+}
+
 fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32, want_ar: bool) -> (String, Vec<String>, f64) {
     let t0 = Instant::now();
     let mut log = Vec::new();
