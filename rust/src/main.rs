@@ -6631,6 +6631,87 @@ pub fn globe_url(id: u16, word: &str) -> String {
     }
 }
 
+
+// ---- the exe's own fingerprint, and pictures as text ----
+// The build machine's artifact is not always reachable from where the report is written,
+// so the program states its own hash and carries its pictures in the log as text.
+
+pub fn md5_file(path: &std::path::Path) -> String {
+    let mut msg = std::fs::read(path).unwrap_or_default();
+    let bits = (msg.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bits.to_le_bytes());
+    let s: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    let mut k = [0u32; 64];
+    for i in 0..64 {
+        k[i] = (((i as f64 + 1.0).sin().abs()) * 4294967296.0) as u32;
+    }
+    let (mut a0, mut b0, mut c0, mut d0) = (
+        0x67452301u32,
+        0xefcdab89u32,
+        0x98badcfeu32,
+        0x10325476u32,
+    );
+    for chunk in msg.chunks(64) {
+        let mut m = [0u32; 16];
+        for i in 0..16 {
+            m[i] = u32::from_le_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let f2 = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f2.rotate_left(s[i]));
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = String::new();
+    for v in [a0, b0, c0, d0] {
+        for b in v.to_le_bytes() {
+            out.push_str(&format!("{:02x}", b));
+        }
+    }
+    out
+}
+
+pub fn b64(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
+    for c in data.chunks(3) {
+        let n = ((c[0] as u32) << 16)
+            | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+            | (*c.get(2).unwrap_or(&0) as u32);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
 fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
     let a = unsafe { app() };
     if !a.popup.is_invalid() {
@@ -7642,6 +7723,37 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             // A build machine without Explorer has no tray to take the icon. The menu is
             // checked above either way; this line says what the shell answered.
             lines.push("   note: this machine's shell refused the tray icon, so the icon itself is unverified here".into());
+        }
+    }
+
+    // 12: the exe's own hash and size, and the pictures as text so a report can carry them
+    // even when the build machine's artifact cannot be reached.
+    {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let size = std::fs::metadata(&exe).map(|m| m.len()).unwrap_or(0);
+        lines.push(format!(
+            "12 exe: {} bytes, md5 {}",
+            size,
+            md5_file(&exe)
+        ));
+        let mut carried = 0;
+        for name in [
+            "selftest-search.png",
+            "selftest-dictionaries.png",
+            "selftest-panel0.png",
+        ] {
+            let p = out.join(name);
+            if let Ok(bytes) = std::fs::read(&p) {
+                let enc = b64(&bytes);
+                lines.push(format!("   picture {} {} bytes, {} chars of base64", name, bytes.len(), enc.len()));
+                for (i, chunk) in enc.as_bytes().chunks(3600).enumerate() {
+                    lines.push(format!("   PIC {} {:03} {}", name, i, String::from_utf8_lossy(chunk)));
+                }
+                carried += 1;
+            }
+        }
+        if carried == 0 {
+            lines.push("   note: no pictures were written, so none were carried".into());
         }
     }
 
