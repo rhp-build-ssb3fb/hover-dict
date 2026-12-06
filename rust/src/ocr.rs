@@ -1,0 +1,259 @@
+// The screen reader behind the hover: a small grab of the screen around the pointer, the
+// hover card masked out, a black and white pass and an inverted pass, then the Windows OCR
+// engine with the machine's own languages, in the .NET app's order.
+
+use std::time::Instant;
+use windows::core::{HSTRING, Result};
+use windows::Globalization::Language;
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+pub struct Grab {
+    pub w: i32,
+    pub h: i32,
+    pub bgra: Vec<u8>,
+}
+
+// What one attempt cost, so the log can show the stages apart.
+pub struct Read {
+    pub text: String,
+    pub log: Vec<String>,
+    pub ms_grab: f64,
+    pub ms_prep: f64,
+    pub ms_ocr: f64,
+}
+
+fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<Grab> {
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(screen);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let dib = match CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(d) => d,
+            Err(_) => {
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, screen);
+                return None;
+            }
+        };
+        let old = SelectObject(mem, dib);
+        let _ = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY);
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bits as *const u8, out.as_mut_ptr(), out.len());
+        }
+        SelectObject(mem, old);
+        let _ = DeleteObject(dib);
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        Some(Grab { w, h, bgra: out })
+    }
+}
+
+// Paint the hover card out of the picture, so the reader never reads its own popup.
+fn mask(g: &mut Grab, avoid: RECT, ox: i32, oy: i32) {
+    if avoid.right <= avoid.left {
+        return;
+    }
+    let x0 = (avoid.left - ox).max(0);
+    let y0 = (avoid.top - oy).max(0);
+    let x1 = (avoid.right - ox).min(g.w);
+    let y1 = (avoid.bottom - oy).min(g.h);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * g.w + x) * 4) as usize;
+            if i + 3 < g.bgra.len() {
+                g.bgra[i] = 255;
+                g.bgra[i + 1] = 255;
+                g.bgra[i + 2] = 255;
+            }
+        }
+    }
+}
+
+// A black and white pass with the threshold taken from the picture's own brightness, which
+// is what makes light text on a dark page readable too. invert flips it for the other case.
+fn binarize(g: &Grab, invert: bool) -> Grab {
+    let n = (g.w * g.h) as usize;
+    let mut luma = Vec::with_capacity(n);
+    let mut sum: u64 = 0;
+    for i in 0..n {
+        let b = g.bgra[i * 4] as u32;
+        let gr = g.bgra[i * 4 + 1] as u32;
+        let r = g.bgra[i * 4 + 2] as u32;
+        let l = (r * 299 + gr * 587 + b * 114) / 1000;
+        luma.push(l as u8);
+        sum += l as u64;
+    }
+    let mean = (sum / n.max(1) as u64) as u32;
+    let thr = mean;
+    let mut out = vec![0u8; n * 4];
+    for i in 0..n {
+        let dark = (luma[i] as u32) < thr;
+        let on = if invert { !dark } else { dark };
+        let v: u8 = if on { 0 } else { 255 };
+        out[i * 4] = v;
+        out[i * 4 + 1] = v;
+        out[i * 4 + 2] = v;
+        out[i * 4 + 3] = 255;
+    }
+    Grab { w: g.w, h: g.h, bgra: out }
+}
+
+fn to_bitmap(g: &Grab) -> Option<SoftwareBitmap> {
+    unsafe {
+        let buf = CryptographicBuffer::CreateFromByteArray(&g.bgra).ok()?;
+        SoftwareBitmap::CreateCopyFromBuffer(&buf, BitmapPixelFormat::Bgra8, g.w, g.h).ok()
+    }
+}
+
+fn engines(prefer: &[&str]) -> Vec<OcrEngine> {
+    let mut out: Vec<OcrEngine> = Vec::new();
+    unsafe {
+        if let Ok(e) = OcrEngine::TryCreateFromUserProfileLanguages() {
+            out.push(e);
+        }
+        for tag in prefer {
+            if let Ok(lang) = Language::CreateLanguage(&HSTRING::from(*tag)) {
+                if let Ok(e) = OcrEngine::TryCreateFromLanguage(&lang) {
+                    out.push(e);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn recognize(g: &Grab, prefer: &[&str], px: i32, py: i32, ox: i32, oy: i32) -> (String, Vec<String>, f64) {
+    let t0 = Instant::now();
+    let mut log = Vec::new();
+    let bmp = match to_bitmap(g) {
+        Some(b) => b,
+        None => return (String::new(), log, 0.0),
+    };
+    for e in engines(prefer) {
+        let tag = unsafe {
+            e.RecognizerLanguage()
+                .and_then(|l| l.LanguageTag())
+                .map(|t| t.to_string())
+                .unwrap_or_else(|_| "?".to_string())
+        };
+        let r: Result<_> = unsafe { e.RecognizeAsync(&bmp).and_then(|op| op.get()) };
+        match r {
+            Ok(res) => {
+                let mut lines: Vec<String> = Vec::new();
+                let mut hit = String::new();
+                unsafe {
+                    if let Ok(ls) = res.Lines() {
+                        for i in 0..ls.Size().unwrap_or(0) {
+                            if let Ok(line) = ls.GetAt(i) {
+                                let mut lw: Vec<String> = Vec::new();
+                                if let Ok(ws) = line.Words() {
+                                    for k in 0..ws.Size().unwrap_or(0) {
+                                        if let Ok(w) = ws.GetAt(k) {
+                                            let text = w.Text().map(|t| t.to_string()).unwrap_or_default();
+                                            if let Ok(rect) = w.BoundingRect() {
+                                                let cx = ox + rect.X as i32 + rect.Width as i32 / 2;
+                                                let cy = oy + rect.Y as i32 + rect.Height as i32 / 2;
+                                                let inside = (cx - px).abs() <= (rect.Width as i32 / 2 + 6)
+                                                    && (cy - py).abs() <= (rect.Height as i32 / 2 + 8);
+                                                if inside && hit.is_empty() {
+                                                    hit = text.clone();
+                                                }
+                                            }
+                                            if !text.is_empty() {
+                                                lw.push(text);
+                                            }
+                                        }
+                                    }
+                                }
+                                if !lw.is_empty() {
+                                    lines.push(lw.join(" "));
+                                }
+                            }
+                        }
+                    }
+                }
+                log.push(format!(
+                    "ocr {}: {} lines in {:.1} ms",
+                    tag,
+                    lines.len(),
+                    t0.elapsed().as_secs_f64() * 1000.0
+                ));
+                if !hit.trim().is_empty() {
+                    return (hit.trim().to_string(), log, t0.elapsed().as_secs_f64() * 1000.0);
+                }
+                if let Ok(all) = res.Text() {
+                    let t = all.to_string();
+                    if !t.trim().is_empty() {
+                        log.push(format!("ocr whole region: {}", t.replace('\n', " | ")));
+                    }
+                }
+            }
+            Err(err) => log.push(format!("ocr {} error: {}", tag, err.message())),
+        }
+    }
+    (String::new(), log, t0.elapsed().as_secs_f64() * 1000.0)
+}
+
+// The word under the pointer, read off the screen.
+pub fn word_at(px: i32, py: i32, avoid: RECT, prefer: &[&str]) -> Read {
+    let mut out = Read { text: String::new(), log: Vec::new(), ms_grab: 0.0, ms_prep: 0.0, ms_ocr: 0.0 };
+    unsafe {
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let w = 260;
+        let h = 100;
+        let ox = (px - w / 2).clamp(0, (sw - w).max(0));
+        let oy = (py - h / 2).clamp(0, (sh - h).max(0));
+        let t0 = Instant::now();
+        let mut g = match grab(ox, oy, w, h) {
+            Some(g) => g,
+            None => {
+                out.log.push("grab failed".to_string());
+                return out;
+            }
+        };
+        out.ms_grab = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = Instant::now();
+        mask(&mut g, avoid, ox, oy);
+        let plain = binarize(&g, false);
+        let flipped = binarize(&g, true);
+        out.ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
+        let t2 = Instant::now();
+        let (text, log, _ms) = recognize(&plain, prefer, px, py, ox, oy);
+        out.log.extend(log);
+        out.ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
+        if !text.is_empty() {
+            out.text = text;
+            return out;
+        }
+        let t3 = Instant::now();
+        let (text2, log2, _ms2) = recognize(&flipped, prefer, px, py, ox, oy);
+        out.log.extend(log2);
+        out.ms_ocr += t3.elapsed().as_secs_f64() * 1000.0;
+        out.text = text2;
+        out
+    }
+}
+
+pub fn _unused(_: HWND) {}
