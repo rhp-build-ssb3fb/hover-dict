@@ -2355,7 +2355,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId, TextUnit_Word};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -2483,7 +2483,8 @@ pub fn word_at(x: i32, y: i32) -> Option<String> {
         let el = uia.ElementFromPoint(pt).ok()?;
         let pat: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
         let range = pat.RangeFromPoint(pt).ok()?;
-        let text: BSTR = range.GetText(-1).ok()?;
+        range.ExpandToEnclosingUnit(TextUnit_Word).ok()?;
+        let text: BSTR = range.GetText(64).ok()?;
         let s = text.to_string();
         if let Some(w) = clean_word(&s) {
             return Some(w);
@@ -2754,7 +2755,7 @@ pub struct App {
     pub hist_off: usize,
     pub hist: Vec<HistItem>,
     pub view: View,
-    pub dict_rows: Vec<(String, String, String, String)>,
+    pub dict_rows: Vec<(String, String, String, String, String)>,
     pub where_lines: Vec<String>,
     pub dict_sel: Option<usize>,
     pub favs: Vec<Fav>,
@@ -4394,6 +4395,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let a = app();
             let info = BUILD.lock().ok().and_then(|mut g| g.take());
             a.building = false;
+            a.dict_rows.clear();
             a.status.clear();
             if let Some((entries, files, ms)) = info {
                 a.note(&format!("index built: files {} entries {} in {:.0} ms", files, entries, ms));
@@ -4479,6 +4481,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     word, shown, ms
                 ));
                 a.t_popup = ms;
+                a.popup_rect = RECT { left: px, top: py, right: px + pw, bottom: py + ph };
+                a.show_popup = true;
+                let _ = UpdateWindow(a.popup);
             }
             LRESULT(0)
         }
@@ -4528,11 +4533,17 @@ unsafe fn make_popup(parent: HWND) -> HWND {
 fn hover_tick() {
     unsafe {
         let a = app();
-        if !a.hover_on || a.hover_busy {
-            return;
-        }
+        if !a.hover_on { return; }
         let (x, y) = crate::hover::cursor();
         let now = crate::hover::now_ms();
+        // Ignore our entire process before starting any read or allocating a worker.
+        if crate::hover::pid_at(x, y) == crate::hover::our_pid() { return; }
+        if a.hover_busy {
+            let due = crate::hover::DROP_AFTER.load(std::sync::atomic::Ordering::SeqCst);
+            if due > 0 && now > due { a.hover_busy = false; }
+            return;
+        }
+        if a.show_popup && !a.last_hover.is_empty() && (x-a.dwell_pt.0).abs()<=4 && (y-a.dwell_pt.1).abs()<=4 { return; }
         if (x - a.dwell_pt.0).abs() > 4 || (y - a.dwell_pt.1).abs() > 4 {
             a.dwell_pt = (x, y);
             a.dwell_start = now;
@@ -4553,7 +4564,7 @@ fn hover_tick() {
         a.hover_busy = true;
         // One budget for the whole hover: the read, the grab and the reader together.
         // Past it, the answer is dropped rather than shown late.
-        crate::hover::DROP_AFTER.store(crate::hover::now_ms() + 700, std::sync::atomic::Ordering::SeqCst);
+        crate::hover::DROP_AFTER.store(crate::hover::now_ms() + 150, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut l) = crate::hover::OCRLOG.lock() {
             l.push(format!("tick: dwell met at {},{}", x, y));
         }
@@ -4570,7 +4581,7 @@ fn hover_tick() {
                 }
                 return;
             }
-            let mut word = crate::hover::read_word_bounded(x, y, 150).unwrap_or_default();
+            let word = crate::hover::read_word_bounded(x, y, 150).unwrap_or_default();
             if let Ok(mut l) = crate::hover::OCRLOG.lock() {
                 l.push(format!("tick: word {:?} ocr {}", word, ocr_on));
             }
@@ -4825,7 +4836,17 @@ impl App {
                 format!("{} KB", (size / 1024).max(1))
             };
             let folder = f.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-            rows.push((name, kind, human, folder));
+            let info = crate::FILEINFO
+                .lock()
+                .ok()
+                .and_then(|g| g.iter().find(|(n, _, _)| n == &name).cloned());
+            let read = match info {
+                Some((_, 0, e)) if !e.is_empty() => format!("unreadable: {}", e),
+                Some((_, 0, _)) => "0 entries".to_string(),
+                Some((_, n, _)) => format!("{} entries", n),
+                None => "-".to_string(),
+            };
+            rows.push((name, kind, human, folder, read));
         }
         self.dict_rows = rows;
         self.where_lines = folder_report(&self.dir);
@@ -5021,15 +5042,16 @@ impl App {
                 let sub = format!("{} files, {} entries", self.dict_rows.len(), n);
                 y = self.page_title(p, y, "Dictionaries", &sub);
                 let folder_w = (w - PAD * 2 - 510).max(120);
-                let cols = [("File", 320), ("Type", 100), ("Size", 90), ("Folder", folder_w)];
+                let cols = [("File", 280), ("Type", 90), ("Size", 80), ("Read", 150), ("Folder", (w - PAD * 2 - 600).max(90))];
                 let src = self.dict_rows.clone();
                 let mut rows: Vec<Vec<String>> = Vec::new();
                 for r in src.iter() {
                     rows.push(vec![
-                        self.fit(p, &r.0, 10.0, 300),
-                        self.fit(p, &r.1, 10.0, 84),
-                        self.fit(p, &r.2, 10.0, 74),
-                        self.fit(p, &r.3, 10.0, folder_w - 16),
+                        self.fit(p, &r.0, 10.0, 262),
+                        self.fit(p, &r.1, 10.0, 76),
+                        self.fit(p, &r.2, 10.0, 66),
+                        self.fit(p, &r.4, 9.0, 140),
+                        self.fit(p, &r.3, 9.0, (w - PAD * 2 - 620).max(70)),
                     ]);
                 }
                 y = self.table(p, w, y, &cols, &rows, self.dict_sel);
@@ -5925,7 +5947,6 @@ fn responsiveness(hwnd: HWND, secs: u64) -> (bool, f64, usize, usize) {
     while crate::hover::now_ms() - t0 < (secs * 1000) as i64 {
         let (cx, cy) = crate::hover::cursor();
         a.dwell_pt = (cx, cy);
-        a.hover_busy = false;
         hover_tick();
         unsafe {
             let _ = PostMessageW(hwnd, WM_PING, WPARAM(0), LPARAM(0));
@@ -5964,7 +5985,6 @@ fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
         if a.dwell_start == 0 {
             a.dwell_start = crate::hover::now_ms() - 500;
         }
-        a.hover_busy = false;
         hover_tick();
         pump();
         if a.show_popup {
@@ -6254,9 +6274,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     }
 
     // (d) another process whose text the accessibility tree can see
+    if let Some(t) = target.as_mut() { let _ = t.kill(); let _ = t.wait(); }
     let mut target2 = std::process::Command::new(&exe).arg("--target-edit").spawn().ok();
     std::thread::sleep(std::time::Duration::from_millis(1200));
-    let acc = hover_case((TARGET_X + 60, TARGET_Y + 250), 4000);
+    let acc = hover_case((TARGET_X + 60, TARGET_Y + 45), 4000);
     let (acc_live, acc_cpu, acc_ans, acc_sent) = responsiveness(hwnd, 10);
     lines.push(format!(
         "7d readable text in another app: popup {}, took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
@@ -6428,7 +6449,7 @@ pub fn run_target(edit: bool) {
             w!("HoverTarget"),
             WS_POPUP | WS_VISIBLE,
             TARGET_X,
-            if edit { TARGET_Y + 200 } else { TARGET_Y },
+            TARGET_Y,
             420,
             140,
             None,
@@ -6979,17 +7000,30 @@ pub struct BuildReport {
     pub ms: u128,
     pub errors: Vec<String>,
     pub titles: Vec<String>,
+    // What each file gave: its name, the entries it added, and why it failed if it did.
+    pub per_file: Vec<(String, usize, String)>,
 }
+
+// The last build's per-file results, so the Dictionaries page can say what each file gave.
+pub static FILEINFO: std::sync::Mutex<Vec<(String, usize, String)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn build_index(files: &[PathBuf], out: &Path) -> BuildReport {
     let t0 = Instant::now();
     let mut map: HashMap<String, Vec<model::Entry>> = HashMap::new();
     let mut errors = Vec::new();
     let mut titles = Vec::new();
+    let mut per_file: Vec<(String, usize, String)> = Vec::new();
     for f in files {
+        let name = f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
         match mdx::load_into(&mut map, &f.to_string_lossy()) {
-            Ok((title, _n)) => titles.push(title),
-            Err(e) => errors.push(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), e)),
+            Ok((title, n)) => {
+                titles.push(title);
+                per_file.push((name, n, String::new()));
+            }
+            Err(e) => {
+                errors.push(format!("{}: {}", name, e));
+                per_file.push((name, 0, e));
+            }
         }
     }
     let mut items: Vec<(String, model::Entry)> = Vec::with_capacity(map.len());
@@ -7002,7 +7036,10 @@ pub fn build_index(files: &[PathBuf], out: &Path) -> BuildReport {
     }
     let entries = items.len();
     let bytes = index::build(out, items).unwrap_or(0);
-    BuildReport { entries, files: files.len(), bytes, ms: t0.elapsed().as_millis(), errors, titles }
+    if let Ok(mut g) = FILEINFO.lock() {
+        *g = per_file.clone();
+    }
+    BuildReport { entries, files: files.len(), bytes, ms: t0.elapsed().as_millis(), errors, titles, per_file }
 }
 
 fn main() {
