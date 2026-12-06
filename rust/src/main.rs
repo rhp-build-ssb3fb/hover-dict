@@ -9077,8 +9077,9 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
             collect(&p, out, depth + 1);
             continue;
         }
-        let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if ext == "mdx" {
+        // Every format this build reads, not just .mdx: a folder of .dsl or .tsv dictionaries
+        // was walked and every file in it skipped.
+        if crate::app::dictpaths::is_dict_ext(&p) {
             out.push(p);
         }
     }
