@@ -256,4 +256,29 @@ pub fn word_at(px: i32, py: i32, avoid: RECT, prefer: &[&str]) -> Read {
     }
 }
 
+// The same stages on pixels already in hand: what the app itself drew, read back.
+pub fn read_pixels(bgra: &[u8], w: i32, h: i32, px: i32, py: i32, ox: i32, oy: i32, avoid: RECT, prefer: &[&str]) -> Read {
+    let mut out = Read { text: String::new(), log: Vec::new(), ms_grab: 0.0, ms_prep: 0.0, ms_ocr: 0.0 };
+    let mut g = Grab { w, h, bgra: bgra.to_vec() };
+    let t1 = Instant::now();
+    mask(&mut g, avoid, ox, oy);
+    let plain = binarize(&g, false);
+    let flipped = binarize(&g, true);
+    out.ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
+    let t2 = Instant::now();
+    let (text, log, _ms) = recognize(&plain, prefer, px, py, ox, oy);
+    out.log.extend(log);
+    out.ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
+    if !text.is_empty() {
+        out.text = text;
+        return out;
+    }
+    let t3 = Instant::now();
+    let (text2, log2, _ms2) = recognize(&flipped, prefer, px, py, ox, oy);
+    out.log.extend(log2);
+    out.ms_ocr += t3.elapsed().as_secs_f64() * 1000.0;
+    out.text = text2;
+    out
+}
+
 pub fn _unused(_: HWND) {}
