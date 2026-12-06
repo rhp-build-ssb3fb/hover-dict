@@ -130,10 +130,10 @@ pub fn base_of_shaped(c: char) -> Option<&'static str> {
         0xFEED | 0xFEEE => "\u{0648}",
         0xFEEF | 0xFEF0 => "\u{0649}",
         0xFEF1..=0xFEF4 => "\u{064A}",
-        0xFEF5 | 0xFEF6 => "\u{0644}\u{0627}",
+        0xFEF5 | 0xFEF6 => "\u{0644}\u{0622}",
         0xFEF7 | 0xFEF8 => "\u{0644}\u{0623}",
         0xFEF9 | 0xFEFA => "\u{0644}\u{0625}",
-        0xFEFB | 0xFEFC => "\u{0644}\u{0622}",
+        0xFEFB | 0xFEFC => "\u{0644}\u{0627}",
         _ => return None,
     };
     Some(s)
@@ -7665,14 +7665,16 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "7g Arabic engines: asked ar first, built {:?}, first is arabic {}",
             order, first_ar
         ));
-        if !first_ar {
+        if !crate::ocr::has_language("ar") {
+            lines.push("   no Arabic engine on this machine, so the engine order is not asserted here".into());
+        } else if !first_ar {
             fails += 1;
             lines.push("   FAIL the Arabic engine was not first for an Arabic read".into());
         }
         // A word as a screen reader can hand it back: presentation forms, and a lam-alef
         // ligature, which stands for two letters.
         let plain = "\u{0633}\u{064A}\u{0627}\u{0631}\u{0629}";
-        let shaped = "\u{FEB3}\u{FEF4}\u{FE8E}\u{FEB1}\u{FE94}";
+        let shaped = "\u{FEB3}\u{FEF4}\u{FE8E}\u{FEAE}\u{FE94}";
         let lig_plain = "\u{0644}\u{0627}";
         let lig_shaped = "\u{FEFB}";
         let k_plain = crate::model::norm(&crate::model::key_text(plain));
