@@ -1326,6 +1326,11 @@ impl Painter {
 
     // One wrapped paragraph. Returns the height it took.
     pub fn para(&mut self, r: &Run, x: i32, y: i32, w: i32, rtl: bool) -> i32 {
+        // An empty run has no buffer to hand to DrawTextW: the pointer would be
+        // dangling and the call could take the whole window down.
+        if r.s.is_empty() {
+            return 0;
+        }
         let f = self.font(r.pt, r.weight, r.italic);
         let mut text = wide(&r.s);
         unsafe {
@@ -1383,6 +1388,9 @@ impl Painter {
     }
 
     pub fn measure_run(&mut self, r: &Run) -> i32 {
+        if r.s.is_empty() {
+            return 0;
+        }
         let f = self.font(r.pt, r.weight, r.italic);
         let mut text = wide(&r.s);
         unsafe {
@@ -1396,6 +1404,9 @@ impl Painter {
 
     // Height a paragraph takes at this width.
     pub fn measure_para(&mut self, r: &Run, w: i32, rtl: bool) -> i32 {
+        if r.s.is_empty() {
+            return 0;
+        }
         let f = self.font(r.pt, r.weight, r.italic);
         let mut text = wide(&r.s);
         unsafe {
@@ -1412,6 +1423,9 @@ impl Painter {
     }
 
     pub fn measure_text(&mut self, s: &str, pt: f32, weight: i32, italic: bool) -> (i32, i32) {
+        if s.is_empty() {
+            return (0, self.px(pt) as i32);
+        }
         let f = self.font(pt, weight, italic);
         let mut text = wide(s);
         unsafe {
@@ -3558,4 +3572,4 @@ pub fn print_entry(e: &model::Entry) {
         }
     }
     println!("  src: {}", e.sources.join(" · "));
-            }
+    }
