@@ -98,6 +98,14 @@ jobs:
             "phase hovermode$m exit=$($p.ExitCode)"
           }
 
+      - name: Arabic OCR language on the runner
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $c = Add-WindowsCapability -Online -Name 'Language.OCR~~~ar-SA~0.0.1.0'
+          "arabic ocr: online=$($c.Online) restart=$($c.RestartNeeded)"
+          Get-WindowsCapability -Online -Name 'Language.OCR*' | Select-Object -First 10 Name, State | Format-Table -AutoSize | Out-String
+
       - name: Self test, as a user would run it
         shell: pwsh
         run: |
