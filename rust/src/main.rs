@@ -8343,7 +8343,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let mut landed = false;
         let mut head = String::new();
         let mut waited = 0u128;
+        let mut tries = 0;
         while waited < 60000 {
+            tries += 1;
             pump();
             std::thread::sleep(std::time::Duration::from_millis(100));
             waited += 100;
@@ -8363,9 +8365,19 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 break;
             }
         }
+        let (status, found, open, rows) = {
+            let a = unsafe { app() };
+            (
+                a.status.clone(),
+                crate::FILES.lock().map(|g| g.len()).unwrap_or(0),
+                a.idx.is_some(),
+                a.dict_rows.len(),
+            )
+        };
+        let notes: Vec<String> = unsafe { app() }.log.iter().rev().take(3).cloned().collect();
         lines.push(format!(
-            "15 drop: folder of 4 fixtures {} bytes wrote {}, dropped {}, build seen {}, beats {} worst answer {} ms missed {}, d3w59999 -> {:?}",
-            bytes, wrote_all, dropped, seen_building, beats, worst, missed, head
+            "15 drop: folder of 4 fixtures {} bytes wrote {}, dropped {}, build seen {}, beats {} worst answer {} ms missed {}, d3w59999 -> {:?}, tries {}, status {:?}, worker found {} files, index open {}, rows {}, notes {:?}",
+            bytes, wrote_all, dropped, seen_building, beats, worst, missed, head, tries, status, found, open, rows, notes
         ));
         if !wrote_all || !dropped || missed > 0 || worst > 900 || !landed {
             fails += 1;
