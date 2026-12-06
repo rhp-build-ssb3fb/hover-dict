@@ -2413,8 +2413,6 @@ pub const MENUS: [(&str, &[(u16, &str, bool)]); 5] = [
         (CMD_PAUSE_HOVER, "Pause hover for 30 minutes", false),
         (CMD_OPEN_DICT_DIR, "Open the dictionaries folder", true),
         (CMD_RELOAD_DICTS, "Reload dictionaries", true),
-        (CMD_ADD_FOLDER, "Add a dictionary folder...", true),
-        (CMD_ADD_FILES, "Add dictionary files...", true),
         (CMD_PACKS, "Dictionary packs...", false),
     ]),
     ("Help", &[
@@ -3314,7 +3312,7 @@ impl App {
             if x + cw > right && x > PAD {
                 break;
             }
-            out.push((head.clone(), RECT { left: x, top: self.shell + 8, right: x + cw, bottom: self.shell + th + 20 }));
+            out.push((head.clone(), RECT { left: x, top: self.shell + 3, right: x + cw, bottom: self.shell + 25 }));
             x += cw + 6;
         }
         out
@@ -4536,6 +4534,7 @@ impl App {
                 y = self.page_title(p, y, "Settings", "saved to hoverdict.json in the data folder");
                 let rows = self.settings_rows();
                 let label_w = (w - PAD * 2 - 260).max(160);
+                y -= 4;
                 for (i, (label, value, opts)) in rows.iter().enumerate() {
                     let lab = self.fit(p, label, 10.0, label_w);
                     p.text_at(&lab, PAD, y + 7, 10.0, 400, false, t.text, false);
@@ -4549,8 +4548,8 @@ impl App {
                     p.fill(vr, t.card);
                     p.text_at(&vtxt, vr.left + 10, y + (24 - vh) / 2 - 2, 10.0, 400, false, t.text, false);
                     p.hline(PAD, w - PAD, y + 23, t.sep);
-                    self.page_row.push((i, RECT { left: 0, top: y, right: w, bottom: y + 24 }));
-                    y += 24;
+                    self.page_row.push((i, RECT { left: 0, top: y, right: w, bottom: y + 23 }));
+                    y += 23;
                 }
                 let foot = format!(
                     "Data folder: {}    Wiktionary CC BY-SA 4.0, WordNet 3.0, Tatoeba CC BY 2.0 FR, Arabic WordNet CC BY-SA 3.0, CMUdict BSD",
@@ -5390,6 +5389,9 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 }
             }
             "dictpage" => {
+                if let Some(d) = dump {
+                    let _ = std::fs::write(d, format!("phase {} started\n", "dictpage"));
+                }
                 a.dict_table();
                 a.view = View::Dictionaries;
                 render(a, w, h, shot);
@@ -5398,6 +5400,9 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 }
             }
             "settings" => {
+                if let Some(d) = dump {
+                    let _ = std::fs::write(d, format!("phase {} started\n", "settings"));
+                }
                 a.view = View::Settings;
                 render(a, w, h, shot);
                 if let Some(d) = dump {
@@ -5405,6 +5410,9 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 }
             }
             "favs" => {
+                if let Some(d) = dump {
+                    let _ = std::fs::write(d, format!("phase {} started\n", "favs"));
+                }
                 for word in ["car", "carburetor", "harbourlight", "lantern", "quay"] {
                     a.query = word.to_string();
                     a.run_search(w);
@@ -5417,6 +5425,9 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 }
             }
             "quiz" => {
+                if let Some(d) = dump {
+                    let _ = std::fs::write(d, format!("phase {} started\n", "quiz"));
+                }
                 for word in ["car", "carburetor", "harbourlight", "lantern", "quay"] {
                     a.query = word.to_string();
                     a.run_search(w);
