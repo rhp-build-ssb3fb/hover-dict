@@ -143,14 +143,14 @@ fn engines(prefer: &[&str]) -> Vec<OcrEngine> {
     out
 }
 
-fn recognize(g: &Grab, prefer: &[&str], px: i32, py: i32, ox: i32, oy: i32) -> (String, Vec<String>, f64) {
+fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32) -> (String, Vec<String>, f64) {
     let t0 = Instant::now();
     let mut log = Vec::new();
     let bmp = match to_bitmap(g) {
         Some(b) => b,
         None => return (String::new(), log, 0.0),
     };
-    for e in engines(prefer) {
+    for e in engs.iter() {
         let tag = unsafe {
             e.RecognizerLanguage()
                 .and_then(|l| l.LanguageTag())
@@ -239,8 +239,9 @@ pub fn word_at(px: i32, py: i32, avoid: RECT, prefer: &[&str]) -> Read {
         let plain = binarize(&g, false);
         let flipped = binarize(&g, true);
         out.ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
+        let engs = engines(prefer);
         let t2 = Instant::now();
-        let (text, log, _ms) = recognize(&plain, prefer, px, py, ox, oy);
+        let (text, log, _ms) = recognize(&engs, &plain, px, py, ox, oy);
         out.log.extend(log);
         out.ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
         if !text.is_empty() {
@@ -248,7 +249,7 @@ pub fn word_at(px: i32, py: i32, avoid: RECT, prefer: &[&str]) -> Read {
             return out;
         }
         let t3 = Instant::now();
-        let (text2, log2, _ms2) = recognize(&flipped, prefer, px, py, ox, oy);
+        let (text2, log2, _ms2) = recognize(&engs, &flipped, px, py, ox, oy);
         out.log.extend(log2);
         out.ms_ocr += t3.elapsed().as_secs_f64() * 1000.0;
         out.text = text2;
@@ -265,8 +266,9 @@ pub fn read_pixels(bgra: &[u8], w: i32, h: i32, px: i32, py: i32, ox: i32, oy: i
     let plain = binarize(&g, false);
     let flipped = binarize(&g, true);
     out.ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
+    let engs = engines(prefer);
     let t2 = Instant::now();
-    let (text, log, _ms) = recognize(&plain, prefer, px, py, ox, oy);
+    let (text, log, _ms) = recognize(&engs, &plain, px, py, ox, oy);
     out.log.extend(log);
     out.ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
     if !text.is_empty() {
@@ -274,7 +276,7 @@ pub fn read_pixels(bgra: &[u8], w: i32, h: i32, px: i32, py: i32, ox: i32, oy: i
         return out;
     }
     let t3 = Instant::now();
-    let (text2, log2, _ms2) = recognize(&flipped, prefer, px, py, ox, oy);
+    let (text2, log2, _ms2) = recognize(&engs, &flipped, px, py, ox, oy);
     out.log.extend(log2);
     out.ms_ocr += t3.elapsed().as_secs_f64() * 1000.0;
     out.text = text2;
@@ -282,3 +284,98 @@ pub fn read_pixels(bgra: &[u8], w: i32, h: i32, px: i32, py: i32, ox: i32, oy: i
 }
 
 pub fn _unused(_: HWND) {}
+
+// ---- the reader thread ----
+// One thread holds the engines, so the first hover does not pay for them and every
+// later read starts on a warm engine. It posts the word back to the window itself.
+
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Mutex;
+
+pub struct Job {
+    pub hwnd: isize,
+    pub px: i32,
+    pub py: i32,
+    pub avoid: RECT,
+    pub tags: Vec<String>,
+}
+
+static TX: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+// The last read, so the check can print what the reader saw.
+pub static LAST: Mutex<Option<Read>> = Mutex::new(None);
+
+pub fn start() {
+    let mut guard = match TX.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if guard.is_some() {
+        return;
+    }
+    let (tx, rx) = channel::<Job>();
+    std::thread::spawn(move || {
+        let tags: Vec<&str> = vec!["en-US", "ar"];
+        let engs = engines(&tags);
+        for job in rx {
+            let t0 = Instant::now();
+            let w = 260;
+            let h = 100;
+            unsafe {
+                let sw = GetSystemMetrics(SM_CXSCREEN);
+                let sh = GetSystemMetrics(SM_CYSCREEN);
+                let ox = (job.px - w / 2).clamp(0, (sw - w).max(0));
+                let oy = (job.py - h / 2).clamp(0, (sh - h).max(0));
+                let mut g = match grab(ox, oy, w, h) {
+                    Some(g) => g,
+                    None => continue,
+                };
+                let ms_grab = t0.elapsed().as_secs_f64() * 1000.0;
+                let t1 = Instant::now();
+                mask(&mut g, job.avoid, ox, oy);
+                let plain = binarize(&g, false);
+                let flipped = binarize(&g, true);
+                let ms_prep = t1.elapsed().as_secs_f64() * 1000.0;
+                let t2 = Instant::now();
+                let (mut text, log, _) = recognize(&engs, &plain, job.px, job.py, ox, oy);
+                if text.is_empty() {
+                    let (t2b, log2, _) = recognize(&engs, &flipped, job.px, job.py, ox, oy);
+                    text = t2b;
+                    let mut l = crate::hover::OCRLOG.lock().unwrap();
+                    for x in log2.iter() {
+                        l.push(x.clone());
+                    }
+                }
+                let ms_ocr = t2.elapsed().as_secs_f64() * 1000.0;
+                {
+                    let mut l = crate::hover::OCRLOG.lock().unwrap();
+                    l.push(format!("ocr stages: grab {:.1} ms, prep {:.1} ms, read {:.1} ms", ms_grab, ms_prep, ms_ocr));
+                    for x in log.iter() {
+                        l.push(x.clone());
+                    }
+                    l.push(format!("ocr word: {:?}", text));
+                }
+                if let Ok(mut last) = LAST.lock() {
+                    *last = Some(Read { text: text.clone(), log, ms_grab, ms_prep, ms_ocr });
+                }
+                let b = text.into_bytes();
+                let n = b.len();
+                let ptr = Box::into_raw(b.into_boxed_slice()) as *mut u8;
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    windows::Win32::Foundation::HWND(job.hwnd as *mut std::ffi::c_void),
+                    0x8000 + 1,
+                    windows::Win32::Foundation::WPARAM(n),
+                    windows::Win32::Foundation::LPARAM(ptr as isize),
+                );
+            }
+        }
+    });
+    *guard = Some(tx);
+}
+
+pub fn request(hwnd: isize, px: i32, py: i32, avoid: RECT, tags: &[String]) {
+    if let Ok(g) = TX.lock() {
+        if let Some(tx) = g.as_ref() {
+            let _ = tx.send(Job { hwnd, px, py, avoid, tags: tags.to_vec() });
+        }
+    }
+}
