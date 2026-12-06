@@ -8268,6 +8268,79 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
+    // 15: a drop of a real-sized dictionary never stops the window answering. The fixture is
+    // 60,000 entries, because a 1 KB file never showed what a real dictionary does.
+    {
+        let big = out.join("fixture-60k.tsv");
+        let mut txt = String::with_capacity(3_000_000);
+        for k in 0..60000 {
+            txt.push_str(&format!("word{:05}\tmeaning number {}\t\u{645}\u{639}\u{646}\u{649} {}\n", k, k, k));
+        }
+        let wrote = std::fs::write(&big, txt.as_bytes()).is_ok();
+        let size = std::fs::metadata(&big).map(|m| m.len()).unwrap_or(0);
+        let dropped = synth_drop(hwnd, &[big.to_string_lossy().to_string()]);
+        // Every 100 ms the window has to answer a message. A drop that parses on the message
+        // loop shows up here as a message that never comes back.
+        let mut worst = 0u128;
+        let mut missed = 0;
+        let mut beats = 0;
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_millis() < 25000 {
+            let s = std::time::Instant::now();
+            let r = unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 150, None) };
+            let ms = s.elapsed().as_millis();
+            if ms > worst {
+                worst = ms;
+            }
+            if r.0 == 0 {
+                missed += 1;
+            }
+            beats += 1;
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if beats > 2 && !unsafe { app() }.building {
+                break;
+            }
+        }
+        // The index has to land: a word from the dropped file has to answer.
+        let mut landed = false;
+        let mut head = String::new();
+        for _ in 0..200 {
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if unsafe { app() }.building {
+                continue;
+            }
+            let a = unsafe { app() };
+            let mut rc = RECT::default();
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut rc);
+            }
+            a.query = "word59999".to_string();
+            a.run_search(rc.right);
+            head = a.entry.as_ref().map(|e| e.head.clone()).unwrap_or_default();
+            if head.eq_ignore_ascii_case("word59999") {
+                landed = true;
+                break;
+            }
+            if t0.elapsed().as_millis() > 60000 {
+                break;
+            }
+        }
+        let (index_open, count) = {
+            let a = unsafe { app() };
+            (a.idx.is_some(), a.count_line.clone())
+        };
+        lines.push(format!(
+            "15 drop: fixture {} bytes 60000 entries wrote {}, dropped {}, beats {} worst answer {} ms missed {}, index open {}, count {:?}, word59999 -> {:?}",
+            size, wrote, dropped, beats, worst, missed, index_open, count, head
+        ));
+        if !wrote || !dropped || missed > 0 || worst > 900 || !landed {
+            fails += 1;
+            lines.push("   FAIL a dropped dictionary stopped the window or never landed".into());
+        }
+    }
+
     // 12: the exe's own hash and size, and the pictures as text so a report can carry them
     // even when the build machine's artifact cannot be reached.
     {
