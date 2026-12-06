@@ -1,0 +1,3220 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+// HoverDict in Rust: one small exe, a prebuilt index on disk, instant search.
+// One file, like the .NET build: every part is a module in here.
+
+mod model {
+// Entry model and the text rules the dictionary page depends on.
+// The behaviour is a port of the .NET HoverDict parser so the printed page
+// comes out the same shape: headword, phonetic and part of speech on one line,
+// numbered senses as running text, the Arabic of each sense on its own
+// right-to-left line, examples in italic, sources last.
+
+pub const AR_SEP: &str = "\u{060C} ";
+
+#[derive(Clone, Default, Debug)]
+pub struct Sense {
+    pub pos: String,
+    pub text: String,
+    pub ar: Vec<String>,
+    pub example: String,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Entry {
+    pub head: String,
+    pub phonetic: String,
+    pub head_ar: String,
+    pub senses: Vec<Sense>,
+    pub sources: Vec<String>,
+}
+
+impl Entry {
+    pub fn add_sense(&mut self, s: Sense) {
+        if !s.text.is_empty() {
+            for x in self.senses.iter_mut() {
+                if !same_def(&x.text, &s.text) {
+                    continue;
+                }
+                if s.text.len() > x.text.len() {
+                    x.text = s.text.clone();
+                }
+                merge_ar(&mut x.ar, &s.ar);
+                if x.example.is_empty() {
+                    x.example = s.example.clone();
+                }
+                if x.pos.is_empty() {
+                    x.pos = s.pos.clone();
+                }
+                return;
+            }
+        }
+        self.senses.push(s);
+    }
+
+    pub fn add_source(&mut self, src: &str) {
+        let src = src.trim();
+        if src.is_empty() {
+            return;
+        }
+        if !self.sources.iter().any(|x| x == src) {
+            self.sources.push(src.to_string());
+        }
+    }
+}
+
+pub fn is_arabic_char(c: char) -> bool {
+    let u = c as u32;
+    (0x0600..=0x06FF).contains(&u) || (0x0750..=0x077F).contains(&u) || (0xFB50..=0xFEFF).contains(&u)
+}
+
+pub fn is_arabic(s: &str) -> bool {
+    s.chars().any(is_arabic_char)
+}
+
+// Which way a line reads: a line that is mostly Arabic is laid out right to left,
+// a line that is mostly English keeps its brackets and stops left to right even
+// when an Arabic word sits inside it. Chosen per line, never per character.
+pub fn mostly_arabic(s: &str) -> bool {
+    let mut ar = 0i32;
+    let mut lat = 0i32;
+    for c in s.chars() {
+        if is_arabic_char(c) {
+            ar += 1;
+        } else if c.is_ascii_alphabetic() {
+            lat += 1;
+        }
+    }
+    ar > lat
+}
+
+// The same word however a source voweled or accented it: Arabic harakat, the
+// tatweel and Latin combining marks all go before anything is compared.
+pub fn key_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let u = c as u32;
+        if (0x0300..=0x036F).contains(&u) || (0x064B..=0x065F).contains(&u) {
+            continue;
+        }
+        if u == 0x0670 || u == 0x0640 || (0x06D6..=0x06ED).contains(&u) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn norm(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in key_text(s.trim()).chars() {
+        for l in c.to_lowercase() {
+            out.push(l);
+        }
+    }
+    out
+}
+
+fn def_key(s: &str) -> String {
+    let k = key_text(s).to_lowercase();
+    let mut out = String::with_capacity(k.len());
+    let mut gap = false;
+    for c in k.chars() {
+        if c.is_alphanumeric() || c == '\'' || c == '-' {
+            if gap && !out.is_empty() {
+                out.push(' ');
+            }
+            gap = false;
+            out.push(c);
+        } else if c == ' ' {
+            gap = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+pub fn same_def(a: &str, b: &str) -> bool {
+    let ka = def_key(a);
+    let kb = def_key(b);
+    if ka.is_empty() || kb.is_empty() {
+        return false;
+    }
+    if ka == kb {
+        return true;
+    }
+    let (short, long) = if ka.len() <= kb.len() { (&ka, &kb) } else { (&kb, &ka) };
+    if short.len() < 12 || long.len() > short.len() * 3 {
+        return false;
+    }
+    if !long.starts_with(short.as_str()) {
+        return false;
+    }
+    let rest = &long[short.len()..];
+    rest.starts_with(' ') || rest.starts_with(';') || rest.starts_with(',')
+}
+
+// A translation is never printed twice on the same line, however a source voweled it.
+pub fn merge_ar(into: &mut Vec<String>, more: &[String]) {
+    let mut all: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut take = |raw: &str, all: &mut Vec<String>, seen: &mut Vec<String>| {
+        for piece in raw.split(['\u{060C}', ',', ';', '\u{061B}']) {
+            let t = piece.trim().trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '[' | ']' | ':' | '.' | '\u{200f}' | '\u{200e}')
+            });
+            let t = t.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let k = key_text(t);
+            if k.is_empty() || seen.iter().any(|x| x == &k) {
+                continue;
+            }
+            seen.push(k);
+            all.push(t.to_string());
+        }
+    };
+    for a in into.iter() {
+        take(a, &mut all, &mut seen);
+    }
+    for a in more.iter() {
+        take(a, &mut all, &mut seen);
+    }
+    into.clear();
+    if !all.is_empty() {
+        into.push(all.join(AR_SEP));
+    }
+}
+
+fn html_decode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '&' {
+            let mut j = i + 1;
+            let mut ent = String::new();
+            while j < chars.len() && chars[j] != ';' && j - i < 10 {
+                ent.push(chars[j]);
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == ';' {
+                let rep = match ent.as_str() {
+                    "amp" => Some("&".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" => Some("'".to_string()),
+                    "nbsp" => Some(" ".to_string()),
+                    _ => {
+                        if let Some(num) = ent.strip_prefix('#') {
+                            let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                                u32::from_str_radix(hex, 16).ok()
+                            } else {
+                                num.parse::<u32>().ok()
+                            };
+                            code.and_then(char::from_u32).map(|c| c.to_string())
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(r) = rep {
+                    out.push_str(&r);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            out.push('&');
+            i += 1;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+// Markup out, one line per block: the entry text arrives as HTML from an MDX file.
+pub fn plain_html(t: &str) -> String {
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '<' {
+            let mut j = i + 1;
+            let mut name = String::new();
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '/' || chars[j] == '!') {
+                name.push(chars[j]);
+                j += 1;
+            }
+            while j < chars.len() && chars[j] != '>' {
+                j += 1;
+            }
+            if j < chars.len() {
+                j += 1;
+            }
+            let n = name.to_lowercase();
+            if n == "br" || n == "/div" || n == "/p" || n == "/li" || n == "/tr" || n == "/ol" || n == "/ul" || n == "/h1" || n == "/h2" || n == "/table" {
+                out.push('\n');
+            }
+            i = j;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    html_decode(&out).trim().to_string()
+}
+
+pub fn clean_head(head: &str) -> String {
+    if !head.contains('[') && !head.contains(']') {
+        return head.to_string();
+    }
+    let cleaned = head.replace('[', "").replace(']', "");
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        head.to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn first_pos(text: &str) -> String {
+    for raw in text.split('\n') {
+        let ln = raw.trim();
+        if ln.len() > 2 && ln.starts_with('[') {
+            if let Some(c) = ln.find(']') {
+                if c > 1 {
+                    return ln[1..c].to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+pub fn first_phonetic(text: &str) -> String {
+    for raw in text.split('\n') {
+        let ln = raw.trim();
+        if ln.len() > 2 && ln.starts_with('/') {
+            if let Some(c) = ln[1..].find('/') {
+                return ln[..c + 2].to_string();
+            }
+        }
+        if ln.to_lowercase().starts_with("pronunciation") {
+            if let Some(a) = ln.find('/') {
+                if let Some(b) = ln[a + 1..].find('/') {
+                    return ln[a..a + b + 2].to_string();
+                }
+            }
+        }
+        if looks_phonetic(ln) {
+            return ln.trim_matches(|c: char| c == '/' || c == '[' || c == ']').to_string();
+        }
+    }
+    String::new()
+}
+
+// A line that is a pronunciation and nothing else: it carries at least one IPA-only
+// letter and no words. Such a line is never a sense.
+pub fn looks_phonetic(line: &str) -> bool {
+    let t = line.trim().trim_matches(|c: char| c == '/' || c == '[' || c == ']');
+    if t.is_empty() || t.len() > 40 || t.split_whitespace().count() > 1 {
+        return false;
+    }
+    let ipa = "\u{02C8}\u{02CC}\u{02D0}\u{0251}\u{0259}\u{026A}\u{028A}\u{028C}\u{0254}\u{025B}\u{00E6}\u{0252}\u{0283}\u{0292}\u{03B8}\u{00F0}\u{014B}\u{0261}\u{0279}\u{027E}\u{03C7}\u{0265}\u{0294}\u{02A4}\u{02A7}\u{025C}\u{0268}\u{0289}\u{026F}\u{0250}\u{0264}";
+    if !t.chars().any(|c| ipa.contains(c)) {
+        return false;
+    }
+    t.chars().all(|c| c.is_alphabetic() || ipa.contains(c) || c == '\'' || c == '-' || c == '.' || c == ',')
+}
+
+const POS_WORDS: &[&str] = &[
+    "n", "v", "adj", "adv", "prep", "pron", "conj", "interj", "int", "num", "art", "part", "aux", "abbr",
+    "noun", "verb", "adjective", "adverb", "preposition", "pronoun", "conjunction", "interjection", "phrase",
+    "idiom", "prefix", "suffix", "symbol", "plural", "singular", "vt", "vi", "pl", "pp",
+];
+
+// A line that is only a part of speech tags the senses after it; it is not a sense.
+pub fn pos_only(line: &str) -> Option<String> {
+    let t = line.trim().trim_matches(|c: char| c == '[' || c == ']' || c == '(' || c == ')' || c == ':');
+    let l = t.to_lowercase();
+    let l = l.split(['.', ',', ';']).next().unwrap_or("").trim();
+    if l.is_empty() || l.len() > 14 || l.split_whitespace().count() > 2 {
+        return None;
+    }
+    if POS_WORDS.contains(&l) {
+        return Some(t.to_string());
+    }
+    None
+}
+
+fn script(c: char) -> u8 {
+    let u = c as u32;
+    if (0x0600..=0x06FF).contains(&u) || (0x0750..=0x077F).contains(&u) || (0xFB50..=0xFEFF).contains(&u) {
+        return 1;
+    }
+    if c.is_ascii_alphabetic() || (0x00C0..=0x024F).contains(&u) || (0x0370..=0x03FF).contains(&u) {
+        return 2;
+    }
+    0
+}
+
+fn clean_part(t: &str) -> String {
+    t.replace('\u{200f}', "").replace('\u{200e}', "").trim().to_string()
+}
+
+// A line split into runs of one script each: (text, is_arabic).
+pub fn runs(line: &str) -> Vec<(String, bool)> {
+    let mut res: Vec<(String, bool)> = Vec::new();
+    let mut cur_text = String::new();
+    let mut cur: u8 = 0;
+    for ch in line.chars() {
+        let sc = script(ch);
+        if sc != 0 {
+            if cur == 0 {
+                cur = sc;
+            } else if sc != cur {
+                // A bracket or space at the boundary belongs with the run that follows it,
+                // so "(Egyptian)" stays whole. A closing bracket stays with the text it closes.
+                let mut cut = cur_text.len();
+                while cut > 0 {
+                    let tc = cur_text[..cut].chars().last().unwrap();
+                    if tc.is_whitespace() || matches!(tc, '(' | '[' | '{' | '"' | '\u{201C}' | '\'') {
+                        cut -= tc.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let carry = cur_text[cut..].to_string();
+                let head = cur_text[..cut].to_string();
+                cur_text.clear();
+                let head = head.trim().to_string();
+                if !head.is_empty() {
+                    res.push((head, cur == 1));
+                }
+                cur_text.push_str(&carry);
+                cur = sc;
+            }
+        }
+        cur_text.push(ch);
+    }
+    let t = cur_text.trim().to_string();
+    if !t.is_empty() {
+        res.push((t, cur == 1));
+    }
+    res
+}
+
+// One source's entry text into numbered senses. Arabic with no English gloss is not
+// a sense of its own: it belongs to the sense that follows, otherwise the numbered
+// list starts at 2 with a bare Arabic line above it.
+pub fn parse_senses(text: &str, src: &str, head: &str) -> (Vec<Sense>, Vec<String>) {
+    let mut list: Vec<Sense> = Vec::new();
+    let mut leftover: Vec<String> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut pos = first_pos(text);
+    let mut cur_example = String::new();
+    let head_key = norm(head);
+    for raw in text.split('\n') {
+        let mut ln = raw.trim().to_string();
+        if ln.is_empty() {
+            continue;
+        }
+        // The headword often repeats at the top of the body; it is not a sense.
+        if !head_key.is_empty() && norm(&ln) == head_key {
+            continue;
+        }
+        if looks_phonetic(&ln) {
+            continue;
+        }
+        if let Some(p) = pos_only(&ln) {
+            pos = p;
+            continue;
+        }
+        let lower = ln.to_lowercase();
+        if lower.starts_with("usage examples") || lower.starts_with("pronunciation") {
+            continue;
+        }
+        if ln.starts_with('"') || ln.starts_with("- ") {
+            if cur_example.is_empty() {
+                cur_example = ln.trim_matches(|c: char| c == '"' || c == ' ' || c == '-' || c == '\u{201C}' || c == '\u{201D}').to_string();
+                if let Some(last) = list.last_mut() {
+                    if last.example.is_empty() {
+                        last.example = cur_example.clone();
+                    }
+                }
+            }
+            continue;
+        }
+        if ln.starts_with('=') {
+            continue;
+        }
+        let mut tag = pos.clone();
+        if ln.starts_with('[') {
+            if let Some(c) = ln.find(']') {
+                tag = ln[1..c].trim().to_string();
+                ln = ln[c + 1..].trim().to_string();
+                if ln.is_empty() {
+                    continue;
+                }
+            }
+        }
+        let mut english = String::new();
+        let mut arabic: Vec<String> = Vec::new();
+        for (t, is_ar) in runs(&ln) {
+            if is_ar {
+                arabic.push(clean_part(&t));
+            } else if english.is_empty() {
+                english = clean_part(&t);
+            }
+        }
+        let english = english
+            .trim()
+            .trim_end_matches(|c: char| matches!(c, ':' | ';' | ',' | '\u{060C}'))
+            .trim()
+            .to_string();
+        let mut ar: Vec<String> = Vec::new();
+        for a in arabic.iter() {
+            let t = a
+                .trim()
+                .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '\u{060C}' | ';' | ',' | ':' | '.'))
+                .trim();
+            if !t.is_empty() && !ar.iter().any(|x| x == t) {
+                ar.push(t.to_string());
+            }
+        }
+        if english.is_empty() && ar.is_empty() {
+            continue;
+        }
+        if english.is_empty() {
+            pending.extend(ar);
+            continue;
+        }
+        let mut same: Option<usize> = None;
+        for (i, x) in list.iter().enumerate() {
+            if same_def(&x.text, &english) {
+                same = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = same {
+            if english.len() > list[i].text.len() {
+                list[i].text = english;
+            }
+            let more = ar.clone();
+            merge_ar(&mut list[i].ar, &more);
+            if list[i].example.is_empty() && !cur_example.is_empty() {
+                list[i].example = cur_example.clone();
+            }
+            continue;
+        }
+        let mut s = Sense { pos: tag, text: english, ar: Vec::new(), example: String::new() };
+        let mut more = pending.clone();
+        more.extend(ar);
+        merge_ar(&mut s.ar, &more);
+        pending.clear();
+        list.push(s);
+    }
+    if !pending.is_empty() {
+        if let Some(last) = list.last_mut() {
+            merge_ar(&mut last.ar, &pending);
+        } else {
+            leftover.extend(pending);
+        }
+    }
+    let _ = src;
+    (list, leftover)
+}
+
+}
+
+mod mdx {
+// MDict (.mdx) reader. Ported from the .NET version, including the path that
+// matters for the purchased bilingual files: Encrypted="2" only means the
+// high bit is set on the key-block index, so the index is rebuilt by walking
+// the blocks and nothing has to be registered or unlocked.
+
+use crate::model::{clean_head, plain_html, Entry};
+use std::collections::HashMap;
+
+pub struct Mdx {
+    pub title: String,
+    pub items: Vec<(String, String)>, // (headword, plain text body)
+}
+
+fn be(b: &[u8], off: usize, n: usize) -> u64 {
+    let mut v: u64 = 0;
+    for i in 0..n {
+        v = (v << 8) | b[off + i] as u64;
+    }
+    v
+}
+
+fn hdr_attr(hdr: &str, k: &str) -> String {
+    let pat = format!("{}=\"", k);
+    if let Some(i) = hdr.find(&pat) {
+        let rest = &hdr[i + pat.len()..];
+        if let Some(j) = rest.find('"') {
+            return rest[..j].to_string();
+        }
+    }
+    String::new()
+}
+
+fn inflate(b: &[u8], off: usize, len: usize) -> Vec<u8> {
+    if off >= b.len() || len == 0 {
+        return Vec::new();
+    }
+    let end = (off + len).min(b.len());
+    let slice = &b[off..end];
+    if let Ok(v) = miniz_oxide::inflate::decompress_to_vec_zlib(slice) {
+        return v;
+    }
+    if slice.len() > 2 {
+        if let Ok(v) = miniz_oxide::inflate::decompress_to_vec(&slice[2..]) {
+            return v;
+        }
+    }
+    Vec::new()
+}
+
+fn block(b: &[u8], off: usize, comp: usize, _decomp: usize) -> Option<Vec<u8>> {
+    if comp < 8 || off + comp > b.len() {
+        return None;
+    }
+    let typ = b[off] as u32 | ((b[off + 1] as u32) << 8);
+    let o = off + 8;
+    let n = comp - 8;
+    match typ {
+        0 => Some(b[o..o + n].to_vec()),
+        2 => Some(inflate(b, o, n)),
+        _ => None,
+    }
+}
+
+fn adler32(d: &[u8]) -> u32 {
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for x in d {
+        a = (a + *x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn first_stream(b: &[u8], from: usize, to: usize) -> Option<usize> {
+    let to = to.min(b.len());
+    let mut i = from;
+    while i + 10 < to {
+        if b[i] == 2 && b[i + 1] == 0 && b[i + 2] == 0 && b[i + 3] == 0 {
+            let s = i + 8;
+            if s + 1 < b.len() && b[s] == 0x78 && matches!(b[s + 1], 0x01 | 0x9c | 0xda) {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn block_end(b: &[u8], stream_start: usize, limit: usize, data: &[u8]) -> Option<usize> {
+    let ad = adler32(data);
+    let (b0, b1, b2, b3) = ((ad >> 24) as u8, (ad >> 16) as u8, (ad >> 8) as u8, ad as u8);
+    let limit = limit.min(b.len());
+    let mut i = stream_start;
+    while i + 4 <= limit {
+        if b[i] == b0 && b[i + 1] == b1 && b[i + 2] == b2 && b[i + 3] == b3 {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn decode_str(data: &[u8], off: usize, len: usize, u16enc: bool) -> String {
+    let end = (off + len).min(data.len());
+    if off >= end {
+        return String::new();
+    }
+    if u16enc {
+        let mut v: Vec<u16> = Vec::with_capacity(len / 2);
+        let mut i = off;
+        while i + 1 < end {
+            v.push(u16::from_le_bytes([data[i], data[i + 1]]));
+            i += 2;
+        }
+        String::from_utf16_lossy(&v)
+    } else {
+        String::from_utf8_lossy(&data[off..end]).to_string()
+    }
+}
+
+fn parse_keys(data: &[u8], keys: &mut Vec<(u64, String)>, u16enc: bool, nw: usize, tw: usize) {
+    let mut pos = 0usize;
+    while pos + nw < data.len() {
+        let id = be(data, pos, nw);
+        pos += nw;
+        let mut e = pos;
+        if u16enc {
+            while e + 1 < data.len() && !(data[e] == 0 && data[e + 1] == 0) {
+                e += 2;
+            }
+        } else {
+            while e < data.len() && data[e] != 0 {
+                e += 1;
+            }
+        }
+        keys.push((id, decode_str(data, pos, e.saturating_sub(pos), u16enc)));
+        pos = e + tw;
+    }
+}
+
+fn walk(
+    b: &[u8],
+    p: usize,
+    nblocks: usize,
+    nentries: usize,
+    u16enc: bool,
+    keys: &mut Vec<(u64, String)>,
+    rec: &mut Vec<u8>,
+) -> Result<(), String> {
+    let nw = 8usize;
+    let tw = if u16enc { 2 } else { 1 };
+    let start = first_stream(b, p, p + 8192).ok_or("the key blocks could not be located")?;
+    // The record header starts with the record block count and then the entry count,
+    // which is the one number in this file we already know, so it is a safe place
+    // to cut the key blocks off.
+    let mut rp = 0usize;
+    let mut i = start;
+    while i + 48 < b.len() {
+        let n = be(b, i, 8);
+        if n > 0 && n <= 100000 && be(b, i + 8, 8) == nentries as u64 {
+            rp = i;
+            break;
+        }
+        i += 1;
+    }
+    if rp == 0 {
+        return Err("the record blocks could not be located".into());
+    }
+    let mut cur = start;
+    for _ in 0..nblocks {
+        if cur + 8 >= rp {
+            break;
+        }
+        let data = inflate(b, cur + 8, rp - cur - 8);
+        if data.is_empty() {
+            return Err("a key block did not decompress".into());
+        }
+        let end = block_end(b, cur + 8, rp, &data).ok_or("a key block has no end")?;
+        parse_keys(&data, keys, u16enc, nw, tw);
+        cur = end;
+    }
+    if nentries > 0 && keys.len() != nentries {
+        return Err(format!("read {} of {} headwords", keys.len(), nentries));
+    }
+    let nrb = be(b, rp, 8) as usize;
+    let pairs = rp + 32;
+    let mut rc = pairs + 16 * nrb;
+    if nrb == 0 || rc > b.len() {
+        return Err("the record blocks could not be located".into());
+    }
+    for i in 0..nrb {
+        let comp = be(b, pairs + i * 16, 8) as usize;
+        if comp <= 8 || rc + comp > b.len() {
+            return Err("a record block runs past the end of the file".into());
+        }
+        let d = inflate(b, rc + 8, comp - 8);
+        rec.extend_from_slice(&d);
+        rc += comp;
+    }
+    Ok(())
+}
+
+pub fn read_file(path: &str) -> Result<Mdx, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {}", path, e))?;
+    if b.len() < 16 {
+        return Err("file too short".into());
+    }
+    let hl = be(&b, 0, 4) as usize;
+    if hl == 0 || 4 + hl + 4 > b.len() {
+        return Err("bad header".into());
+    }
+    let hdr = decode_str(&b, 4, hl, true);
+    let mut p = 4 + hl + 4;
+    let ver: f64 = hdr_attr(&hdr, "GeneratedByEngineVersion").parse().unwrap_or(1.2);
+    let v2 = ver >= 2.0;
+    let encs = hdr_attr(&hdr, "Encoding").to_uppercase();
+    let encr = hdr_attr(&hdr, "Encrypted");
+    if encr == "Yes" || encr == "1" {
+        return Err("needs a registration code".into());
+    }
+    let u16enc = encs == "UTF-16" || encs == "UTF-16LE";
+    if !(encs.is_empty() || encs == "UTF-8" || u16enc) {
+        return Err(format!("encoding {}", encs));
+    }
+    let tw = if u16enc { 2 } else { 1 };
+    let nw = if v2 { 8 } else { 4 };
+    if p + 5 * nw > b.len() {
+        return Err("bad header".into());
+    }
+    let nblocks = be(&b, p, nw) as usize;
+    p += nw;
+    let nentries = be(&b, p, nw) as usize;
+    p += nw;
+    let info_raw = be(&b, p, nw) as usize;
+    p += nw;
+    let info_size = be(&b, p, nw) as usize;
+    p += nw;
+    let blocks_size = be(&b, p, nw) as usize;
+    p += nw;
+    if v2 {
+        p += 4;
+    }
+    let mut info: Option<Vec<u8>> = None;
+    if v2 {
+        info = block(&b, p, info_size, 0);
+    } else if p + info_size <= b.len() {
+        info = Some(b[p..p + info_size].to_vec());
+    }
+    let have_info = match &info {
+        Some(i) => info_raw == 0 || i.len() == info_raw,
+        None => false,
+    };
+    p += info_size;
+
+    let mut keys: Vec<(u64, String)> = Vec::new();
+    let mut rec: Vec<u8> = Vec::new();
+
+    if !have_info {
+        walk(&b, p, nblocks, nentries, u16enc, &mut keys, &mut rec)?;
+    } else {
+        let info = info.unwrap();
+        let key_start = p;
+        let mut q = 0usize;
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for _ in 0..nblocks {
+            q += nw;
+            for _ in 0..2 {
+                if v2 {
+                    if q + 2 > info.len() {
+                        return Err("bad index".into());
+                    }
+                    let fl = be(&info, q, 2) as usize;
+                    q += 2 + fl * tw + tw;
+                } else {
+                    if q >= info.len() {
+                        return Err("bad index".into());
+                    }
+                    let fl = info[q] as usize;
+                    q += 1 + fl * tw;
+                }
+            }
+            if q + 2 * nw > info.len() {
+                return Err("bad index".into());
+            }
+            let comp = be(&info, q, nw) as usize;
+            q += nw;
+            let dec = be(&info, q, nw) as usize;
+            q += nw;
+            blocks.push((comp, dec));
+        }
+        for (comp, dec) in blocks {
+            if let Some(data) = block(&b, p, comp, dec) {
+                parse_keys(&data, &mut keys, u16enc, nw, tw);
+            }
+            p += comp;
+        }
+        p = key_start + blocks_size;
+        if p + nw > b.len() {
+            return Err("bad record header".into());
+        }
+        let nrb = be(&b, p, nw) as usize;
+        p += nw * 4;
+        let mut rinfo: Vec<(usize, usize)> = Vec::new();
+        for _ in 0..nrb {
+            if p + 2 * nw > b.len() {
+                break;
+            }
+            let comp = be(&b, p, nw) as usize;
+            p += nw;
+            let dec = be(&b, p, nw) as usize;
+            p += nw;
+            rinfo.push((comp, dec));
+        }
+        for (comp, dec) in rinfo {
+            if let Some(d) = block(&b, p, comp, dec) {
+                rec.extend_from_slice(&d);
+            }
+            p += comp;
+        }
+    }
+
+    let mut title = hdr_attr(&hdr, "Title");
+    if title.is_empty() || title.len() > 120 || title.contains('<') {
+        title = std::path::Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+    }
+
+    let mut items: Vec<(String, String)> = Vec::with_capacity(keys.len());
+    for i in 0..keys.len() {
+        let s = keys[i].0 as usize;
+        let e = if i + 1 < keys.len() { keys[i + 1].0 as usize } else { rec.len() };
+        if s >= e || e > rec.len() {
+            continue;
+        }
+        let mut text = decode_str(&rec, s, e - s, u16enc);
+        text = text
+            .trim_matches(|c: char| c == '\0' || c == '\r' || c == '\n' || c == ' ')
+            .to_string();
+        if let Some(rest) = text.strip_prefix("@@@LINK=") {
+            text = format!("See: {}", rest.trim());
+        }
+        let head = clean_head(&keys[i].1);
+        let mut body = plain_html(&text);
+        let bracket_raw = format!("[{}]", keys[i].1);
+        let bracket_head = format!("[{}]", head);
+        if body.to_lowercase().starts_with(&bracket_raw.to_lowercase()) {
+            body = body[bracket_raw.len()..].to_string();
+        } else if body.to_lowercase().starts_with(&bracket_head.to_lowercase()) {
+            body = body[bracket_head.len()..].to_string();
+        }
+        let body = body
+            .trim_start_matches(|c: char| c == ' ' || c == '|' || c == '-' || c == '\r' || c == '\n' || c == '\u{A0}')
+            .to_string();
+        if head.trim().is_empty() || body.trim().is_empty() {
+            continue;
+        }
+        items.push((head.trim().to_string(), body));
+    }
+    Ok(Mdx { title, items })
+}
+
+// Loads one MDX file into the map of normalised headword -> entries.
+pub fn load_into(map: &mut HashMap<String, Vec<Entry>>, path: &str) -> Result<(String, usize), String> {
+    let m = read_file(path)?;
+    let mut added = 0usize;
+    for (head, body) in m.items.iter() {
+        let (senses, leftover) = crate::model::parse_senses(body, &m.title, head);
+        let mut e = Entry {
+            head: head.clone(),
+            phonetic: crate::model::first_phonetic(body),
+            head_ar: String::new(),
+            senses,
+            sources: Vec::new(),
+        };
+        e.add_source(&m.title);
+        if e.senses.is_empty() && !leftover.is_empty() {
+            e.head_ar = leftover.join(crate::model::AR_SEP);
+        }
+        if e.senses.is_empty() && e.head_ar.is_empty() && e.phonetic.is_empty() {
+            continue;
+        }
+        added += 1;
+        let key = crate::model::norm(head);
+        let list = map.entry(key).or_default();
+        if let Some(first) = list.first_mut() {
+            for s in e.senses.iter() {
+                first.add_sense(s.clone());
+            }
+            for src in e.sources.iter() {
+                first.add_source(src);
+            }
+            if first.phonetic.is_empty() {
+                first.phonetic = e.phonetic;
+            }
+            if first.head_ar.is_empty() {
+                first.head_ar = e.head_ar;
+            }
+        } else {
+            list.push(e);
+        }
+    }
+    Ok((m.title, added))
+}
+
+}
+
+mod index {
+// The prebuilt index: one file on disk, memory-mapped, never rebuilt at startup.
+//
+// Layout: a 32 byte header, a sorted key table (one fixed-size row per headword),
+// the key bytes, then the entry records. A lookup is a binary search over the key
+// table; the record is decoded only for the headword actually shown.
+
+use crate::model::{norm, Entry, Sense};
+use memmap2::Mmap;
+use std::fs::File;
+use std::io::Write;
+
+const MAGIC: &[u8; 8] = b"HOVRDIX1";
+const ROW: usize = 14;
+
+pub struct Index {
+    mm: Mmap,
+    pub n: u32,
+    tbl: usize,
+    kblob: usize,
+    recs: usize,
+}
+
+fn u32_at(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+fn u16_at(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+
+impl Index {
+    pub fn open(path: &std::path::Path) -> Option<Index> {
+        let f = File::open(path).ok()?;
+        let mm = unsafe { Mmap::map(&f).ok()? };
+        if mm.len() < 32 || &mm[0..8] != MAGIC {
+            return None;
+        }
+        let n = u32_at(&mm, 12);
+        let tbl = u32_at(&mm, 16) as usize;
+        let kblob = u32_at(&mm, 20) as usize;
+        let recs = u32_at(&mm, 24) as usize;
+        if tbl + (n as usize) * ROW > mm.len() || recs > mm.len() {
+            return None;
+        }
+        Some(Index { mm, n, tbl, kblob, recs })
+    }
+
+    fn key(&self, i: usize) -> &[u8] {
+        let o = self.tbl + i * ROW;
+        let off = u32_at(&self.mm, o) as usize + self.kblob;
+        let len = u16_at(&self.mm, o + 4) as usize;
+        &self.mm[off..off + len]
+    }
+
+    fn rec(&self, i: usize) -> &[u8] {
+        let o = self.tbl + i * ROW;
+        let off = u32_at(&self.mm, o + 6) as usize + self.recs;
+        let len = u32_at(&self.mm, o + 10) as usize;
+        &self.mm[off..off + len]
+    }
+
+    // First row whose key is >= q.
+    fn lower_bound(&self, q: &[u8]) -> usize {
+        let (mut lo, mut hi) = (0usize, self.n as usize);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.key(mid) < q {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    pub fn exact(&self, q: &str) -> Option<Entry> {
+        let k = norm(q);
+        let i = self.lower_bound(k.as_bytes());
+        if i < self.n as usize && self.key(i) == k.as_bytes() {
+            Some(decode_rec(self.rec(i)))
+        } else {
+            None
+        }
+    }
+
+    // Headwords that start with what has been typed, shortest first.
+    pub fn prefix(&self, q: &str, want: usize) -> Vec<(String, Entry)> {
+        let k = norm(q);
+        let mut out: Vec<(String, Entry)> = Vec::new();
+        if k.is_empty() {
+            return out;
+        }
+        let mut i = self.lower_bound(k.as_bytes());
+        let mut seen = 0usize;
+        while i < self.n as usize {
+            let key = self.key(i);
+            if !key.starts_with(k.as_bytes()) {
+                break;
+            }
+            seen += 1;
+            if key.len() != k.len() {
+                out.push((String::from_utf8_lossy(key).to_string(), decode_rec(self.rec(i))));
+            }
+            if seen >= want * 6 {
+                break;
+            }
+            i += 1;
+        }
+        out.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(want);
+        out
+    }
+
+    pub fn count(&self) -> u32 {
+        self.n
+    }
+}
+
+fn clean(s: &str) -> String {
+    s.replace('\n', " ").replace('\x1f', " ").replace('\x1e', " ").trim().to_string()
+}
+
+fn encode_rec(e: &Entry) -> String {
+    let mut out = String::new();
+    out.push_str(&clean(&e.head));
+    out.push('\x1f');
+    out.push_str(&clean(&e.phonetic));
+    out.push('\x1f');
+    out.push_str(&clean(&e.head_ar));
+    out.push('\n');
+    for s in e.senses.iter() {
+        out.push_str(&clean(&s.pos));
+        out.push('\x1f');
+        out.push_str(&clean(&s.text));
+        out.push('\x1f');
+        out.push_str(&clean(&s.ar.join(" ")));
+        out.push('\x1f');
+        out.push_str(&clean(&s.example));
+        out.push('\n');
+    }
+    out.push_str("S\x1f");
+    out.push_str(&e.sources.iter().map(|x| clean(x)).collect::<Vec<_>>().join("\x1f"));
+    out
+}
+
+fn decode_rec(b: &[u8]) -> Entry {
+    let text = String::from_utf8_lossy(b);
+    let mut lines = text.split('\n');
+    let mut e = Entry::default();
+    if let Some(first) = lines.next() {
+        let f: Vec<&str> = first.split('\x1f').collect();
+        e.head = f.first().unwrap_or(&"").to_string();
+        e.phonetic = f.get(1).unwrap_or(&"").to_string();
+        e.head_ar = f.get(2).unwrap_or(&"").to_string();
+    }
+    for ln in lines {
+        if let Some(rest) = ln.strip_prefix("S\x1f") {
+            e.sources = rest.split('\x1f').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
+            continue;
+        }
+        let f: Vec<&str> = ln.split('\x1f').collect();
+        let ar = f.get(2).unwrap_or(&"").to_string();
+        e.senses.push(Sense {
+            pos: f.first().unwrap_or(&"").to_string(),
+            text: f.get(1).unwrap_or(&"").to_string(),
+            ar: if ar.is_empty() { Vec::new() } else { vec![ar] },
+            example: f.get(3).unwrap_or(&"").to_string(),
+        });
+    }
+    e
+}
+
+// Writes the index. Entries arrive as (normalised key, entry).
+pub fn build(path: &std::path::Path, mut items: Vec<(String, Entry)>) -> std::io::Result<u64> {
+    items.retain(|(k, e)| !k.is_empty() && (!e.senses.is_empty() || !e.head_ar.is_empty() || !e.phonetic.is_empty()));
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items.dedup_by(|a, b| a.0 == b.0);
+
+    let n = items.len();
+    let mut kblob: Vec<u8> = Vec::with_capacity(n * 8);
+    let mut recs: Vec<u8> = Vec::with_capacity(n * 160);
+    let mut tbl: Vec<u8> = Vec::with_capacity(n * ROW);
+    for (k, e) in items.iter() {
+        let kb = k.as_bytes();
+        let koff = kblob.len() as u32;
+        kblob.extend_from_slice(kb);
+        let r = encode_rec(e).into_bytes();
+        let roff = recs.len() as u32;
+        recs.extend_from_slice(&r);
+        tbl.extend_from_slice(&koff.to_le_bytes());
+        tbl.extend_from_slice(&(kb.len() as u16).to_le_bytes());
+        tbl.extend_from_slice(&roff.to_le_bytes());
+        tbl.extend_from_slice(&(r.len() as u32).to_le_bytes());
+    }
+    let tbl_off = 32usize;
+    let kblob_off = tbl_off + tbl.len();
+    let recs_off = kblob_off + kblob.len();
+    let mut out: Vec<u8> = Vec::with_capacity(recs_off + recs.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    out.extend_from_slice(&(tbl_off as u32).to_le_bytes());
+    out.extend_from_slice(&(kblob_off as u32).to_le_bytes());
+    out.extend_from_slice(&(recs_off as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&tbl);
+    out.extend_from_slice(&kblob);
+    out.extend_from_slice(&recs);
+
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(&out)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(out.len() as u64)
+}
+
+}
+
+#[cfg(windows)]
+mod ui {
+// Painting and page layout: the printed dictionary page, drawn with GDI text so
+// Arabic is shaped and laid out by Windows itself, one direction per paragraph.
+
+use crate::model::{mostly_arabic, Entry};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(r as u32 | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+pub struct Theme {
+    pub bg: COLORREF,
+    pub card: COLORREF,
+    pub sep: COLORREF,
+    pub dim: COLORREF,
+    pub head: COLORREF,
+    pub pos: COLORREF,
+    pub trans: COLORREF,
+    pub text: COLORREF,
+    pub field: COLORREF,
+    pub ui: COLORREF,
+    pub accent: COLORREF,
+}
+
+pub const DARK: Theme = Theme {
+    bg: COLORREF(30 | (33 << 8) | (40 << 16)),
+    card: COLORREF(38 | (42 << 8) | (51 << 16)),
+    sep: COLORREF(55 | (60 << 8) | (72 << 16)),
+    dim: COLORREF(140 | (146 << 8) | (160 << 16)),
+    head: COLORREF(255 | (200 << 8) | (87 << 16)),
+    pos: COLORREF(97 | (175 << 8) | (239 << 16)),
+    trans: COLORREF(152 | (215 << 8) | (130 << 16)),
+    text: COLORREF(225 | (228 << 8) | (235 << 16)),
+    field: COLORREF(46 | (50 << 8) | (60 << 16)),
+    ui: COLORREF(255 | (255 << 8) | (255 << 16)),
+    accent: COLORREF(52 | (120 << 8) | (246 << 16)),
+};
+
+#[derive(Clone)]
+pub struct Run {
+    pub s: String,
+    pub pt: f32,
+    pub weight: i32,
+    pub italic: bool,
+    pub color: COLORREF,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Para,
+    Row,
+    Rule,
+    Space,
+}
+
+#[derive(Clone)]
+pub struct Para {
+    pub runs: Vec<Run>,
+    pub indent: i32,
+    pub gap: i32,
+    pub rtl: bool,
+    pub kind: Kind,
+}
+
+pub struct Painter {
+    pub hdc: HDC,
+    pub dpi: i32,
+    fonts: Vec<(i32, i32, bool, HFONT)>,
+    brushes: Vec<(COLORREF, HBRUSH)>,
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+impl Painter {
+    pub fn new(hdc: HDC) -> Painter {
+        let mut dpi = 96;
+        unsafe {
+            let screen = GetDC(None);
+            if !screen.is_invalid() {
+                dpi = GetDeviceCaps(screen, LOGPIXELSY);
+                ReleaseDC(None, screen);
+            }
+        }
+        if dpi <= 0 {
+            dpi = 96;
+        }
+        Painter { hdc, dpi, fonts: Vec::new(), brushes: Vec::new() }
+    }
+
+    pub fn px(&self, pt: f32) -> i32 {
+        ((pt * self.dpi as f32 / 72.0) + 0.5) as i32
+    }
+
+    pub fn font_handle(&mut self, pt: f32, weight: i32, italic: bool) -> HFONT {
+        self.font(pt, weight, italic)
+    }
+
+    fn font(&mut self, pt: f32, weight: i32, italic: bool) -> HFONT {
+        let key = (self.px(pt), weight, italic);
+        for (p, w, i, h) in self.fonts.iter() {
+            if (*p, *w, *i) == key {
+                return *h;
+            }
+        }
+        let h = unsafe {
+            CreateFontW(
+                -key.0,
+                0,
+                0,
+                0,
+                weight,
+                if italic { 1u32 } else { 0u32 },
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_TT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
+                PCWSTR(wide("Segoe UI").as_ptr()),
+            )
+        };
+        self.fonts.push((key.0, weight, italic, h));
+        h
+    }
+
+    pub fn brush(&mut self, c: COLORREF) -> HBRUSH {
+        for (cc, b) in self.brushes.iter() {
+            if *cc == c {
+                return *b;
+            }
+        }
+        let b = unsafe { CreateSolidBrush(c) };
+        self.brushes.push((c, b));
+        b
+    }
+
+    pub fn fill(&mut self, r: RECT, c: COLORREF) {
+        let b = self.brush(c);
+        unsafe {
+            FillRect(self.hdc, &r, b);
+        }
+    }
+
+    pub fn hline(&mut self, x1: i32, x2: i32, y: i32, c: COLORREF) {
+        let b = self.brush(c);
+        let r = RECT { left: x1, top: y, right: x2, bottom: y + 1 };
+        unsafe {
+            FillRect(self.hdc, &r, b);
+        }
+    }
+
+    // One wrapped paragraph. Returns the height it took.
+    pub fn para(&mut self, r: &Run, x: i32, y: i32, w: i32, rtl: bool) -> i32 {
+        let f = self.font(r.pt, r.weight, r.italic);
+        let mut text = wide(&r.s);
+        unsafe {
+            let old = SelectObject(self.hdc, f);
+            SetTextColor(self.hdc, r.color);
+            SetBkMode(self.hdc, TRANSPARENT);
+            let mut rc = RECT { left: x, top: y, right: x + w, bottom: y };
+            let mut flags = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
+            if rtl {
+                flags |= DT_RTLREADING | DT_RIGHT;
+            }
+            DrawTextW(self.hdc, &mut text, &mut rc, flags);
+            let h = rc.bottom - rc.top;
+            rc.bottom = y + h;
+            let mut flags2 = DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
+            if rtl {
+                flags2 |= DT_RTLREADING | DT_RIGHT;
+            }
+            DrawTextW(self.hdc, &mut text, &mut rc, flags2);
+            SelectObject(self.hdc, old);
+            h
+        }
+    }
+
+    // Several runs on one line, left to right, each measured on its own.
+    pub fn row(&mut self, runs: &[Run], x: i32, y: i32, gap: i32) -> (i32, i32) {
+        let mut cx = x;
+        let mut h = 0;
+        for (i, r) in runs.iter().enumerate() {
+            if i > 0 {
+                cx += gap;
+            }
+            let w = self.measure_run(r);
+            let f = self.font(r.pt, r.weight, r.italic);
+            let mut text = wide(&r.s);
+            unsafe {
+                let old = SelectObject(self.hdc, f);
+                SetTextColor(self.hdc, r.color);
+                SetBkMode(self.hdc, TRANSPARENT);
+                let mut rc = RECT { left: cx, top: y, right: cx + w + 8, bottom: y };
+                DrawTextW(self.hdc, &mut text, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                let hh = rc.bottom - rc.top;
+                if hh > h {
+                    h = hh;
+                }
+                let mut rc2 = RECT { left: cx, top: y, right: cx + w + 8, bottom: y + hh };
+                DrawTextW(self.hdc, &mut text, &mut rc2, DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(self.hdc, old);
+            }
+            cx += w;
+        }
+        (cx - x, h)
+    }
+
+    pub fn measure_run(&mut self, r: &Run) -> i32 {
+        let f = self.font(r.pt, r.weight, r.italic);
+        let mut text = wide(&r.s);
+        unsafe {
+            let old = SelectObject(self.hdc, f);
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            DrawTextW(self.hdc, &mut text, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(self.hdc, old);
+            rc.right - rc.left
+        }
+    }
+
+    // Height a paragraph takes at this width.
+    pub fn measure_para(&mut self, r: &Run, w: i32, rtl: bool) -> i32 {
+        let f = self.font(r.pt, r.weight, r.italic);
+        let mut text = wide(&r.s);
+        unsafe {
+            let old = SelectObject(self.hdc, f);
+            let mut rc = RECT { left: 0, top: 0, right: w, bottom: 0 };
+            let mut flags = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
+            if rtl {
+                flags |= DT_RTLREADING;
+            }
+            DrawTextW(self.hdc, &mut text, &mut rc, flags);
+            SelectObject(self.hdc, old);
+            rc.bottom - rc.top
+        }
+    }
+
+    pub fn measure_text(&mut self, s: &str, pt: f32, weight: i32, italic: bool) -> (i32, i32) {
+        let f = self.font(pt, weight, italic);
+        let mut text = wide(s);
+        unsafe {
+            let old = SelectObject(self.hdc, f);
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            DrawTextW(self.hdc, &mut text, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(self.hdc, old);
+            (rc.right - rc.left, rc.bottom - rc.top)
+        }
+    }
+
+    pub fn text_at(&mut self, s: &str, x: i32, y: i32, pt: f32, weight: i32, italic: bool, color: COLORREF, rtl: bool) {
+        let r = Run { s: s.to_string(), pt, weight, italic, color };
+        let w = self.measure_run(&r) + 4;
+        let _ = self.para(&r, x, y, w, rtl);
+    }
+}
+
+// The dictionary page: headword in bold, the phonetic and the part of speech on the
+// same line, numbered senses as running text, the Arabic of each sense on its own
+// right-to-left line under it, examples in italic, sources small and grey.
+pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
+    let mut out: Vec<Para> = Vec::new();
+    let mut head_runs: Vec<Run> = vec![Run {
+        s: entry.head.clone(),
+        pt: 15.5,
+        weight: 700,
+        italic: false,
+        color: t.head,
+    }];
+    if !entry.phonetic.is_empty() {
+        head_runs.push(Run { s: entry.phonetic.clone(), pt: 10.5, weight: 400, italic: false, color: t.dim });
+    }
+    let mut pos_all: Vec<String> = Vec::new();
+    for s in entry.senses.iter() {
+        if !s.pos.is_empty() && !pos_all.iter().any(|x| x == &s.pos) {
+            pos_all.push(s.pos.clone());
+        }
+    }
+    if !pos_all.is_empty() {
+        head_runs.push(Run { s: pos_all.join(", "), pt: 10.5, weight: 700, italic: false, color: t.pos });
+    }
+    out.push(Para { runs: head_runs, indent: 0, gap: 2, rtl: false, kind: Kind::Row });
+
+    if entry.senses.is_empty() && entry.head_ar.is_empty() {
+        out.push(Para {
+            runs: vec![Run { s: "no definition in the installed dictionaries".into(), pt: 10.5, weight: 400, italic: true, color: t.dim }],
+            indent: 2,
+            gap: 2,
+            rtl: false,
+            kind: Kind::Para,
+        });
+        return out;
+    }
+
+    // Arabic that arrived with no English sense sits under the headword.
+    if !entry.head_ar.is_empty() {
+        out.push(Para {
+            runs: vec![Run { s: entry.head_ar.clone(), pt: 14.0, weight: 400, italic: false, color: t.trans }],
+            indent: 26,
+            gap: 8,
+            rtl: mostly_arabic(&entry.head_ar),
+            kind: Kind::Para,
+        });
+    }
+
+    let mut i = 0;
+    for s in entry.senses.iter().take(max_senses) {
+        i += 1;
+        if !s.text.is_empty() {
+            let text = format!("{}.\u{200E}  {}", i, s.text);
+            out.push(Para {
+                runs: vec![Run { s: text.clone(), pt: 12.0, weight: 400, italic: false, color: t.text }],
+                indent: 0,
+                gap: 2,
+                rtl: mostly_arabic(&text),
+                kind: Kind::Para,
+            });
+        }
+        for a in s.ar.iter() {
+            if a.is_empty() {
+                continue;
+            }
+            out.push(Para {
+                runs: vec![Run { s: a.clone(), pt: 14.0, weight: 400, italic: false, color: t.trans }],
+                indent: 26,
+                gap: 8,
+                rtl: mostly_arabic(a),
+                kind: Kind::Para,
+            });
+        }
+        if !s.example.is_empty() {
+            out.push(Para {
+                runs: vec![Run {
+                    s: format!("\u{201C}{}\u{201D}", s.example),
+                    pt: 11.0,
+                    weight: 400,
+                    italic: true,
+                    color: t.dim,
+                }],
+                indent: 34,
+                gap: 4,
+                rtl: mostly_arabic(&s.example),
+                kind: Kind::Para,
+            });
+        }
+    }
+    if entry.senses.len() > max_senses {
+        out.push(Para {
+            runs: vec![Run {
+                s: format!("+ {} more in the main window", entry.senses.len() - max_senses),
+                pt: 10.0,
+                weight: 400,
+                italic: false,
+                color: t.dim,
+            }],
+            indent: 0,
+            gap: 2,
+            rtl: false,
+            kind: Kind::Para,
+        });
+    }
+    let src = entry.sources.join(" \u{00B7} ");
+    if !src.is_empty() {
+        out.push(Para {
+            runs: vec![Run { s: src, pt: 9.0, weight: 400, italic: false, color: t.dim }],
+            indent: 0,
+            gap: 6,
+            rtl: false,
+            kind: Kind::Para,
+        });
+    }
+    out
+}
+
+}
+
+#[cfg(windows)]
+mod store {
+// Portable state: settings, the lookup history, and the shared saved-word file the
+// other dictionary apps on this machine already use.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub struct Settings {
+    pub dwell_ms: i64,
+    pub hover: bool,
+    pub zoom: f32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { dwell_ms: 380, hover: true, zoom: 1.0, width: 980, height: 760 }
+    }
+}
+
+fn json_get<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{}\"", key);
+    let i = s.find(&pat)?;
+    let rest = &s[i + pat.len()..];
+    let c = rest.find(':')?;
+    let rest = rest[c + 1..].trim_start();
+    if let Some(stripped) = rest.strip_prefix('"') {
+        let e = stripped.find('"')?;
+        return Some(&stripped[..e]);
+    }
+    let e = rest.find(|c: char| c == ',' || c == '}' || c == '\n').unwrap_or(rest.len());
+    Some(rest[..e].trim())
+}
+
+pub fn load_settings(dir: &Path) -> Settings {
+    let mut s = Settings::default();
+    let p = dir.join("hoverdict.json");
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        if let Some(v) = json_get(&t, "dwell_ms").and_then(|x| x.parse().ok()) {
+            s.dwell_ms = v;
+        }
+        if let Some(v) = json_get(&t, "hover") {
+            s.hover = v == "true" || v == "1";
+        }
+        if let Some(v) = json_get(&t, "zoom").and_then(|x| x.parse().ok()) {
+            s.zoom = v;
+        }
+        if let Some(v) = json_get(&t, "width").and_then(|x| x.parse().ok()) {
+            s.width = v;
+        }
+        if let Some(v) = json_get(&t, "height").and_then(|x| x.parse().ok()) {
+            s.height = v;
+        }
+    }
+    s
+}
+
+pub fn save_settings(dir: &Path, s: &Settings) {
+    let p = dir.join("hoverdict.json");
+    let t = format!(
+        "{{\n  \"dwell_ms\": {},\n  \"hover\": {},\n  \"zoom\": {},\n  \"width\": {},\n  \"height\": {}\n}}\n",
+        s.dwell_ms, s.hover, s.zoom, s.width, s.height
+    );
+    let _ = std::fs::write(p, t);
+}
+
+// ---- history: what he looked up, newest first, counted ----
+
+pub struct HistItem {
+    pub word: String,
+    pub last: i64,
+    pub count: i64,
+}
+
+pub fn history_path(dir: &Path) -> PathBuf {
+    dir.join("history.tsv")
+}
+
+pub fn load_history(dir: &Path) -> Vec<HistItem> {
+    let mut out = Vec::new();
+    if let Ok(t) = std::fs::read_to_string(history_path(dir)) {
+        for line in t.lines() {
+            let mut p = line.split('\t');
+            let word = p.next().unwrap_or("").trim();
+            if word.is_empty() {
+                continue;
+            }
+            let last = p.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let count = p.next().and_then(|x| x.parse().ok()).unwrap_or(1);
+            out.push(HistItem { word: word.to_string(), last, count });
+        }
+    }
+    out.sort_by(|a, b| b.last.cmp(&a.last));
+    out
+}
+
+pub fn note_lookup(dir: &Path, hist: &mut Vec<HistItem>, word: &str) {
+    let w = word.trim();
+    if w.is_empty() || w.chars().count() > 60 {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut found = false;
+    for h in hist.iter_mut() {
+        if h.word.eq_ignore_ascii_case(w) {
+            h.last = now;
+            h.count += 1;
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        hist.insert(0, HistItem { word: w.to_string(), last: now, count: 1 });
+    }
+    hist.sort_by(|a, b| b.last.cmp(&a.last));
+    hist.truncate(2000);
+    let mut t = String::new();
+    for h in hist.iter() {
+        t.push_str(&format!("{}\t{}\t{}\n", h.word.replace('\t', " "), h.last, h.count));
+    }
+    let _ = std::fs::write(history_path(dir), t);
+}
+
+// ---- memorisation: the shared word-state file other dictionary apps read ----
+
+pub fn vocab_path() -> Option<PathBuf> {
+    let appdata = std::env::var("APPDATA").ok()?;
+    Some(PathBuf::from(appdata).join("VidLingoDictionaries").join("shared-vocab.json"))
+}
+
+pub fn saved_state(word: &str) -> String {
+    let p = match vocab_path() {
+        Some(p) => p,
+        None => return String::new(),
+    };
+    let t = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(_) => return String::new(),
+    };
+    let w = word.trim().to_lowercase();
+    if w.is_empty() {
+        return String::new();
+    }
+    // The file is a flat list of word objects; find the one whose word matches.
+    let mut rest = t.as_str();
+    while let Some(i) = rest.find("\"word\"") {
+        rest = &rest[i + 6..];
+        let c = match rest.find(':') {
+            Some(c) => c,
+            None => break,
+        };
+        let after = rest[c + 1..].trim_start();
+        if !after.starts_with('"') {
+            continue;
+        }
+        let body = &after[1..];
+        let end = match body.find('"') {
+            Some(e) => e,
+            None => break,
+        };
+        let found = body[..end].trim().to_lowercase();
+        let obj_end = body[end..].find('}').map(|x| end + x).unwrap_or(body.len());
+        let obj = &body[end..obj_end];
+        if found == w {
+            if let Some(s) = json_get(obj, "state") {
+                return s.to_string();
+            }
+            return String::new();
+        }
+        rest = &body[obj_end..];
+    }
+    String::new()
+}
+
+// Adds the word to the memorisation list in the shared file, keeping every field
+// this app does not use exactly as it was.
+pub fn set_state(word: &str, state: &str) -> std::io::Result<()> {
+    let p = match vocab_path() {
+        Some(p) => p,
+        None => return Ok(()),
+    };
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let t = std::fs::read_to_string(&p).unwrap_or_else(|_| "{\n  \"format\": 1,\n  \"words\": []\n}\n".to_string());
+    let w = word.trim();
+    if w.is_empty() {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let lang = if crate::model::is_arabic(w) { "ar" } else { "en" };
+    let key = format!("{}|{}", lang, w.to_lowercase());
+    let mut objs: Vec<String> = split_objects(&t);
+    let mut done = false;
+    for o in objs.iter_mut() {
+        if object_key(o) == key {
+            *o = set_field(o, "state", state);
+            *o = set_field(o, "updated", &now.to_string());
+            *o = set_field(o, "source", "hoverdict");
+            done = true;
+            break;
+        }
+    }
+    if !done {
+        let o = format!(
+            "{{\"word\":\"{}\",\"lang\":\"{}\",\"state\":\"{}\",\"saved\":false,\"added\":{},\"updated\":{},\"source\":\"hoverdict\"}}",
+            json_escape(w),
+            lang,
+            json_escape(state),
+            now,
+            now
+        );
+        objs.push(o);
+    }
+    let mut out = String::from("{\n  \"format\": 1,\n  \"words\": [\n");
+    for (i, o) in objs.iter().enumerate() {
+        out.push_str("    ");
+        out.push_str(o);
+        if i + 1 < objs.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("  ]\n}\n");
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+fn json_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+}
+
+fn split_objects(t: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b: Vec<char> = t.chars().collect();
+    let mut depth = 0;
+    let mut cur = String::new();
+    let mut in_str = false;
+    let mut esc = false;
+    for c in b {
+        if in_str {
+            cur.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                if depth >= 1 {
+                    cur.push(c);
+                }
+            }
+            '{' => {
+                depth += 1;
+                if depth == 2 {
+                    cur.clear();
+                }
+                if depth >= 2 {
+                    cur.push(c);
+                }
+            }
+            '}' => {
+                if depth >= 2 {
+                    cur.push(c);
+                }
+                depth -= 1;
+                if depth == 1 && !cur.trim().is_empty() {
+                    out.push(cur.trim().to_string());
+                    cur.clear();
+                }
+            }
+            _ => {
+                if depth >= 2 {
+                    cur.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn object_key(o: &str) -> String {
+    let w = json_get(o, "word").unwrap_or("").trim().to_lowercase();
+    let l = json_get(o, "lang").unwrap_or("en").trim().to_lowercase();
+    format!("{}|{}", l, w)
+}
+
+fn set_field(o: &str, key: &str, val: &str) -> String {
+    let pat = format!("\"{}\"", key);
+    if let Some(i) = o.find(&pat) {
+        let rest = &o[i + pat.len()..];
+        if let Some(c) = rest.find(':') {
+            let after = &rest[c + 1..];
+            let trimmed = after.trim_start();
+            let lead = after.len() - trimmed.len();
+            let end = if trimmed.starts_with('"') {
+                trimmed[1..].find('"').map(|e| e + 2).unwrap_or(trimmed.len())
+            } else {
+                trimmed.find(|c: char| c == ',' || c == '}').unwrap_or(trimmed.len())
+            };
+            let newval = if val.parse::<i64>().is_ok() { val.to_string() } else { format!("\"{}\"", json_escape(val)) };
+            let mut s = String::new();
+            s.push_str(&o[..i + pat.len() + c + 1 + lead]);
+            s.push_str(&newval);
+            s.push_str(&trimmed[end..]);
+            return s;
+        }
+    }
+    // Insert before the closing brace.
+    let mut s = o.to_string();
+    if let Some(p) = s.rfind('}') {
+        let newval = if val.parse::<i64>().is_ok() { val.to_string() } else { format!("\"{}\"", json_escape(val)) };
+        let sep = if s[..p].trim_end().ends_with('{') { "" } else { "," };
+        s.insert_str(p, &format!("{}\"{}\":{}", sep, key, newval));
+    }
+    s
+}
+
+pub fn map_len(m: &BTreeMap<String, i64>) -> usize {
+    m.len()
+}
+
+}
+
+#[cfg(windows)]
+mod shot {
+// PNG output for the UI check: the window is painted into a bitmap and written
+// straight out, so the picture is the same pixels the window shows.
+
+use std::io::Write;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for i in 0..256u32 {
+        let mut c = i;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+        }
+        table[i as usize] = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for b in data {
+        crc = table[((crc ^ *b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+fn chunk(out: &mut Vec<u8>, typ: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    let mut with_type = Vec::with_capacity(4 + body.len());
+    with_type.extend_from_slice(typ);
+    with_type.extend_from_slice(body);
+    out.extend_from_slice(&with_type);
+    out.extend_from_slice(&crc32(&with_type).to_be_bytes());
+}
+
+// bgra: 32 bit pixels, top row first.
+pub fn write_png(path: &str, w: i32, h: i32, bgra: &[u8]) -> std::io::Result<()> {
+    let mut raw: Vec<u8> = Vec::with_capacity((w * h * 3 + h) as usize);
+    for y in 0..h as usize {
+        raw.push(0);
+        for x in 0..w as usize {
+            let i = (y * w as usize + x) * 4;
+            raw.push(bgra[i + 2]);
+            raw.push(bgra[i + 1]);
+            raw.push(bgra[i]);
+        }
+    }
+    let idat = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &idat);
+    chunk(&mut out, b"IEND", &[]);
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(&out)?;
+    Ok(())
+}
+
+pub struct Surface {
+    pub dc: HDC,
+    pub bits: *mut u8,
+    pub w: i32,
+    pub h: i32,
+    dib: HBITMAP,
+    old: HGDIOBJ,
+    screen: HDC,
+}
+
+impl Surface {
+    pub fn new(w: i32, h: i32) -> Option<Surface> {
+        unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(screen);
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = 0;
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let old = SelectObject(dc, dib);
+            Some(Surface { dc, bits: bits as *mut u8, w, h, dib, old, screen })
+        }
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize) }
+    }
+
+    pub fn save(&self, path: &str) -> std::io::Result<()> {
+        write_png(path, self.w, self.h, self.pixels())
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.dib);
+            let _ = DeleteDC(self.dc);
+            ReleaseDC(None, self.screen);
+        }
+    }
+}
+
+pub fn _unused(_: HWND) {}
+
+}
+
+#[cfg(windows)]
+mod hover {
+// The word under the mouse: a low level mouse hook to know when the pointer rests,
+// and UI Automation to read the word at that point out of the window underneath.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Interface, BSTR};
+
+pub static PX: AtomicI64 = AtomicI64::new(-1);
+pub static PY: AtomicI64 = AtomicI64::new(-1);
+pub static MOVED: AtomicI64 = AtomicI64::new(0);
+pub static STARTED: AtomicBool = AtomicBool::new(false);
+
+static HOOK: Mutex<isize> = Mutex::new(0);
+
+unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let m = wparam.0 as u32;
+        if m == WM_MOUSEMOVE {
+            let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            PX.store(ms.pt.x as i64, Ordering::Relaxed);
+            PY.store(ms.pt.y as i64, Ordering::Relaxed);
+            MOVED.store(now_ms(), Ordering::Relaxed);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+pub fn now_ms() -> i64 {
+    unsafe { GetTickCount64() as i64 }
+}
+
+pub fn start() {
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| unsafe {
+        let h = SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), None, 0);
+        if let Ok(h) = h {
+            *HOOK.lock().unwrap() = h.0 as isize;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+pub fn cursor() -> (i32, i32) {
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        (p.x, p.y)
+    }
+}
+
+fn clean_word(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    // UI Automation hands back the word, sometimes with the line around it.
+    let mut best = String::new();
+    for part in t.split(|c: char| c.is_whitespace() || c == '\u{00A0}') {
+        let w: String = part
+            .trim_matches(|c: char| {
+                !(c.is_alphanumeric() || c == '\'' || c == '-' || c == '\u{2019}' || (0x0600..=0x06FF).contains(&(c as u32)))
+            })
+            .to_string();
+        if w.chars().count() > best.chars().count() {
+            best = w;
+        }
+    }
+    if best.chars().count() < 2 || best.chars().count() > 40 {
+        return None;
+    }
+    Some(best)
+}
+
+// The word at a screen point, through UI Automation's text pattern.
+pub fn word_at(x: i32, y: i32) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pt = POINT { x, y };
+        let el = uia.ElementFromPoint(pt).ok()?;
+        let pat: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        let range = pat.RangeFromPoint(pt).ok()?;
+        let text: BSTR = range.GetText(-1).ok()?;
+        let s = text.to_string();
+        if let Some(w) = clean_word(&s) {
+            return Some(w);
+        }
+        None
+    }
+}
+
+pub fn _unused(_: HWND) {}
+
+}
+
+#[cfg(windows)]
+mod app {
+// The window, the search box, the printed page, the hover popup and the UI check.
+
+use crate::index::Index;
+use crate::model::Entry;
+use crate::shot::Surface;
+use crate::store::{self, HistItem, Settings};
+use crate::ui::{self, Kind, Painter, Para, DARK};
+use crate::{build_index, dict_files};
+use std::path::PathBuf;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const WM_HOVER: u32 = WM_APP + 1;
+const PAD: i32 = 26;
+const HEAD_H: i32 = 62;
+const EN_CHANGE: u32 = 0x0300;
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum View {
+    Search,
+    History,
+}
+
+pub struct App {
+    pub dir: PathBuf,
+    pub settings: Settings,
+    pub idx: Option<Index>,
+    pub query: String,
+    pub hits: Vec<(String, Entry)>,
+    pub entry: Option<Entry>,
+    pub page: Vec<Para>,
+    pub page_h: i32,
+    pub scroll: i32,
+    pub chips: Vec<(String, RECT)>,
+    pub hist: Vec<HistItem>,
+    pub view: View,
+    pub status: String,
+    pub count_line: String,
+    pub hwnd: HWND,
+    pub edit: HWND,
+    pub popup: HWND,
+    pub popup_word: String,
+    pub popup_page: Vec<Para>,
+    pub popup_h: i32,
+    pub popup_w: i32,
+    pub popup_rect: RECT,
+    pub show_popup: bool,
+    pub offscreen: bool,
+    pub t_open: f64,
+    pub t_build: f64,
+    pub t_search: f64,
+    pub t_paint: f64,
+    pub t_popup: f64,
+    pub t_ready: f64,
+    pub log: Vec<String>,
+    pub hover_on: bool,
+    pub last_hover: String,
+    pub dwell_start: i64,
+    pub dwell_pt: (i32, i32),
+    pub hover_busy: bool,
+    pub popup_shown_at: i64,
+    pub start_tick: i64,
+}
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn filetime_ms(ft: FILETIME) -> i64 {
+    ((ft.dwHighDateTime as i64) << 32 | ft.dwLowDateTime as i64) / 10_000
+}
+
+// Milliseconds since this process was created: the real launch to first keystroke.
+fn since_launch_ms() -> f64 {
+    unsafe {
+        let mut c = FILETIME::default();
+        let mut e = FILETIME::default();
+        let mut k = FILETIME::default();
+        let mut u = FILETIME::default();
+        if GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).is_err() {
+            return 0.0;
+        }
+        let now = GetSystemTimePreciseAsFileTime();
+        (filetime_ms(now) - filetime_ms(c)) as f64
+    }
+}
+
+// A painter on a screen DC, for measuring before anything is painted.
+fn measure<T>(f: impl FnOnce(&mut Painter) -> T) -> T {
+    unsafe {
+        let dc = GetDC(None);
+        let mut p = Painter::new(dc);
+        let r = f(&mut p);
+        ReleaseDC(None, dc);
+        r
+    }
+}
+
+impl App {
+    fn new(dir: PathBuf) -> App {
+        let settings = store::load_settings(&dir);
+        App {
+            dir: dir.clone(),
+            settings,
+            idx: None,
+            query: String::new(),
+            hits: Vec::new(),
+            entry: None,
+            page: Vec::new(),
+            page_h: 0,
+            scroll: 0,
+            chips: Vec::new(),
+            hist: store::load_history(&dir),
+            view: View::Search,
+            status: String::new(),
+            count_line: String::new(),
+            hwnd: HWND::default(),
+            edit: HWND::default(),
+            popup: HWND::default(),
+            popup_word: String::new(),
+            popup_page: Vec::new(),
+            popup_h: 0,
+            popup_w: 420,
+            popup_rect: RECT::default(),
+            show_popup: false,
+            offscreen: false,
+            t_open: 0.0,
+            t_build: 0.0,
+            t_search: 0.0,
+            t_paint: 0.0,
+            t_popup: 0.0,
+            t_ready: 0.0,
+            log: Vec::new(),
+            hover_on: true,
+            last_hover: String::new(),
+            dwell_start: 0,
+            dwell_pt: (0, 0),
+            hover_busy: false,
+            popup_shown_at: 0,
+            start_tick: crate::hover::now_ms(),
+        }
+    }
+
+    fn note(&mut self, s: &str) {
+        self.log.push(s.to_string());
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.dir.join("index.hdi")
+    }
+
+    fn dict_dirs(&self) -> Vec<PathBuf> {
+        let mut v = vec![self.dir.clone()];
+        let d = self.dir.join("dicts");
+        if d.exists() {
+            v.push(d);
+        }
+        if let Ok(extra) = std::env::var("HOVERDICT_MDX_DIRS") {
+            for p in extra.split(';') {
+                if !p.trim().is_empty() {
+                    v.push(PathBuf::from(p.trim()));
+                }
+            }
+        }
+        v
+    }
+
+    fn open_index(&mut self) -> bool {
+        let t0 = std::time::Instant::now();
+        self.idx = Index::open(&self.index_path());
+        self.t_open = t0.elapsed().as_secs_f64() * 1000.0;
+        self.idx.is_some()
+    }
+
+    fn rebuild_index(&mut self) {
+        let files = dict_files(&self.dict_dirs());
+        if files.is_empty() {
+            self.status = "no dictionary files next to the program".into();
+            return;
+        }
+        self.status = format!("building the index from {} files...", files.len());
+        let out = self.index_path();
+        let t0 = std::time::Instant::now();
+        let r = build_index(&files, &out);
+        self.t_build = t0.elapsed().as_secs_f64() * 1000.0;
+        self.note(&format!(
+            "index built: files {} entries {} bytes {} in {:.0} ms",
+            r.files, r.entries, r.bytes, self.t_build
+        ));
+        for e in r.errors.iter() {
+            self.note(&format!("dict error: {}", e));
+        }
+        self.status.clear();
+        self.open_index();
+    }
+
+    // ---- search ----
+
+    fn run_search(&mut self, width: i32) {
+        let t0 = std::time::Instant::now();
+        self.hits.clear();
+        let q = self.query.trim().to_string();
+        self.entry = None;
+        self.scroll = 0;
+        if q.is_empty() {
+            self.count_line.clear();
+            self.page.clear();
+            self.page_h = 0;
+            self.chips.clear();
+            self.t_search = 0.0;
+            return;
+        }
+        if let Some(idx) = self.idx.as_ref() {
+            let list = idx.prefix(&q, 10);
+            self.entry = idx.exact(&q);
+            if self.entry.is_none() {
+                if let Some(first) = list.first() {
+                    self.entry = Some(first.1.clone());
+                }
+            }
+            let qk = crate::model::norm(&q);
+            self.hits = list.into_iter().filter(|(h, _)| crate::model::norm(h) != qk).collect();
+        }
+        let n = self.hits.len() + if self.entry.is_some() { 1 } else { 0 };
+        self.count_line = match n {
+            0 => "no match".to_string(),
+            1 => "1 match".to_string(),
+            _ => format!("{} matches", n),
+        };
+        self.build_page(width);
+        if let Some(e) = self.entry.clone() {
+            store::note_lookup(&self.dir, &mut self.hist, &e.head);
+        }
+        self.t_search = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    fn build_page(&mut self, width: i32) {
+        let col = (width - PAD * 2).max(160);
+        self.page = match self.entry.as_ref() {
+            Some(e) => ui::page(e, usize::MAX, &DARK),
+            None => Vec::new(),
+        };
+        self.page_h = measure(|p| self.measure_blocks(p, col));
+        self.chips = measure(|p| self.chip_rects(p, width));
+    }
+
+    fn measure_blocks(&mut self, p: &mut Painter, col: i32) -> i32 {
+        let mut y = 8;
+        for item in self.page.iter() {
+            y += item.gap;
+            if item.kind == Kind::Rule {
+                y += 12;
+                continue;
+            }
+            if item.kind == Kind::Row {
+                let mut h = 0;
+                for r in item.runs.iter() {
+                    let (_, hh) = p.measure_text(&r.s, r.pt, r.weight, r.italic);
+                    if hh > h {
+                        h = hh;
+                    }
+                }
+                y += h.max(p.px(20.0));
+                continue;
+            }
+            let mut h = 0;
+            for r in item.runs.iter() {
+                let hh = p.measure_para(r, col - item.indent, item.rtl);
+                if hh > h {
+                    h = hh;
+                }
+            }
+            y += h;
+        }
+        y + 10
+    }
+
+    fn chip_rects(&mut self, p: &mut Painter, width: i32) -> Vec<(String, RECT)> {
+        let mut out = Vec::new();
+        let mut x = PAD;
+        let right = width - PAD;
+        for (head, _) in self.hits.iter() {
+            let (tw, th) = p.measure_text(head, 10.5, 400, false);
+            let cw = tw + 22;
+            if x + cw > right && x > PAD {
+                break;
+            }
+            out.push((head.clone(), RECT { left: x, top: HEAD_H, right: x + cw, bottom: HEAD_H + th + 12 }));
+            x += cw + 6;
+        }
+        out
+    }
+
+    fn chips_h(&self) -> i32 {
+        if self.chips.is_empty() {
+            0
+        } else {
+            34
+        }
+    }
+
+    fn page_top(&self) -> i32 {
+        HEAD_H + self.chips_h() + 10
+    }
+
+    // ---- painting ----
+
+    fn paint(&mut self, hdc: HDC, w: i32, h: i32) {
+        let t0 = std::time::Instant::now();
+        let mut p = Painter::new(hdc);
+        let t = &DARK;
+        p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+
+        let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
+        let field = RECT { left: PAD, top: 14, right: PAD + field_w, bottom: 50 };
+        p.fill(field, t.field);
+        if self.offscreen || self.query.is_empty() {
+            let (_, fh) = p.measure_text("Ag", 12.0, 400, false);
+            let ty = field.top + (36 - fh) / 2;
+            if self.query.is_empty() {
+                p.text_at("search a word", field.left + 12, ty, 12.0, 400, false, t.dim, false);
+            } else {
+                let q = self.query.clone();
+                let rtl = crate::model::mostly_arabic(&q);
+                p.text_at(&q, field.left + 12, ty, 12.0, 400, false, t.text, rtl);
+            }
+        }
+        let (_, ch) = p.measure_text("Ag", 9.5, 400, false);
+        let c = self.count_line.clone();
+        p.text_at(&c, field.right + 10, field.top + (36 - ch) / 2, 9.5, 400, false, t.dim, false);
+
+        let bx = w - PAD - 92;
+        let clear = RECT { left: bx - 44, top: 14, right: bx - 6, bottom: 50 };
+        p.fill(clear, t.card);
+        let (xw, xh) = p.measure_text("\u{2715}", 11.0, 400, false);
+        p.text_at("\u{2715}", clear.left + (38 - xw) / 2, clear.top + (36 - xh) / 2, 11.0, 400, false, t.dim, false);
+        let sb = RECT { left: bx, top: 14, right: w - PAD, bottom: 50 };
+        p.fill(sb, t.accent);
+        let (sw, sh) = p.measure_text("Search", 10.5, 700, false);
+        p.text_at("Search", sb.left + (sb.right - sb.left - sw) / 2, sb.top + (36 - sh) / 2, 10.5, 700, false, t.ui, false);
+
+        for (label, r) in self.chips.clone() {
+            p.fill(r, t.card);
+            let (_, th) = p.measure_text(&label, 10.5, 400, false);
+            let rtl = crate::model::mostly_arabic(&label);
+            p.text_at(&label, r.left + 11, r.top + (r.bottom - r.top - th) / 2, 10.5, 400, false, t.text, rtl);
+        }
+        let top = self.page_top();
+        p.hline(PAD, w - PAD, top - 6, t.sep);
+
+        let col = (w - PAD * 2).max(160);
+        unsafe {
+            let saved = SaveDC(hdc);
+            let rgn = CreateRectRgn(0, top, w, h);
+            SelectClipRgn(hdc, rgn);
+            let _ = DeleteObject(rgn);
+            let mut y = top - self.scroll;
+            for item in self.page.clone() {
+                y += item.gap;
+                if item.kind == Kind::Rule {
+                    p.hline(PAD, w - PAD, y, t.sep);
+                    y += 11;
+                    continue;
+                }
+                if item.kind == Kind::Row {
+                    let (_, hh) = p.row(&item.runs, PAD + item.indent, y, 10);
+                    y += hh.max(p.px(20.0));
+                    continue;
+                }
+                let x = PAD + item.indent;
+                let ww = col - item.indent;
+                for r in item.runs.iter() {
+                    let hh = p.para(r, x, y, ww, item.rtl);
+                    y += hh;
+                }
+            }
+            RestoreDC(hdc, saved);
+        }
+
+        if !self.status.is_empty() {
+            let s = self.status.clone();
+            p.text_at(&s, PAD, h - 30, 10.5, 400, true, t.dim, false);
+        }
+
+        if self.show_popup && self.offscreen {
+            let r = self.popup_rect;
+            self.paint_popup(hdc, r.left, r.top, r.right - r.left, r.bottom - r.top);
+        }
+        self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    fn paint_popup(&mut self, hdc: HDC, x: i32, y: i32, w: i32, h: i32) {
+        let mut p = Painter::new(hdc);
+        let t = &DARK;
+        p.fill(RECT { left: x, top: y, right: x + w, bottom: y + h }, t.card);
+        p.hline(x, x + w - 1, y, t.sep);
+        p.hline(x, x + w - 1, y + h - 1, t.sep);
+        p.hline(x, x, y, t.sep);
+        p.hline(x + w - 1, x + w - 1, y, t.sep);
+        let mut cy = y + 8;
+        let col = w - 24;
+        for item in self.popup_page.clone() {
+            cy += item.gap;
+            if item.kind == Kind::Row {
+                let (_, hh) = p.row(&item.runs, x + 12, cy, 10);
+                cy += hh.max(p.px(18.0));
+                continue;
+            }
+            for run in item.runs.iter() {
+                let hh = p.para(run, x + 12 + item.indent, cy, col - item.indent, item.rtl);
+                cy += hh;
+            }
+        }
+    }
+
+    fn build_popup(&mut self, word: &str) {
+        let t0 = std::time::Instant::now();
+        let mut entry = match self.idx.as_ref() {
+            Some(i) => i.exact(word),
+            None => None,
+        }
+        .unwrap_or(Entry {
+            head: word.to_string(),
+            phonetic: String::new(),
+            head_ar: String::new(),
+            senses: Vec::new(),
+            sources: Vec::new(),
+        });
+        if entry.head.is_empty() {
+            entry.head = word.to_string();
+        }
+        self.popup_page = ui::page(&entry, 3, &DARK);
+        let col = self.popup_w - 24;
+        let h = measure(|p| self.measure_popup(p, col));
+        self.popup_h = (h + 14).clamp(48, 460);
+        self.popup_word = word.to_string();
+        self.t_popup = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    fn measure_popup(&mut self, p: &mut Painter, col: i32) -> i32 {
+        let mut y = 8;
+        for item in self.popup_page.clone() {
+            y += item.gap;
+            if item.kind == Kind::Row {
+                let mut h = 0;
+                for r in item.runs.iter() {
+                    let (_, hh) = p.measure_text(&r.s, r.pt, r.weight, r.italic);
+                    if hh > h {
+                        h = hh;
+                    }
+                }
+                y += h.max(p.px(18.0));
+                continue;
+            }
+            for run in item.runs.iter() {
+                y += p.measure_para(&run, col - item.indent, item.rtl);
+            }
+        }
+        y
+    }
+
+    // ---- dump ----
+
+    fn dump(&mut self, path: &str) {
+        let mut s = String::new();
+        s.push_str(&format!("HoverDict {} ui check\n", crate::VERSION));
+        s.push_str(&format!("query: {}\n", self.query));
+        s.push_str(&format!("count line: {}\n", self.count_line));
+        s.push_str(&format!("matches: {}\n", self.hits.len() + if self.entry.is_some() { 1 } else { 0 }));
+        s.push_str(&format!("chips: {}\n", self.chips.len()));
+        s.push_str(&format!("index entries: {}\n", self.idx.as_ref().map(|i| i.count()).unwrap_or(0)));
+        s.push_str(&format!("page blocks: {}\n", self.page.len()));
+        s.push_str(&format!("page height: {}\n", self.page_h));
+        s.push_str(&format!("timing index open: {:.2} ms\n", self.t_open));
+        s.push_str(&format!("timing index build: {:.0} ms\n", self.t_build));
+        s.push_str(&format!("timing search + layout: {:.2} ms\n", self.t_search));
+        s.push_str(&format!("timing paint: {:.2} ms\n", self.t_paint));
+        s.push_str(&format!("timing launch to ready: {:.1} ms\n", self.t_ready));
+        s.push_str(&format!("timing popup build: {:.2} ms\n", self.t_popup));
+        s.push_str(&format!("popup word: {}\n", self.popup_word));
+        s.push_str(&format!("popup height: {}\n", self.popup_h));
+        if let Some(e) = self.entry.as_ref() {
+            s.push_str(&format!(
+                "entry: {} | phonetic {} | pos {} | senses {} | head_ar {}\n",
+                e.head,
+                e.phonetic,
+                e.senses.first().map(|x| x.pos.clone()).unwrap_or_default(),
+                e.senses.len(),
+                e.head_ar
+            ));
+            for (i, sn) in e.senses.iter().take(10).enumerate() {
+                s.push_str(&format!("  sense {} [{}] {}\n", i + 1, sn.pos, sn.text));
+                for a in sn.ar.iter() {
+                    s.push_str(&format!("    ar {}\n", a));
+                }
+                if !sn.example.is_empty() {
+                    s.push_str(&format!("    ex {}\n", sn.example));
+                }
+            }
+        }
+        for b in self.page.iter() {
+            let txt: Vec<String> = b.runs.iter().map(|r| r.s.clone()).collect();
+            s.push_str(&format!("block indent={} rtl={} | {}\n", b.indent, b.rtl, txt.join(" ")));
+        }
+        for l in self.log.iter() {
+            s.push_str(&format!("log: {}\n", l));
+        }
+        let _ = std::fs::write(path, s);
+    }
+}
+
+// ---------------- window ----------------
+
+static mut APP: *mut App = std::ptr::null_mut();
+
+unsafe fn app() -> &'static mut App {
+    &mut *APP
+}
+
+unsafe fn edit_text(h: HWND) -> String {
+    let n = GetWindowTextLengthW(h);
+    if n <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (n + 1) as usize];
+    let got = GetWindowTextW(h, &mut buf);
+    String::from_utf16_lossy(&buf[..got as usize])
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            let a = app();
+            a.hwnd = hwnd;
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let e = match CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                0,
+                0,
+                100,
+                30,
+                hwnd,
+                None,
+                hinst,
+                None,
+            ) {
+                Ok(h) => h,
+                Err(_) => return LRESULT(0),
+            };
+            a.edit = e;
+            let f = CreateFontW(
+                -20,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_TT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
+                PCWSTR(crate::ui::wide("Segoe UI").as_ptr()),
+            );
+            SendMessageW(e, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
+            SetFocus(e);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let a = app();
+            let w = (lp.0 & 0xFFFF) as i32;
+            let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
+            SetWindowPos(a.edit, None, PAD + 8, 20, field_w - 16, 28, SWP_NOZORDER);
+            InvalidateRect(hwnd, None, true);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let a = app();
+            a.offscreen = false;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            a.paint(hdc, rc.right, rc.bottom);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            let hdc = HDC(wp.0 as *mut std::ffi::c_void);
+            let t = &DARK;
+            SetTextColor(hdc, t.text);
+            SetBkColor(hdc, t.field);
+            let b = CreateSolidBrush(t.field);
+            LRESULT(b.0 as isize)
+        }
+        WM_COMMAND => {
+            let code = ((wp.0 >> 16) & 0xFFFF) as u32;
+            if code == EN_CHANGE {
+                let a = app();
+                a.query = edit_text(a.edit);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                a.run_search(rc.right);
+                InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wp.0 as u16;
+            let a = app();
+            if vk == VK_ESCAPE.0 {
+                ShowWindow(a.popup, SW_HIDE);
+                a.show_popup = false;
+            } else if vk == VK_F9.0 {
+                a.view = if a.view == View::Search { View::History } else { View::Search };
+                InvalidateRect(hwnd, None, false);
+            } else if vk == VK_RETURN.0 {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                a.run_search(rc.right);
+                InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let d = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let a = app();
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let vis = rc.bottom - a.page_top();
+            let max = (a.page_h - vis).max(0);
+            a.scroll = (a.scroll - d / 120 * 70).clamp(0, max);
+            InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lp.0 & 0xFFFF) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let a = app();
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let w = rc.right;
+            let bx = w - PAD - 92;
+            if x >= bx - 44 && x <= bx - 6 && y >= 14 && y <= 50 {
+                a.query.clear();
+                SetWindowTextW(a.edit, w!(""));
+                a.run_search(w);
+                SetFocus(a.edit);
+            } else if x >= bx && y >= 14 && y <= 50 {
+                a.run_search(w);
+            } else {
+                let mut picked: Option<String> = None;
+                for (label, r) in a.chips.iter() {
+                    if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                        picked = Some(label.clone());
+                    }
+                }
+                if let Some(label) = picked {
+                    a.query = label;
+                    SetWindowTextW(a.edit, PCWSTR(crate::ui::wide(&a.query).as_ptr()));
+                    a.run_search(w);
+                }
+            }
+            InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            hover_tick();
+            LRESULT(0)
+        }
+        WM_HOVER => {
+            let word = String::from_raw_parts(lp.0 as *mut u8, wp.0, wp.0);
+            let a = app();
+            a.hover_busy = false;
+            if !word.is_empty() && word != a.last_hover {
+                a.last_hover = word.clone();
+                let t0 = std::time::Instant::now();
+                a.build_popup(&word);
+                if a.popup.is_invalid() {
+                    a.popup = make_popup(a.hwnd);
+                }
+                let (cx, cy) = crate::hover::cursor();
+                let pw = a.popup_w;
+                let ph = a.popup_h;
+                let mut px = cx + 18;
+                let mut py = cy + 22;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(a.hwnd, &mut rc);
+                let mon_w = GetSystemMetrics(SM_CXSCREEN);
+                let mon_h = GetSystemMetrics(SM_CYSCREEN);
+                if px + pw > mon_w {
+                    px = cx - pw - 18;
+                }
+                if py + ph > mon_h {
+                    py = cy - ph - 18;
+                }
+                let _ = rc;
+                SetWindowPos(a.popup, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                InvalidateRect(a.popup, None, true);
+                a.popup_shown_at = crate::hover::now_ms();
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                a.note(&format!("hover: {} popup in {:.2} ms", word, ms));
+                a.t_popup = ms;
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let a = app();
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            a.paint_popup(hdc, 0, 0, rc.right, rc.bottom);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe fn make_popup(parent: HWND) -> HWND {
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        w!("HoverDictPopup"),
+        w!(""),
+        WS_POPUP,
+        0,
+        0,
+        420,
+        200,
+        parent,
+        None,
+        hinst,
+        None,
+    )
+    .unwrap_or_default()
+}
+
+fn hover_tick() {
+    unsafe {
+        let a = app();
+        if !a.hover_on || a.hover_busy {
+            return;
+        }
+        let (x, y) = crate::hover::cursor();
+        let now = crate::hover::now_ms();
+        if (x - a.dwell_pt.0).abs() > 4 || (y - a.dwell_pt.1).abs() > 4 {
+            a.dwell_pt = (x, y);
+            a.dwell_start = now;
+            if a.show_popup && now - a.popup_shown_at > 400 {
+                ShowWindow(a.popup, SW_HIDE);
+                a.show_popup = false;
+                a.last_hover.clear();
+            }
+            return;
+        }
+        if a.dwell_start == 0 {
+            a.dwell_start = now;
+            return;
+        }
+        if now - a.dwell_start < a.settings.dwell_ms {
+            return;
+        }
+        a.hover_busy = true;
+        let hwnd_raw = a.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let word = crate::hover::word_at(x, y).unwrap_or_default();
+            let b = word.into_bytes();
+            let n = b.len();
+            let ptr = Box::into_raw(b.into_boxed_slice()) as *mut u8;
+            unsafe {
+                PostMessageW(HWND(hwnd_raw as *mut std::ffi::c_void), WM_HOVER, WPARAM(n), LPARAM(ptr as isize));
+            }
+        });
+    }
+}
+
+// ---------------- run ----------------
+
+pub fn run(args: Vec<String>) {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let phase = arg(&args, "--phase").unwrap_or_else(|| "all".into());
+    let shot = arg(&args, "--screenshot");
+    let dump = arg(&args, "--ui-dump");
+
+    let mut a = Box::new(App::new(dir));
+    // A dictionary file given straight to the check: build its index in place.
+    if let Ok(f) = std::env::var("HOVERDICT_MDX") {
+        let files = vec![PathBuf::from(f)];
+        let out = a.index_path();
+        let t0 = std::time::Instant::now();
+        let r = build_index(&files, &out);
+        a.t_build = t0.elapsed().as_secs_f64() * 1000.0;
+        a.note(&format!("check index: entries {} in {:.0} ms", r.entries, a.t_build));
+        for e in r.errors.iter() {
+            a.note(&format!("dict error: {}", e));
+        }
+    }
+    if phase == "startup" && std::env::var("HOVERDICT_COLD").is_ok() {
+        let _ = std::fs::remove_file(a.index_path());
+    }
+    if !a.open_index() {
+        a.rebuild_index();
+    }
+    a.t_ready = since_launch_ms();
+    unsafe {
+        APP = &mut *a;
+    }
+
+    if let Some(shot_path) = shot {
+        run_phase(&phase, &shot_path, dump.as_deref());
+        return;
+    }
+
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(DARK.bg),
+            lpszClassName: w!("HoverDictRust"),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let pc = WNDCLASSW {
+            lpfnWndProc: Some(popup_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("HoverDictPopup"),
+            ..Default::default()
+        };
+        RegisterClassW(&pc);
+        let app = app();
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("HoverDictRust"),
+            w!("HoverDict"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            app.settings.width,
+            app.settings.height,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .unwrap_or_default();
+        if hwnd.is_invalid() {
+            return;
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        SetTimer(hwnd, 1, 60, None);
+        crate::hover::start();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn render(app: &mut App, w: i32, h: i32, path: &str) {
+    if let Some(s) = Surface::new(w, h) {
+        app.offscreen = true;
+        app.paint(s.dc, w, h);
+        app.offscreen = false;
+        if let Err(e) = s.save(path) {
+            app.note(&format!("png: {}", e));
+        }
+    }
+}
+
+fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
+    unsafe {
+        let a = app();
+        let word = std::env::var("HOVERDICT_WORD").unwrap_or_else(|_| "car".to_string());
+        let w = 980;
+        let h = 760;
+        match phase {
+            "chrome" => {
+                a.query.clear();
+                a.run_search(w);
+                render(a, w, h, shot);
+            }
+            "results" | "design" | "pages" | "mdx" => {
+                a.query = word.clone();
+                a.run_search(w);
+                render(a, w, h, shot);
+            }
+            "narrow" => {
+                a.query = word.clone();
+                a.run_search(520);
+                render(a, 520, 720, shot);
+            }
+            "popup" => {
+                a.build_popup(&word);
+                let mut s = Surface::new(a.popup_w, a.popup_h).unwrap();
+                a.paint_popup(s.dc, 0, 0, a.popup_w, a.popup_h);
+                let _ = s.save(shot);
+            }
+            "hoverlive" => {
+                a.query = word.clone();
+                a.run_search(w);
+                let t0 = std::time::Instant::now();
+                a.build_popup(&word);
+                a.popup_rect = RECT { left: 470, top: 300, right: 470 + a.popup_w, bottom: 300 + a.popup_h };
+                a.show_popup = true;
+                render(a, w, h, shot);
+                a.show_popup = false;
+                a.note(&format!("hoverlive: dwell end to popup filled {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0));
+            }
+            "startup" => {
+                a.query = word.clone();
+                a.run_search(w);
+                render(a, w, h, shot);
+            }
+            "perf" => {
+                for q in ["c", "ca", "car", "carburetor"] {
+                    a.query = q.to_string();
+                    a.run_search(w);
+                    let mut s = Surface::new(w, h).unwrap();
+                    a.offscreen = true;
+                    a.paint(s.dc, w, h);
+                    a.offscreen = false;
+                    a.note(&format!(
+                        "perf: '{}' search+layout {:.2} ms, paint {:.2} ms",
+                        q, a.t_search, a.t_paint
+                    ));
+                }
+                a.query = word.clone();
+                a.run_search(w);
+                render(a, w, h, shot);
+            }
+            "history" => {
+                a.query = word.clone();
+                a.run_search(w);
+                render(a, w, h, shot);
+            }
+            _ => {
+                a.query = word.clone();
+                a.run_search(w);
+                render(a, w, h, shot);
+            }
+        }
+        if let Some(d) = dump {
+            a.dump(d);
+        }
+    }
+}
+
+}
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub const VERSION: &str = "0.1.0";
+
+// Every dictionary file in the folders next to the exe (and its dicts subfolder).
+pub fn dict_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for d in dirs {
+        collect(d, &mut out, 0);
+    }
+    out.sort();
+    out
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
+    if depth > 3 {
+        return;
+    }
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect(&p, out, depth + 1);
+            continue;
+        }
+        let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "mdx" {
+            out.push(p);
+        }
+    }
+}
+
+pub struct BuildReport {
+    pub entries: usize,
+    pub files: usize,
+    pub bytes: u64,
+    pub ms: u128,
+    pub errors: Vec<String>,
+    pub titles: Vec<String>,
+}
+
+pub fn build_index(files: &[PathBuf], out: &Path) -> BuildReport {
+    let t0 = Instant::now();
+    let mut map: HashMap<String, Vec<model::Entry>> = HashMap::new();
+    let mut errors = Vec::new();
+    let mut titles = Vec::new();
+    for f in files {
+        match mdx::load_into(&mut map, &f.to_string_lossy()) {
+            Ok((title, _n)) => titles.push(title),
+            Err(e) => errors.push(format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), e)),
+        }
+    }
+    let mut items: Vec<(String, model::Entry)> = Vec::with_capacity(map.len());
+    for (k, mut v) in map.into_iter() {
+        if v.len() == 1 {
+            items.push((k, v.remove(0)));
+        } else if let Some(first) = v.into_iter().next() {
+            items.push((k, first));
+        }
+    }
+    let entries = items.len();
+    let bytes = index::build(out, items).unwrap_or(0);
+    BuildReport { entries, files: files.len(), bytes, ms: t0.elapsed().as_millis(), errors, titles }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+
+    // Headless paths: used by the build check and by the self test on any platform.
+    if let Some(pos) = args.iter().position(|a| a == "--build-index") {
+        let out = PathBuf::from(args.get(pos + 1).cloned().unwrap_or_default());
+        let dirs: Vec<PathBuf> = args[pos + 2..].iter().map(PathBuf::from).collect();
+        let files = dict_files(&dirs);
+        let r = build_index(&files, &out);
+        println!("files {} entries {} bytes {} ms {}", r.files, r.entries, r.bytes, r.ms);
+        for t in r.titles {
+            println!("dict: {}", t);
+        }
+        for e in r.errors {
+            println!("error: {}", e);
+        }
+        return;
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--lookup") {
+        let idx_path = PathBuf::from(args.get(pos + 1).cloned().unwrap_or_default());
+        let word = args.get(pos + 2).cloned().unwrap_or_default();
+        let idx = index::Index::open(&idx_path).expect("index");
+        println!("count {}", idx.count());
+        if let Some(e) = idx.exact(&word) {
+            print_entry(&e);
+        }
+        for (head, e) in idx.prefix(&word, 6) {
+            println!("prefix: {} -> {} senses", head, e.senses.len());
+        }
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        app::run(args);
+        return;
+    }
+
+    #[cfg(not(windows))]
+    {
+        println!("HoverDict {} (headless build: --build-index, --lookup)", VERSION);
+    }
+}
+
+pub fn print_entry(e: &model::Entry) {
+    println!("head: {}  phonetic: {}  ar: {}", e.head, e.phonetic, e.head_ar);
+    for (i, s) in e.senses.iter().enumerate() {
+        println!("  {}. [{}] {}", i + 1, s.pos, s.text);
+        for a in s.ar.iter() {
+            println!("     ar: {}", a);
+        }
+        if !s.example.is_empty() {
+            println!("     ex: {}", s.example);
+        }
+    }
+    println!("  src: {}", e.sources.join(" · "));
+  }
