@@ -9244,8 +9244,27 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             fails += 1;
             lines.push("   FAIL the in-app hover changed its mind on a second pass".into());
         }
+        // The card is its own topmost window, so a capture of the page alone left it out and
+        // the picture showed a hover with nothing hovering. This takes the screen where the
+        // window and the card both are, which is what a person sees.
         let shot_in = out.join("selftest-hover-inside.png");
-        let _ = shot_window(hwnd, &shot_in);
+        {
+            let mut wr = RECT::default();
+            let mut pr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(hwnd, &mut wr);
+                let _ = GetWindowRect(a.popup, &mut pr);
+            }
+            let u = RECT {
+                left: wr.left.min(pr.left),
+                top: wr.top.min(pr.top),
+                right: wr.right.max(pr.right),
+                bottom: wr.bottom.max(pr.bottom),
+            };
+            if !shot_screen(u, &shot_in) {
+                let _ = shot_window(hwnd, &shot_in);
+            }
+        }
         a.query = "car".to_string();
         a.run_search(w);
         pump();
@@ -9675,9 +9694,9 @@ pub fn run(args: Vec<String>) {
         } else {
             "ready - Ctrl+Alt+D is taken by another program"
         };
-        // Said once, in plain words, because whether Arabic can be read off the screen depends
-        // on this Windows install and nothing in the app can change that.
-        app.status = format!("{} | {}", ready, crate::ocr::arabic_plain_words());
+        // The Arabic note is drawn on its own line at the right of the status bar, so it is
+        // not repeated inside the status text: that used to print it twice.
+        app.status = ready.to_string();
         UpdateWindow(hwnd);
         // Files and folders can be dropped on the window: they are read where they sit.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
