@@ -2531,6 +2531,7 @@ pub struct App {
     pub closetab_rects: Vec<(usize, RECT)>,
     pub search_box: RECT,
     pub shell: i32,
+    pub rng: u64,
     pub status: String,
     pub building: bool,
     pub count_line: String,
@@ -2660,6 +2661,7 @@ impl App {
             closetab_rects: Vec::new(),
             search_box: RECT::default(),
             shell: 0,
+            rng: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 | 1).unwrap_or(88172645463325252),
             status: String::new(),
             building: false,
             count_line: String::new(),
@@ -4428,6 +4430,15 @@ impl App {
         true
     }
 
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
     fn new_question(&mut self) {
         let mut pool: Vec<(String, String)> = Vec::new();
         for f in self.favs.iter() {
@@ -4458,10 +4469,10 @@ impl App {
             self.quiz = Quiz::default();
             return;
         }
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as usize)
-            .unwrap_or(7);
+        let mut seed = self.next_rand() as usize;
+        if seed == 0 {
+            seed = 1;
+        }
         let pick = seed % pool.len();
         let mut others: Vec<usize> = (0..pool.len()).filter(|i| *i != pick).collect();
         for i in (1..others.len()).rev() {
@@ -5458,11 +5469,17 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 }
                 a.view = View::Quiz;
                 a.new_question();
-                for k in 0..3 {
+                for k in 0..4 {
                     a.note(&format!("quiz {}: answer at position {} of 4", k + 1, a.quiz.answer + 1));
                     a.new_question();
                 }
-                a.new_question();
+                let wrong = if a.quiz.answer == 0 { 1 } else { 0 };
+                a.quiz.picked = Some(wrong);
+                a.quiz.asked += 1;
+                if wrong == a.quiz.answer {
+                    a.quiz.score += 1;
+                }
+                a.note(&format!("quiz picture: picked {} where the answer was {}", wrong + 1, a.quiz.answer + 1));
                 render(a, w, h, shot);
                 if let Some(d) = dump {
                     a.dump(d);
