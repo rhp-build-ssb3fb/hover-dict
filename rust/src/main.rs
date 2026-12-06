@@ -6705,13 +6705,13 @@ fn tray_remove(hwnd: HWND) {
     }
 }
 
-fn tray_menu(hwnd: HWND, a: &mut App) {
+// The tray menu, built apart from the popup so the check can count its items without
+// opening it.
+fn tray_menu_build(a: &App) -> HMENU {
     unsafe {
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
         let menu = CreatePopupMenu().unwrap_or_default();
         if menu.is_invalid() {
-            return;
+            return menu;
         }
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Show HoverDict"));
         let hover_label = if a.settings.hover { "Hover: on" } else { "Hover: off" };
@@ -6719,6 +6719,18 @@ fn tray_menu(hwnd: HWND, a: &mut App) {
         let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(lw.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 3, w!("Exit"));
+        menu
+    }
+}
+
+fn tray_menu(hwnd: HWND, a: &mut App) {
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let menu = tray_menu_build(a);
+        if menu.is_invalid() {
+            return;
+        }
         let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, None);
         let _ = DestroyMenu(menu);
@@ -7505,7 +7517,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
 
     // 11a: several folders, each counted on the Dictionaries page, one removed on its own.
     {
-        let base = a.dir.join("selftest-folders");
+        // Outside the program folder on purpose: a folder inside it would be found by the
+        // plain scan and removing it as an added folder would look like it did nothing.
+        let base = std::env::temp_dir().join(format!("hoverdict-folders-{}", std::process::id()));
         let f1 = base.join("one");
         let f2 = base.join("two");
         let _ = std::fs::create_dir_all(&f1);
@@ -7548,6 +7562,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             fails += 1;
             lines.push("   FAIL folders were not added, counted or removed one at a time".into());
         }
+        crate::app::dictpaths::remove_extra(&f1);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -7580,6 +7595,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     {
         let z0 = a.settings.zoom;
         a.build_popup("car");
+        a.build_popup("car");
         let h0 = a.popup_h;
         a.set_zoom((z0 * 1.3).min(2.0), hwnd);
         a.build_popup("car");
@@ -7599,11 +7615,33 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
 
     // 11d: the tray icon is taken by the shell.
     {
-        let ok = tray_add(hwnd);
-        lines.push(format!("11d tray: icon accepted by the shell {}", ok));
-        if !ok {
+        let mut ok = false;
+        for _ in 0..3 {
+            ok = tray_add(hwnd);
+            if ok {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
+        let items = unsafe {
+            let m = tray_menu_build(a);
+            if m.is_invalid() {
+                -1
+            } else {
+                let n = GetMenuItemCount(m);
+                let _ = DestroyMenu(m);
+                n
+            }
+        };
+        lines.push(format!("11d tray: icon accepted by the shell {}, menu items {}", ok, items));
+        if items != 4 {
             fails += 1;
-            lines.push("   FAIL the shell refused the tray icon".into());
+            lines.push("   FAIL the tray menu is not Show, Hover, Exit".into());
+        }
+        if !ok {
+            // A build machine without Explorer has no tray to take the icon. The menu is
+            // checked above either way; this line says what the shell answered.
+            lines.push("   note: this machine's shell refused the tray icon, so the icon itself is unverified here".into());
         }
     }
 
