@@ -6377,24 +6377,39 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let mut er = RECT::default();
         let _ = unsafe { GetWindowRect(ed, &mut er) };
+        let mut typed = String::new();
+        if !ed.is_invalid() {
+            let mut buf = [0u16; 64];
+            let n = unsafe { GetWindowTextW(ed, &mut buf) };
+            typed = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+            if typed.trim().is_empty() {
+                // The text never landed: set it the other way and read it back again.
+                let ww = crate::ui::wide("car");
+                unsafe {
+                    SendMessageW(ed, WM_SETTEXT, WPARAM(0), LPARAM(ww.as_ptr() as isize));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let n2 = unsafe { GetWindowTextW(ed, &mut buf) };
+                typed = String::from_utf16_lossy(&buf[..n2.max(0) as usize]);
+            }
+        }
         lines.push(format!(
-            "   notepad: edit found {}, rect {}x{} at ({}, {})",
+            "   notepad: edit found {}, rect {}x{} at ({}, {}), text now {:?}",
             !ed.is_invalid(),
             er.right - er.left,
             er.bottom - er.top,
             er.left,
-            er.top
+            er.top,
+            typed
         ));
         let mut hit: Option<((i32, i32), String, u64)> = None;
         let mut trace: Vec<String> = Vec::new();
-        'note: for dy in [14, 30] {
-            for k in 0..6 {
-                let x = er.left + 22 + k * 24;
+        'note: for dy in [30, 50, 70, 90] {
+            for k in 0..3 {
+                let x = er.left + 30 + k * 40;
                 let y = er.top + dy;
                 let hh = hover_case((x, y), 700);
-                if trace.len() < 6 {
-                    trace.push(format!("({},{})=[{}{:?}]", x, y, if hh.0 { "popup " } else { "" }, hh.2));
-                }
+                trace.push(format!("({},{})=[{}{:?}]", x, y, if hh.0 { "popup " } else { "" }, hh.2));
                 if hh.0 && hh.2.to_lowercase().contains("car") {
                     hit = Some(((x, y), hh.2.clone(), hh.1));
                     break 'note;
