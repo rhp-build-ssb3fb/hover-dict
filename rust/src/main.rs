@@ -1642,11 +1642,55 @@ pub struct Settings {
     pub zoom: f32,
     pub width: i32,
     pub height: i32,
+    pub trigger: u8,
+    pub lang: u8,
+    pub panel: u8,
+    pub online_defs: bool,
+    pub pronounce_auto: bool,
+    pub popup_font: String,
+    pub popup_size: i32,
+    pub popup_color: u8,
+    pub compact_popup: bool,
+    pub compact_window: bool,
+    pub use_online: bool,
+    pub ocr: bool,
+    pub start_windows: bool,
+    pub theme: u8,
+    pub voice: u8,
+    pub speech_rate: i32,
+    pub audio_dir: String,
+    pub tts_cmd: String,
+    pub pins: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { dwell_ms: 380, hover: true, zoom: 1.0, width: 980, height: 760 }
+        Settings {
+            dwell_ms: 450,
+            hover: true,
+            zoom: 1.0,
+            width: 980,
+            height: 760,
+            trigger: 0,
+            lang: 0,
+            panel: 0,
+            online_defs: false,
+            pronounce_auto: true,
+            popup_font: "Segoe UI".to_string(),
+            popup_size: 100,
+            popup_color: 0,
+            compact_popup: false,
+            compact_window: false,
+            use_online: false,
+            ocr: true,
+            start_windows: false,
+            theme: 0,
+            voice: 0,
+            speech_rate: 0,
+            audio_dir: String::new(),
+            tts_cmd: String::new(),
+            pins: Vec::new(),
+        }
     }
 }
 
@@ -1664,36 +1708,112 @@ fn json_get<'a>(s: &'a str, key: &str) -> Option<&'a str> {
     Some(rest[..e].trim())
 }
 
+fn json_bool(s: &str, key: &str) -> Option<bool> {
+    json_get(s, key).map(|v| v == "true" || v == "1")
+}
+
+fn json_num<T: std::str::FromStr>(s: &str, key: &str) -> Option<T> {
+    json_get(s, key).and_then(|x| x.parse().ok())
+}
+
 pub fn load_settings(dir: &Path) -> Settings {
     let mut s = Settings::default();
     let p = dir.join("hoverdict.json");
     if let Ok(t) = std::fs::read_to_string(&p) {
-        if let Some(v) = json_get(&t, "dwell_ms").and_then(|x| x.parse().ok()) {
-            s.dwell_ms = v;
-        }
-        if let Some(v) = json_get(&t, "hover") {
-            s.hover = v == "true" || v == "1";
-        }
-        if let Some(v) = json_get(&t, "zoom").and_then(|x| x.parse().ok()) {
-            s.zoom = v;
-        }
-        if let Some(v) = json_get(&t, "width").and_then(|x| x.parse().ok()) {
-            s.width = v;
-        }
-        if let Some(v) = json_get(&t, "height").and_then(|x| x.parse().ok()) {
-            s.height = v;
-        }
+        if let Some(v) = json_num(&t, "dwell_ms") { s.dwell_ms = v; }
+        if let Some(v) = json_bool(&t, "hover") { s.hover = v; }
+        if let Some(v) = json_num(&t, "zoom") { s.zoom = v; }
+        if let Some(v) = json_num(&t, "width") { s.width = v; }
+        if let Some(v) = json_num(&t, "height") { s.height = v; }
+        if let Some(v) = json_num(&t, "trigger") { s.trigger = v; }
+        if let Some(v) = json_num(&t, "lang") { s.lang = v; }
+        if let Some(v) = json_num(&t, "panel") { s.panel = v; }
+        if let Some(v) = json_bool(&t, "online_defs") { s.online_defs = v; }
+        if let Some(v) = json_bool(&t, "pronounce_auto") { s.pronounce_auto = v; }
+        if let Some(v) = json_get(&t, "popup_font") { s.popup_font = v.to_string(); }
+        if let Some(v) = json_num(&t, "popup_size") { s.popup_size = v; }
+        if let Some(v) = json_num(&t, "popup_color") { s.popup_color = v; }
+        if let Some(v) = json_bool(&t, "compact_popup") { s.compact_popup = v; }
+        if let Some(v) = json_bool(&t, "compact_window") { s.compact_window = v; }
+        if let Some(v) = json_bool(&t, "use_online") { s.use_online = v; }
+        if let Some(v) = json_bool(&t, "ocr") { s.ocr = v; }
+        if let Some(v) = json_bool(&t, "start_windows") { s.start_windows = v; }
+        if let Some(v) = json_num(&t, "theme") { s.theme = v; }
+        if let Some(v) = json_num(&t, "voice") { s.voice = v; }
+        if let Some(v) = json_num(&t, "speech_rate") { s.speech_rate = v; }
+        if let Some(v) = json_get(&t, "audio_dir") { s.audio_dir = v.to_string(); }
+        if let Some(v) = json_get(&t, "tts_cmd") { s.tts_cmd = v.to_string(); }
+        s.pins = crate::app::dictpaths::json_strings_after(&t, "pins");
     }
     s
 }
 
 pub fn save_settings(dir: &Path, s: &Settings) {
     let p = dir.join("hoverdict.json");
+    let mut pins = String::new();
+    for (i, pin) in s.pins.iter().enumerate() {
+        if i > 0 {
+            pins.push_str(", ");
+        }
+        pins.push_str(&format!("\"{}\"", esc(pin)));
+    }
     let t = format!(
-        "{{\n  \"dwell_ms\": {},\n  \"hover\": {},\n  \"zoom\": {},\n  \"width\": {},\n  \"height\": {}\n}}\n",
-        s.dwell_ms, s.hover, s.zoom, s.width, s.height
+        "{{\n  \"dwell_ms\": {},\n  \"hover\": {},\n  \"zoom\": {},\n  \"width\": {},\n  \"height\": {},\n  \"trigger\": {},\n  \"lang\": {},\n  \"panel\": {},\n  \"online_defs\": {},\n  \"pronounce_auto\": {},\n  \"popup_font\": \"{}\",\n  \"popup_size\": {},\n  \"popup_color\": {},\n  \"compact_popup\": {},\n  \"compact_window\": {},\n  \"use_online\": {},\n  \"ocr\": {},\n  \"start_windows\": {},\n  \"theme\": {},\n  \"voice\": {},\n  \"speech_rate\": {},\n  \"audio_dir\": \"{}\",\n  \"tts_cmd\": \"{}\",\n  \"pins\": [{}]\n}}\n",
+        s.dwell_ms, s.hover, s.zoom, s.width, s.height, s.trigger, s.lang, s.panel,
+        s.online_defs, s.pronounce_auto, esc(&s.popup_font), s.popup_size, s.popup_color,
+        s.compact_popup, s.compact_window, s.use_online, s.ocr, s.start_windows, s.theme,
+        s.voice, s.speech_rate, esc(&s.audio_dir), esc(&s.tts_cmd), pins
     );
     let _ = std::fs::write(p, t);
+}
+
+pub fn esc(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+// ---- saved words: the portable saved.tsv in the data folder ----
+
+pub fn favs_path(dir: &Path) -> PathBuf {
+    dir.join("saved.tsv")
+}
+
+pub fn load_favs(dir: &Path) -> Vec<crate::app::Fav> {
+    let mut out = Vec::new();
+    if let Ok(t) = std::fs::read_to_string(favs_path(dir)) {
+        for line in t.lines() {
+            let mut p = line.split('\t');
+            let word = p.next().unwrap_or("").trim();
+            if word.is_empty() {
+                continue;
+            }
+            let meaning = p.next().unwrap_or("").trim().to_string();
+            let saved = p.next().unwrap_or("").trim().to_string();
+            out.push(crate::app::Fav { word: word.to_string(), meaning, saved });
+        }
+    }
+    out
+}
+
+pub fn save_favs(dir: &Path, favs: &[crate::app::Fav]) {
+    let mut t = String::new();
+    for f in favs.iter() {
+        t.push_str(&format!(
+            "{}\t{}\t{}\n",
+            f.word.replace('\t', " "),
+            f.meaning.replace('\t', " ").replace('\n', " "),
+            f.saved
+        ));
+    }
+    let _ = std::fs::write(favs_path(dir), t);
 }
 
 // ---- history: what he looked up, newest first, counted ----
@@ -2256,8 +2376,8 @@ const HEAD_H: i32 = 62;
 const MENU_H: i32 = 24;
 const ICON_H: i32 = 34;
 const TABS_H: i32 = 30;
-const BOOK_H: i32 = 28;
-const SHELL_H: i32 = MENU_H + ICON_H + TABS_H + BOOK_H;
+const BOOK_H: i32 = 26;
+const SEARCH_H: i32 = 64;
 
 // The menu bar, drawn in the window like the .NET menu strip. An id of 0 is a separator,
 // and the third field says whether the item is live in this build yet.
@@ -2339,12 +2459,26 @@ const CMD_SAVE_WORD: u16 = 1063;
 const CMD_SPEAK: u16 = 1064;
 const CMD_WEB: u16 = 1065;
 const CMD_MENU_ALL: u16 = 1066;
+const CMD_REMOVE_DICT: u16 = 1067;
+const CMD_PIN_FOLDER: u16 = 1068;
+const CMD_PIN_RECENT: u16 = 1069;
+const CMD_FAV_OPEN: u16 = 1071;
+const CMD_FAV_LOOKUP: u16 = 1072;
+const CMD_FAV_DELETE: u16 = 1073;
+const CMD_FAV_EXPORT: u16 = 1074;
+const CMD_FAV_FILTER: u16 = 1075;
+const CMD_QUIZ_NEXT: u16 = 1076;
+const CMD_QUIZ_ANSWER: u16 = 1080;
 const EN_CHANGE: u32 = 0x0300;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum View {
     Search,
     History,
+    Dictionaries,
+    Settings,
+    Favourites,
+    Quiz,
 }
 
 #[derive(Clone)]
@@ -2386,6 +2520,19 @@ pub struct App {
     pub hist_off: usize,
     pub hist: Vec<HistItem>,
     pub view: View,
+    pub dict_rows: Vec<(String, String, String, String)>,
+    pub dict_sel: Option<usize>,
+    pub favs: Vec<Fav>,
+    pub fav_sel: Option<usize>,
+    pub fav_filter: u8,
+    pub quiz: Quiz,
+    pub page_btn: Vec<(u16, RECT)>,
+    pub page_row: Vec<(usize, RECT)>,
+    pub fav_rows: Vec<usize>,
+    pub pin_btn: Vec<(u16, RECT)>,
+    pub closetab_rects: Vec<(usize, RECT)>,
+    pub search_box: RECT,
+    pub shell: i32,
     pub status: String,
     pub building: bool,
     pub count_line: String,
@@ -2470,6 +2617,7 @@ fn measure<T>(f: impl FnOnce(&mut Painter) -> T) -> T {
 impl App {
     fn new(dir: PathBuf) -> App {
         let settings = store::load_settings(&dir);
+        let pins = settings.pins.clone();
         App {
             dir: dir.clone(),
             settings,
@@ -2489,9 +2637,9 @@ impl App {
             newtab_rect: RECT::default(),
             closetab_rect: RECT::default(),
             book_rects: Vec::new(),
-            tabs: vec![Tab { title: "Dictionary".into(), query: String::new(), view: View::Search, scroll: 0 }],
+            tabs: vec![Tab { title: "Search".into(), query: String::new(), view: View::Search, scroll: 0 }],
             tab: 0,
-            pins: Vec::new(),
+            pins,
             menu_open: None,
             menu_rects: Vec::new(),
             drop_rects: Vec::new(),
@@ -2501,6 +2649,19 @@ impl App {
             hist_off: 0,
             hist: store::load_history(&dir),
             view: View::Search,
+            dict_rows: Vec::new(),
+            dict_sel: None,
+            favs: store::load_favs(&dir),
+            fav_sel: None,
+            fav_filter: 0,
+            quiz: Quiz::default(),
+            page_btn: Vec::new(),
+            page_row: Vec::new(),
+            fav_rows: Vec::new(),
+            pin_btn: Vec::new(),
+            closetab_rects: Vec::new(),
+            search_box: RECT::default(),
+            shell: 0,
             status: String::new(),
             building: false,
             count_line: String::new(),
@@ -2691,6 +2852,7 @@ impl App {
         let t0 = std::time::Instant::now();
         self.hits.clear();
         let q = self.query.trim().to_string();
+        self.set_tab_title(&q);
         self.entry = None;
         self.scroll = 0;
         if q.is_empty() {
@@ -2724,6 +2886,7 @@ impl App {
 
     // The page before anything is typed: what is loaded and how fast it opened.
     fn welcome_page(&mut self, width: i32) {
+        self.set_tab_title("");
         let col = (width - PAD * 2).max(160);
         let t = &DARK;
         let n = self.idx.as_ref().map(|i| i.n).unwrap_or(0);
@@ -2874,6 +3037,7 @@ impl App {
 
     fn paint_shell(&mut self, p: &mut Painter, w: i32) {
         let t = &DARK;
+        let narrow = w < 380;
         // menu bar
         p.fill(RECT { left: 0, top: 0, right: w, bottom: MENU_H }, t.card);
         self.menu_rects.clear();
@@ -2890,19 +3054,20 @@ impl App {
             mx += tw + 18;
         }
         p.hline(0, w, MENU_H - 1, t.sep);
-        let top = MENU_H;
-        p.fill(RECT { left: 0, top: top, right: w, bottom: top + ICON_H }, t.bg);
-        p.hline(0, w, top + ICON_H - 1, t.sep);
 
+        // icon bar
+        let iy = MENU_H;
+        p.fill(RECT { left: 0, top: iy, right: w, bottom: iy + ICON_H }, t.bg);
+        p.hline(0, w, iy + ICON_H - 1, t.sep);
         let items: [(u16, &str, bool); 11] = [
             (CMD_PAGE_SEARCH, "Search", true),
             (CMD_SAVE_WORD, "Save word", self.entry.is_some()),
             (CMD_SPEAK, "Say", self.entry.is_some()),
-            (CMD_PAGE_FAV, "Favourites", false),
-            (CMD_PAGE_QUIZ, "Quiz", false),
+            (CMD_PAGE_FAV, "Favourites", true),
+            (CMD_PAGE_QUIZ, "Quiz", true),
             (CMD_PAGE_HISTORY, "History", true),
-            (CMD_PAGE_DICTS, "Dictionaries", false),
-            (CMD_PAGE_SETTINGS, "Settings", false),
+            (CMD_PAGE_DICTS, "Dictionaries", true),
+            (CMD_PAGE_SETTINGS, "Settings", true),
             (CMD_SMALLER, "A-", false),
             (CMD_BIGGER, "A+", false),
             (CMD_WEB, "Web", false),
@@ -2912,68 +3077,115 @@ impl App {
         for (id, label, on) in items {
             let (tw, th) = p.measure_text(label, 10.0, 400, false);
             let bw = tw + 20;
-            let r = RECT { left: x, top: top + 5, right: x + bw, bottom: top + ICON_H - 5 };
+            let r = RECT { left: x, top: iy + 5, right: x + bw, bottom: iy + ICON_H - 5 };
             p.fill(r, if on { t.card } else { t.bg });
             let fg = if on { t.text } else { t.dim };
             p.text_at(label, r.left + 10, r.top + ((r.bottom - r.top) - th) / 2, 10.0, 400, false, fg, false);
             self.icon_rects.push((id, r));
             x += bw + 4;
         }
-        let hr = RECT { left: w - PAD - 30, top: top + 5, right: w - PAD, bottom: top + ICON_H - 5 };
-        p.fill(hr, t.card);
-        let (hw, hh) = p.measure_text("\u{2630}", 11.0, 400, false);
-        p.text_at("\u{2630}", hr.left + (30 - hw) / 2, hr.top + ((hr.bottom - hr.top) - hh) / 2, 11.0, 400, false, t.text, false);
-        self.icon_rects.push((CMD_MENU_ALL, hr));
-
-        // tab bar
-        let ty = top + ICON_H;
-        p.fill(RECT { left: 0, top: ty, right: w, bottom: ty + TABS_H }, t.bg);
-        self.tab_rects.clear();
-        let mut tx = PAD;
-        for (i, tab) in self.tabs.clone().iter().enumerate() {
-            let (tw, th) = p.measure_text(&tab.title, 10.5, 400, false);
-            let bw = (tw + 34).min(200).max(96);
-            let r = RECT { left: tx, top: ty + 3, right: tx + bw, bottom: ty + TABS_H };
-            p.fill(r, if i == self.tab { t.card } else { t.bg });
-            let fg = if i == self.tab { t.text } else { t.dim };
-            p.text_at(&tab.title, r.left + 10, r.top + ((r.bottom - r.top) - th) / 2 - 1, 10.5, 400, false, fg, false);
-            if i == self.tab {
-                let (cw, ch) = p.measure_text("\u{2715}", 9.0, 400, false);
-                let cr = RECT { left: r.right - 20, top: r.top + 4, right: r.right - 4, bottom: r.bottom - 4 };
-                p.text_at("\u{2715}", cr.left + ((cr.right - cr.left) - cw) / 2, cr.top + ((cr.bottom - cr.top) - ch) / 2, 9.0, 400, false, t.dim, false);
-                self.closetab_rect = cr;
-            }
-            self.tab_rects.push((i, r));
-            tx += bw + 3;
+        if !narrow {
+            let hr = RECT { left: w - PAD - 30, top: iy + 5, right: w - PAD, bottom: iy + ICON_H - 5 };
+            p.fill(hr, t.card);
+            let (hw, hh) = p.measure_text("\u{2630}", 11.0, 400, false);
+            p.text_at("\u{2630}", hr.left + (30 - hw) / 2, hr.top + ((hr.bottom - hr.top) - hh) / 2, 11.0, 400, false, t.text, false);
+            self.icon_rects.push((CMD_MENU_ALL, hr));
         }
-        let nr = RECT { left: tx + 2, top: ty + 3, right: tx + 28, bottom: ty + TABS_H };
-        p.fill(nr, t.bg);
-        let (pw, ph) = p.measure_text("+", 12.0, 400, false);
-        p.text_at("+", nr.left + (26 - pw) / 2, nr.top + ((nr.bottom - nr.top) - ph) / 2, 12.0, 400, false, t.dim, false);
-        self.newtab_rect = nr;
-        p.hline(0, w, ty + TABS_H - 1, t.sep);
 
-        // bookmark bar
-        let by = top + ICON_H + TABS_H;
+        // search row, under the icon bar
+        let sy = iy + ICON_H;
+        p.fill(RECT { left: 0, top: sy, right: w, bottom: sy + SEARCH_H }, t.bg);
+        p.hline(0, w, sy + SEARCH_H - 1, t.sep);
+        let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
+        let field = RECT { left: PAD, top: sy + 14, right: PAD + field_w, bottom: sy + 50 };
+        p.fill(field, t.field);
+        self.search_box = field;
+        if self.offscreen || self.query.is_empty() {
+            let (_, fh) = p.measure_text("Ag", 12.0, 400, false);
+            let ty2 = field.top + (36 - fh) / 2;
+            if self.query.is_empty() {
+                p.text_at("search a word", field.left + 12, ty2, 12.0, 400, false, t.dim, false);
+            } else {
+                let q = self.query.clone();
+                let rtl = crate::model::mostly_arabic(&q);
+                p.text_at(&q, field.left + 12, ty2, 12.0, 400, false, t.text, rtl);
+            }
+        }
+        if !narrow {
+            let (_, ch) = p.measure_text("Ag", 9.5, 400, false);
+            let c = self.count_line.clone();
+            p.text_at(&c, field.right + 10, field.top + (36 - ch) / 2, 9.5, 400, false, t.dim, false);
+        }
+        let bx = w - PAD - 92;
+        let clear = RECT { left: bx - 44, top: sy + 14, right: bx - 6, bottom: sy + 50 };
+        p.fill(clear, t.card);
+        let (xw, xh) = p.measure_text("\u{2715}", 11.0, 400, false);
+        p.text_at("\u{2715}", clear.left + (38 - xw) / 2, clear.top + (36 - xh) / 2, 11.0, 400, false, t.dim, false);
+        let sb = RECT { left: bx, top: sy + 14, right: w - PAD, bottom: sy + 50 };
+        p.fill(sb, t.accent);
+        let (sw, sh2) = p.measure_text("Search", 10.5, 700, false);
+        p.text_at("Search", sb.left + (sb.right - sb.left - sw) / 2, sb.top + (36 - sh2) / 2, 10.5, 700, false, t.ui, false);
+
+        // tab bar: only when a second tab exists, and not in a very narrow window
+        let mut ty = sy + SEARCH_H;
+        self.tab_rects.clear();
+        self.closetab_rects.clear();
+        self.newtab_rect = RECT::default();
+        if self.tabs.len() > 1 && !narrow {
+            p.fill(RECT { left: 0, top: ty, right: w, bottom: ty + TABS_H }, t.bg);
+            let mut tx = PAD;
+            for (i, tab) in self.tabs.clone().iter().enumerate() {
+                let (tw, th) = p.measure_text(&tab.title, 10.5, 400, false);
+                let bw = (tw + 34).min(200).max(96);
+                let r = RECT { left: tx, top: ty + 3, right: tx + bw, bottom: ty + TABS_H };
+                p.fill(r, if i == self.tab { t.card } else { t.bg });
+                let fg = if i == self.tab { t.text } else { t.dim };
+                p.text_at(&tab.title, r.left + 10, r.top + ((r.bottom - r.top) - th) / 2 - 1, 10.5, 400, false, fg, false);
+                let (cw, chh) = p.measure_text("\u{2715}", 9.0, 400, false);
+                let cr = RECT { left: r.right - 20, top: r.top + 4, right: r.right - 4, bottom: r.bottom - 4 };
+                p.text_at("\u{2715}", cr.left + ((cr.right - cr.left) - cw) / 2, cr.top + ((cr.bottom - cr.top) - chh) / 2, 9.0, 400, false, t.dim, false);
+                self.closetab_rects.push((i, cr));
+                self.tab_rects.push((i, r));
+                tx += bw + 3;
+            }
+            let nr = RECT { left: tx + 2, top: ty + 3, right: tx + 28, bottom: ty + TABS_H };
+            p.fill(nr, t.bg);
+            let (pw, ph) = p.measure_text("+", 12.0, 400, false);
+            p.text_at("+", nr.left + (26 - pw) / 2, nr.top + ((nr.bottom - nr.top) - ph) / 2, 12.0, 400, false, t.dim, false);
+            self.newtab_rect = nr;
+            p.hline(0, w, ty + TABS_H - 1, t.sep);
+            ty += TABS_H;
+        }
+
+        // the pinned bar: always the same height, the label and two buttons
+        let by = ty;
         p.fill(RECT { left: 0, top: by, right: w, bottom: by + BOOK_H }, t.bg);
         let (lw, lh) = p.measure_text("Pinned:", 9.5, 700, false);
         p.text_at("Pinned:", PAD, by + (BOOK_H - lh) / 2, 9.5, 700, false, t.dim, false);
         self.book_rects.clear();
-        let mut bx = PAD + lw + 10;
-        if self.pins.is_empty() {
-            p.text_at("nothing pinned yet - use Tools > Open the dictionaries folder, then pin a dictionary", bx, by + (BOOK_H - lh) / 2, 9.5, 400, false, t.dim, false);
-        } else {
-            for label in self.pins.clone() {
-                let (tw, th) = p.measure_text(&label, 9.5, 400, false);
-                let bw = tw + 18;
-                let r = RECT { left: bx, top: by + 4, right: bx + bw, bottom: by + BOOK_H - 4 };
-                p.fill(r, t.card);
-                p.text_at(&label, r.left + 9, r.top + ((r.bottom - r.top) - th) / 2, 9.5, 400, false, t.text, false);
-                self.book_rects.push((label, r));
-                bx += bw + 4;
-            }
+        let mut bxx = PAD + lw + 10;
+        for label in self.pins.clone() {
+            let short = cut(&label, 17);
+            let (tw, th) = p.measure_text(&short, 9.5, 400, false);
+            let bw = tw + 18;
+            let r = RECT { left: bxx, top: by + 3, right: bxx + bw, bottom: by + BOOK_H - 3 };
+            p.fill(r, t.card);
+            p.text_at(&short, r.left + 9, r.top + ((r.bottom - r.top) - th) / 2, 9.5, 400, false, t.text, false);
+            self.book_rects.push((label, r));
+            bxx += bw + 4;
+        }
+        self.pin_btn.clear();
+        for (id, label) in [(CMD_PIN_FOLDER, "+ pin a folder"), (CMD_PIN_RECENT, "recent \u{25be}")] {
+            let (tw, th) = p.measure_text(label, 9.5, 400, false);
+            let bw = tw + 18;
+            let r = RECT { left: bxx, top: by + 3, right: bxx + bw, bottom: by + BOOK_H - 3 };
+            p.fill(r, t.card);
+            p.text_at(label, r.left + 9, r.top + ((r.bottom - r.top) - th) / 2, 9.5, 400, false, t.text, false);
+            self.pin_btn.push((id, r));
+            bxx += bw + 4;
         }
         p.hline(0, w, by + BOOK_H - 1, t.sep);
+        self.shell = by + BOOK_H;
 
         // the open menu, over everything below it
         self.drop_rects.clear();
@@ -2992,21 +3204,36 @@ impl App {
             }
             let dx = self.menu_rects.get(i).map(|r| r.left).unwrap_or(8);
             p.fill(RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh }, t.card);
-            let mut iy = dy + 4;
+            let mut iy2 = dy + 4;
             for (id, label, on) in items.iter() {
                 if label.is_empty() {
-                    p.hline(dx + 8, dx + dw - 8, iy + 3, t.sep);
-                    iy += 7;
+                    p.hline(dx + 8, dx + dw - 8, iy2 + 3, t.sep);
+                    iy2 += 7;
                     continue;
                 }
-                let r = RECT { left: dx, top: iy, right: dx + dw, bottom: iy + 24 };
+                let r = RECT { left: dx, top: iy2, right: dx + dw, bottom: iy2 + 24 };
                 let fg = if *on { t.text } else { t.dim };
                 let (_, th) = p.measure_text(label, 10.0, 400, false);
-                p.text_at(label, dx + 14, iy + (24 - th) / 2, 10.0, 400, false, fg, false);
+                p.text_at(label, dx + 14, iy2 + (24 - th) / 2, 10.0, 400, false, fg, false);
                 self.drop_rects.push((*id, r));
-                iy += 24;
+                iy2 += 24;
             }
         }
+    }
+
+    fn set_tab_title(&mut self, word: &str) {
+        let title = tab_title(word);
+        if let Some(t) = self.tabs.get_mut(self.tab) {
+            t.title = title;
+        }
+    }
+
+    fn close_tab_at(&mut self, i: usize, w: i32) {
+        if self.tabs.len() <= 1 || i >= self.tabs.len() {
+            return;
+        }
+        self.tab = i;
+        self.close_tab(w);
     }
 
     fn switch_tab(&mut self, i: usize, w: i32) {
@@ -3042,7 +3269,7 @@ impl App {
             cur.view = self.view;
             cur.scroll = self.scroll;
         }
-        self.tabs.push(Tab { title: "New tab".into(), query: String::new(), view: View::Search, scroll: 0 });
+        self.tabs.push(Tab { title: "Search".into(), query: String::new(), view: View::Search, scroll: 0 });
         let i = self.tabs.len() - 1;
         self.tab = i;
         self.query.clear();
@@ -3087,7 +3314,7 @@ impl App {
             if x + cw > right && x > PAD {
                 break;
             }
-            out.push((head.clone(), RECT { left: x, top: HEAD_H + SHELL_H, right: x + cw, bottom: HEAD_H + th + 12 + SHELL_H }));
+            out.push((head.clone(), RECT { left: x, top: self.shell + 8, right: x + cw, bottom: self.shell + th + 20 }));
             x += cw + 6;
         }
         out
@@ -3102,7 +3329,7 @@ impl App {
     }
 
     fn page_top(&self) -> i32 {
-        SHELL_H + HEAD_H + self.chips_h() + 10
+        self.shell + 34 + 10
     }
 
     // ---- painting ----
@@ -3112,35 +3339,12 @@ impl App {
         let mut p = Painter::new(hdc);
         let t = &DARK;
         p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+        let show_tabs = self.tabs.len() > 1 && w >= 380;
+        self.shell = MENU_H + ICON_H + SEARCH_H + if show_tabs { TABS_H } else { 0 } + BOOK_H;
         self.paint_shell(&mut p, w);
 
-        let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
-        let field = RECT { left: PAD, top: 14 + SHELL_H, right: PAD + field_w, bottom: 50 + SHELL_H };
-        p.fill(field, t.field);
-        if self.offscreen || self.query.is_empty() {
-            let (_, fh) = p.measure_text("Ag", 12.0, 400, false);
-            let ty = field.top + (36 - fh) / 2;
-            if self.query.is_empty() {
-                p.text_at("search a word", field.left + 12, ty, 12.0, 400, false, t.dim, false);
-            } else {
-                let q = self.query.clone();
-                let rtl = crate::model::mostly_arabic(&q);
-                p.text_at(&q, field.left + 12, ty, 12.0, 400, false, t.text, rtl);
-            }
-        }
-        let (_, ch) = p.measure_text("Ag", 9.5, 400, false);
-        let c = self.count_line.clone();
-        p.text_at(&c, field.right + 10, field.top + (36 - ch) / 2, 9.5, 400, false, t.dim, false);
-
-        let bx = w - PAD - 92;
-        let clear = RECT { left: bx - 44, top: 14 + SHELL_H, right: bx - 6, bottom: 50 + SHELL_H };
-        p.fill(clear, t.card);
-        let (xw, xh) = p.measure_text("\u{2715}", 11.0, 400, false);
-        p.text_at("\u{2715}", clear.left + (38 - xw) / 2, clear.top + (36 - xh) / 2, 11.0, 400, false, t.dim, false);
-        let sb = RECT { left: bx, top: 14 + SHELL_H, right: w - PAD, bottom: 50 + SHELL_H };
-        p.fill(sb, t.accent);
-        let (sw, sh) = p.measure_text("Search", 10.5, 700, false);
-        p.text_at("Search", sb.left + (sb.right - sb.left - sw) / 2, sb.top + (36 - sh) / 2, 10.5, 700, false, t.ui, false);
+        let chips = self.chip_rects(&mut p, w);
+        self.chips = chips;
 
         for (label, r) in self.chips.clone() {
             p.fill(r, t.card);
@@ -3150,7 +3354,7 @@ impl App {
         }
         // The history switch and the two dictionary buttons, at the right end of the chip row.
         let hr = w - PAD;
-        let hy = HEAD_H + SHELL_H;
+        let hy = self.shell;
         self.hist_chip = RECT { left: hr - 92, top: hy, right: hr, bottom: hy + 26 };
         self.add_file_chip = RECT { left: hr - 92 - 8 - 104, top: hy, right: hr - 92 - 8, bottom: hy + 26 };
         self.add_dir_chip =
@@ -3168,10 +3372,18 @@ impl App {
         let top = self.page_top();
         p.hline(PAD, w - PAD, top - 6, t.sep);
 
-        if self.view == View::History {
-            self.paint_history(&mut p, w, h);
-            self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
-            return;
+        match self.view {
+            View::History => {
+                self.paint_history(&mut p, w, h);
+                self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
+                return;
+            }
+            View::Dictionaries | View::Settings | View::Favourites | View::Quiz => {
+                self.paint_pages(&mut p, w, h);
+                self.t_paint = t0.elapsed().as_secs_f64() * 1000.0;
+                return;
+            }
+            _ => {}
         }
 
         let col = (w - PAD * 2).max(160);
@@ -3428,7 +3640,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.layout_history(w);
             }
             let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
-            SetWindowPos(a.edit, None, PAD + 8, 20 + SHELL_H, field_w - 16, 28, SWP_NOZORDER);
+            SetWindowPos(a.edit, None, PAD + 8, MENU_H + ICON_H + 20, field_w - 16, 28, SWP_NOZORDER);
             InvalidateRect(hwnd, None, true);
             LRESULT(0)
         }
@@ -3556,9 +3768,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
-            let cr = a.closetab_rect;
-            if a.tabs.len() > 1 && x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom {
-                a.close_tab(w);
+            let mut cross: Option<usize> = None;
+            for (i, cr) in a.closetab_rects.clone() {
+                if x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom {
+                    cross = Some(i);
+                }
+            }
+            if let Some(i) = cross {
+                a.close_tab_at(i, w);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let mut pin_hit: Option<u16> = None;
+            for (id, r) in a.pin_btn.clone() {
+                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                    pin_hit = Some(id);
+                }
+            }
+            if let Some(id) = pin_hit {
+                do_command(a, hwnd, id, w);
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
@@ -3644,13 +3872,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
+            if matches!(a.view, View::Dictionaries | View::Settings | View::Favourites | View::Quiz) {
+                let mut bhit: Option<u16> = None;
+                for (id, r) in a.page_btn.clone() {
+                    if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                        bhit = Some(id);
+                    }
+                }
+                if let Some(id) = bhit {
+                    page_button(a, hwnd, id, w);
+                    InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                let mut rhit: Option<usize> = None;
+                for (i, r) in a.page_row.clone() {
+                    if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                        rhit = Some(i);
+                    }
+                }
+                if let Some(i) = rhit {
+                    page_row_click(a, hwnd, i, w);
+                    InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let bx = w - PAD - 92;
-            if x >= bx - 44 && x <= bx - 6 && y >= 14 + SHELL_H && y <= 50 + SHELL_H {
+            if x >= bx - 44 && x <= bx - 6 && y >= MENU_H + ICON_H + 14 && y <= MENU_H + ICON_H + 50 {
                 a.query.clear();
                 SetWindowTextW(a.edit, w!(""));
                 a.run_search(w);
                 SetFocus(a.edit);
-            } else if x >= bx && y >= 14 + SHELL_H && y <= 50 + SHELL_H {
+            } else if x >= bx && y >= MENU_H + ICON_H + 14 && y <= MENU_H + ICON_H + 50 {
                 a.run_search(w);
             } else {
                 let mut picked: Option<String> = None;
@@ -3845,6 +4099,615 @@ fn hover_tick() {
 // ---------------- run ----------------
 
 // ---- what the menu and the icon bar do ----
+// ---- the list pages: Dictionaries, Settings, Favourites, Quiz ----
+
+pub fn tab_title(word: &str) -> String {
+    let w = word.trim();
+    if w.is_empty() {
+        "Search".to_string()
+    } else {
+        cut(w, 15)
+    }
+}
+
+pub fn cut(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(n).collect();
+        out.push('\u{2026}');
+        out
+    }
+}
+
+#[derive(Clone)]
+pub struct Fav {
+    pub word: String,
+    pub meaning: String,
+    pub saved: String,
+}
+
+#[derive(Clone, Default)]
+pub struct Quiz {
+    pub q: String,
+    pub opts: Vec<String>,
+    pub answer: usize,
+    pub meaning: String,
+    pub score: i32,
+    pub asked: i32,
+    pub picked: Option<usize>,
+}
+
+const PBTN_H: i32 = 26;
+
+pub const TRIGGERS: [&str; 4] = ["Hold Ctrl", "Hold Alt", "Hold Shift", "Hover only"];
+pub const LANGS: [&str; 7] = ["Arabic", "English", "French", "Spanish", "German", "Turkish", "Russian"];
+pub const PANELS: [&str; 3] = ["auto", "click", "pin"];
+pub const THEMES: [&str; 4] = ["Dark", "Light", "Verbace-like", "Custom colours"];
+pub const FONTS: [&str; 4] = ["Segoe UI", "Tahoma", "Arial", "Times New Roman"];
+pub const SIZES: [&str; 4] = ["75", "100", "125", "150"];
+pub const DELAYS: [&str; 4] = ["250", "450", "700", "1000"];
+pub const VOICES: [&str; 3] = ["System default", "Microsoft David", "Microsoft Zira"];
+pub const COLOURS: [&str; 3] = ["Theme colour", "White", "Black"];
+
+// A word list line in rust-dicts.txt, dropped when a dictionary is removed.
+pub fn remove_extra(folder: &str) -> bool {
+    let f = match crate::app::dictpaths::extra_list_path() {
+        Some(f) => f,
+        None => return false,
+    };
+    let t = match std::fs::read_to_string(&f) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let keep: Vec<String> = t.lines().filter(|l| !l.trim().eq_ignore_ascii_case(folder)).map(|l| l.to_string()).collect();
+    if keep.len() == t.lines().count() {
+        return false;
+    }
+    let mut out = String::new();
+    for l in keep {
+        out.push_str(&l);
+        out.push('\n');
+    }
+    let _ = std::fs::write(&f, out);
+    true
+}
+
+pub fn stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (y, m, d) = civil_from_days(secs / 86400);
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+impl App {
+    fn fit(&mut self, p: &mut Painter, s: &str, pt: f32, maxw: i32) -> String {
+        if p.measure_text(s, pt, 400, false).0 <= maxw {
+            return s.to_string();
+        }
+        let mut out = String::new();
+        for ch in s.chars() {
+            let test = format!("{}\u{2026}", out);
+            if p.measure_text(&test, pt, 400, false).0 > maxw {
+                break;
+            }
+            out.push(ch);
+        }
+        out.push('\u{2026}');
+        out
+    }
+
+    fn page_title(&mut self, p: &mut Painter, y: i32, title: &str, sub: &str) -> i32 {
+        let t = &DARK;
+        let (tw, th) = p.measure_text(title, 15.0, 700, false);
+        p.text_at(title, PAD, y, 15.0, 700, false, t.text, false);
+        if !sub.is_empty() {
+            p.text_at(sub, PAD + tw + 12, y + th - 13, 9.5, 400, false, t.dim, false);
+        }
+        y + th + 10
+    }
+
+    fn table(
+        &mut self,
+        p: &mut Painter,
+        w: i32,
+        y0: i32,
+        cols: &[(&str, i32)],
+        rows: &[Vec<String>],
+        sel: Option<usize>,
+    ) -> i32 {
+        let t = &DARK;
+        let mut y = y0;
+        p.fill(RECT { left: 0, top: y, right: w, bottom: y + 22 }, t.card);
+        let mut x = PAD;
+        for (name, cw) in cols.iter() {
+            let (_, hh) = p.measure_text(name, 9.5, 700, false);
+            p.text_at(name, x + 8, y + (22 - hh) / 2, 9.5, 700, false, t.dim, false);
+            x += *cw;
+        }
+        y += 22;
+        for (i, row) in rows.iter().enumerate() {
+            let r = RECT { left: 0, top: y, right: w, bottom: y + 24 };
+            if sel == Some(i) {
+                p.fill(r, t.card);
+            }
+            let mut x = PAD;
+            for (c, cell) in row.iter().enumerate() {
+                let cw = cols.get(c).map(|v| v.1).unwrap_or(120);
+                let (_, hh) = p.measure_text(cell, 10.0, 400, false);
+                let rtl = crate::model::mostly_arabic(cell);
+                let fg = if c == 0 { t.text } else { t.dim };
+                p.text_at(cell, x + 8, y + (24 - hh) / 2, 10.0, 400, false, fg, rtl);
+                x += cw;
+            }
+            p.hline(0, w, y + 23, t.sep);
+            self.page_row.push((i, r));
+            y += 24;
+        }
+        y + 4
+    }
+
+    fn buttons(&mut self, p: &mut Painter, y: i32, items: &[(u16, &str, bool)]) -> i32 {
+        let t = &DARK;
+        let mut x = PAD;
+        for (id, label, on) in items.iter() {
+            let (tw, th) = p.measure_text(label, 10.0, 400, false);
+            let bw = tw + 24;
+            let r = RECT { left: x, top: y, right: x + bw, bottom: y + PBTN_H };
+            p.fill(r, if *on { t.card } else { t.bg });
+            let fg = if *on { t.text } else { t.dim };
+            p.text_at(label, r.left + 12, r.top + (PBTN_H - th) / 2, 10.0, 400, false, fg, false);
+            if *on {
+                self.page_btn.push((*id, r));
+            }
+            x += bw + 6;
+        }
+        y + PBTN_H + 8
+    }
+
+    fn hint(&mut self, p: &mut Painter, w: i32, y: i32, text: &str) -> i32 {
+        let t = &DARK;
+        let run = Run { s: text.to_string(), pt: 9.5, weight: 400, italic: false, color: t.dim };
+        p.para(&run, PAD, y, (w - PAD * 2).max(200), false)
+    }
+
+    fn dict_paths(&self) -> Vec<PathBuf> {
+        self.all_files()
+    }
+
+    fn dict_table(&mut self) {
+        let mut rows = Vec::new();
+        for f in self.all_files() {
+            let name = f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            let mut ext = f.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if ext == "dz" {
+                ext = "dz".to_string();
+            }
+            let kind = match ext.as_str() {
+                "mdx" => "MDict",
+                "dsl" => "Lingvo DSL",
+                "dz" => "Lingvo DSL",
+                "ifo" => "StarDict",
+                "xdxf" => "XDXF",
+                "tsv" => "TSV",
+                "csv" => "CSV",
+                "json" => "JSON",
+                "txt" => "Text",
+                _ => "Other",
+            }
+            .to_string();
+            let size = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+            let human = if size >= 1024 * 1024 {
+                format!("{:.1} MB", size as f64 / 1048576.0)
+            } else {
+                format!("{} KB", (size / 1024).max(1))
+            };
+            let folder = f.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            rows.push((name, kind, human, folder));
+        }
+        self.dict_rows = rows;
+    }
+
+    fn settings_rows(&self) -> Vec<(String, String, Vec<String>)> {
+        let s = &self.settings;
+        let onoff = |b: bool| vec![if b { "On".to_string() } else { "Off".to_string() }];
+        let opts = |list: &[&str]| list.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        vec![
+            ("Hover lookup enabled".to_string(), if s.hover { "On" } else { "Off" }.to_string(), onoff(s.hover)),
+            ("Trigger key".to_string(), TRIGGERS[s.trigger as usize % 4].to_string(), opts(&TRIGGERS)),
+            ("Translate to".to_string(), LANGS[s.lang as usize % 7].to_string(), opts(&LANGS)),
+            ("Hover delay".to_string(), format!("{} ms", s.dwell_ms), opts(&DELAYS)),
+            ("Hover panel".to_string(), PANELS[s.panel as usize % 3].to_string(), opts(&PANELS)),
+            ("Online: translate definitions and examples".to_string(), if s.online_defs { "On" } else { "Off" }.to_string(), onoff(s.online_defs)),
+            ("Pronounce the word when I search".to_string(), if s.pronounce_auto { "On" } else { "Off" }.to_string(), onoff(s.pronounce_auto)),
+            ("Popup font".to_string(), s.popup_font.clone(), opts(&FONTS)),
+            ("Popup text size %".to_string(), format!("{}", s.popup_size), opts(&SIZES)),
+            ("Popup text colour".to_string(), COLOURS[s.popup_color as usize % 3].to_string(), opts(&COLOURS)),
+            ("Compact popup: meaning only".to_string(), if s.compact_popup { "On" } else { "Off" }.to_string(), onoff(s.compact_popup)),
+            ("Compact window (Ctrl+M)".to_string(), if s.compact_window { "On" } else { "Off" }.to_string(), onoff(s.compact_window)),
+            ("Use online sources too (needs internet)".to_string(), if s.use_online { "On" } else { "Off" }.to_string(), onoff(s.use_online)),
+            ("Read words from the screen (OCR)".to_string(), if s.ocr { "On" } else { "Off" }.to_string(), onoff(s.ocr)),
+            ("Start with Windows".to_string(), if s.start_windows { "On" } else { "Off" }.to_string(), onoff(s.start_windows)),
+            ("Theme".to_string(), THEMES[s.theme as usize % 4].to_string(), opts(&THEMES)),
+            ("Voice (Windows)".to_string(), VOICES[s.voice as usize % 3].to_string(), opts(&VOICES)),
+            ("Speech speed".to_string(), format!("{}", s.speech_rate), opts(&["-2", "-1", "0", "1", "2"])),
+            ("Audio folder".to_string(), if s.audio_dir.is_empty() { "(none)".to_string() } else { s.audio_dir.clone() }, Vec::new()),
+            ("External TTS command".to_string(), if s.tts_cmd.is_empty() { "(none)".to_string() } else { s.tts_cmd.clone() }, Vec::new()),
+        ]
+    }
+
+    fn apply_setting(&mut self, i: usize) {
+        let s = &mut self.settings;
+        let cycle = |v: u8, n: usize| -> u8 { ((v as usize + 1) % n) as u8 };
+        match i {
+            0 => s.hover = !s.hover,
+            1 => s.trigger = cycle(s.trigger, 4),
+            2 => s.lang = cycle(s.lang, 7),
+            3 => {
+                let cur = DELAYS.iter().position(|x| x.parse::<i64>().map(|v| v == s.dwell_ms).unwrap_or(false)).unwrap_or(1);
+                let next = (cur + 1) % DELAYS.len();
+                s.dwell_ms = DELAYS[next].parse().unwrap_or(450);
+            }
+            4 => s.panel = cycle(s.panel, 3),
+            5 => s.online_defs = !s.online_defs,
+            6 => s.pronounce_auto = !s.pronounce_auto,
+            7 => {
+                let cur = FONTS.iter().position(|x| *x == s.popup_font).unwrap_or(0);
+                s.popup_font = FONTS[(cur + 1) % FONTS.len()].to_string();
+            }
+            8 => {
+                let cur = SIZES.iter().position(|x| x.parse::<i32>().map(|v| v == s.popup_size).unwrap_or(false)).unwrap_or(1);
+                s.popup_size = SIZES[(cur + 1) % SIZES.len()].parse().unwrap_or(100);
+            }
+            9 => s.popup_color = cycle(s.popup_color, 3),
+            10 => s.compact_popup = !s.compact_popup,
+            11 => s.compact_window = !s.compact_window,
+            12 => s.use_online = !s.use_online,
+            13 => s.ocr = !s.ocr,
+            14 => s.start_windows = !s.start_windows,
+            15 => s.theme = cycle(s.theme, 4),
+            16 => s.voice = cycle(s.voice, 3),
+            17 => {
+                s.speech_rate += 1;
+                if s.speech_rate > 2 {
+                    s.speech_rate = -2;
+                }
+            }
+            18 => {
+                s.audio_dir.clear();
+            }
+            19 => {
+                s.tts_cmd.clear();
+            }
+            _ => {}
+        }
+        self.save_now();
+    }
+
+    fn save_now(&mut self) {
+        self.settings.pins = self.pins.clone();
+        store::save_settings(&self.dir, &self.settings);
+    }
+
+    fn save_current(&mut self) -> bool {
+        let e = match self.entry.clone() {
+            Some(e) => e,
+            None => {
+                self.status = "nothing to save: search a word first".to_string();
+                return false;
+            }
+        };
+        if self.favs.iter().any(|f| f.word.eq_ignore_ascii_case(&e.head)) {
+            self.status = format!("{} is already in the favourites", e.head);
+            return false;
+        }
+        let meaning = e.senses.first().map(|x| x.text.clone()).unwrap_or_default();
+        self.favs.insert(0, Fav { word: e.head.clone(), meaning, saved: stamp() });
+        store::save_favs(&self.dir, &self.favs);
+        self.status = format!("saved {}", e.head);
+        true
+    }
+
+    fn new_question(&mut self) {
+        let mut pool: Vec<(String, String)> = Vec::new();
+        for f in self.favs.iter() {
+            if !f.meaning.is_empty() {
+                pool.push((f.word.clone(), f.meaning.clone()));
+            }
+        }
+        if pool.len() < 4 {
+            let extra: Vec<(String, String)> = match self.idx.as_ref() {
+                Some(idx) => idx
+                    .prefix("", 60)
+                    .into_iter()
+                    .filter_map(|(h, e)| e.senses.first().map(|x| (h, x.text.clone())))
+                    .filter(|(_, t)| !t.is_empty())
+                    .collect(),
+                None => Vec::new(),
+            };
+            for x in extra {
+                if pool.len() >= 24 {
+                    break;
+                }
+                if !pool.iter().any(|y| y.0.eq_ignore_ascii_case(&x.0)) {
+                    pool.push(x);
+                }
+            }
+        }
+        if pool.len() < 4 {
+            self.quiz = Quiz::default();
+            return;
+        }
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(7);
+        let pick = seed % pool.len();
+        let mut others: Vec<usize> = (0..pool.len()).filter(|i| *i != pick).collect();
+        for i in (1..others.len()).rev() {
+            let j = (seed / (i + 3)) % (i + 1);
+            others.swap(i, j);
+        }
+        let mut opts: Vec<String> = vec![cut(&pool[pick].1, 110)];
+        for k in 0..3 {
+            if let Some(ix) = others.get(k) {
+                opts.push(cut(&pool[*ix].1, 110));
+            }
+        }
+        let rot = seed % opts.len();
+        opts.rotate_left(rot);
+        let answer = (opts.len() - rot) % opts.len();
+        let score = self.quiz.score;
+        let asked = self.quiz.asked;
+        self.quiz = Quiz {
+            q: pool[pick].0.clone(),
+            opts,
+            answer,
+            meaning: pool[pick].1.clone(),
+            score,
+            asked,
+            picked: None,
+        };
+    }
+
+    fn paint_pages(&mut self, p: &mut Painter, w: i32, h: i32) {
+        self.page_btn.clear();
+        self.page_row.clear();
+        let t = &DARK;
+        let mut y = self.page_top() + 6;
+        match self.view {
+            View::Dictionaries => {
+                if self.dict_rows.is_empty() {
+                    self.dict_table();
+                }
+                let n = self.idx.as_ref().map(|i| i.n).unwrap_or(0);
+                let sub = format!("{} files, {} entries", self.dict_rows.len(), n);
+                y = self.page_title(p, y, "Dictionaries", &sub);
+                let folder_w = (w - PAD * 2 - 510).max(120);
+                let cols = [("File", 320), ("Type", 100), ("Size", 90), ("Folder", folder_w)];
+                let src = self.dict_rows.clone();
+                let mut rows: Vec<Vec<String>> = Vec::new();
+                for r in src.iter() {
+                    rows.push(vec![
+                        self.fit(p, &r.0, 10.0, 300),
+                        self.fit(p, &r.1, 10.0, 84),
+                        self.fit(p, &r.2, 10.0, 74),
+                        self.fit(p, &r.3, 10.0, folder_w - 16),
+                    ]);
+                }
+                y = self.table(p, w, y, &cols, &rows, self.dict_sel);
+                y += 6;
+                let has_sel = self.dict_sel.is_some();
+                y = self.buttons(
+                    p,
+                    y,
+                    &[
+                        (CMD_PACKS, "Pack manager...", false),
+                        (CMD_ADD_FOLDER, "Choose folder...", true),
+                        (CMD_ADD_FILES, "Add dictionary...", true),
+                        (CMD_REMOVE_DICT, "Remove selected", has_sel),
+                        (CMD_OPEN_DICT_DIR, "Open folder", true),
+                        (CMD_RELOAD_DICTS, "Reload", true),
+                    ],
+                );
+                let hint = "Supported formats: Lingvo DSL (.dsl, .dsl.dz), .tsv, .txt, .csv, .json, StarDict (.ifo with .idx and .dict or .dict.dz), XDXF (.xdxf), MDict (.mdx, including files that only encrypt their index). Babylon .bgl and SQLite are not supported.";
+                y = self.hint(p, w, y, hint);
+                let _ = y;
+                let foot = format!("Data folder: {}", self.dir.to_string_lossy());
+                let f = self.fit(p, &foot, 9.0, w - PAD * 2);
+                p.text_at(&f, PAD, h - 24, 9.0, 400, false, t.dim, false);
+            }
+            View::Settings => {
+                y = self.page_title(p, y, "Settings", "saved to hoverdict.json in the data folder");
+                let rows = self.settings_rows();
+                let label_w = (w - PAD * 2 - 260).max(160);
+                for (i, (label, value, opts)) in rows.iter().enumerate() {
+                    let lab = self.fit(p, label, 10.0, label_w);
+                    p.text_at(&lab, PAD, y + 7, 10.0, 400, false, t.text, false);
+                    let vtxt = if opts.len() > 1 {
+                        format!("{} \u{25be}", value)
+                    } else {
+                        value.clone()
+                    };
+                    let (vw, vh) = p.measure_text(&vtxt, 10.0, 400, false);
+                    let vr = RECT { left: w - PAD - vw.max(96) - 20, top: y + 2, right: w - PAD, bottom: y + 22 };
+                    p.fill(vr, t.card);
+                    p.text_at(&vtxt, vr.left + 10, y + (24 - vh) / 2 - 2, 10.0, 400, false, t.text, false);
+                    p.hline(PAD, w - PAD, y + 23, t.sep);
+                    self.page_row.push((i, RECT { left: 0, top: y, right: w, bottom: y + 24 }));
+                    y += 24;
+                }
+                let foot = format!(
+                    "Data folder: {}    Wiktionary CC BY-SA 4.0, WordNet 3.0, Tatoeba CC BY 2.0 FR, Arabic WordNet CC BY-SA 3.0, CMUdict BSD",
+                    self.dir.to_string_lossy()
+                );
+                let f = self.fit(p, &foot, 9.0, w - PAD * 2);
+                p.text_at(&f, PAD, h - 24, 9.0, 400, false, t.dim, false);
+            }
+            View::Favourites => {
+                let total = self.favs.len();
+                y = self.page_title(p, y, "Favourites", &format!("{} words", total));
+                let list = self.favs.clone();
+                self.fav_rows.clear();
+                let meaning_w = (w - PAD * 2 - 420).max(140);
+                let cols = [("Word", 220), ("Meaning", meaning_w), ("Saved", 120)];
+                let mut rows: Vec<Vec<String>> = Vec::new();
+                for (i, f) in list.iter().enumerate() {
+                    let state = store::saved_state(&f.word);
+                    let ok = match self.fav_filter {
+                        1 => state == "tolearn",
+                        2 => !state.is_empty() && state != "tolearn",
+                        _ => true,
+                    };
+                    if !ok {
+                        continue;
+                    }
+                    rows.push(vec![
+                        self.fit(p, &f.word, 10.0, 200),
+                        self.fit(p, &f.meaning, 10.0, meaning_w - 16),
+                        self.fit(p, &f.saved, 10.0, 104),
+                    ]);
+                    self.fav_rows.push(i);
+                }
+                let sel_row = self.fav_sel.and_then(|s| self.fav_rows.iter().position(|x| *x == s));
+                y = self.table(p, w, y, &cols, &rows, sel_row);
+                y += 6;
+                let fname = ["All words", "To learn", "Known"][self.fav_filter as usize % 3];
+                let has_sel = self.fav_sel.is_some();
+                y = self.buttons(
+                    p,
+                    y,
+                    &[
+                        (CMD_FAV_OPEN, "Open", has_sel),
+                        (CMD_FAV_LOOKUP, "Look up the selected word", has_sel),
+                        (CMD_FAV_DELETE, "Delete", has_sel),
+                        (CMD_FAV_EXPORT, "Export...", false),
+                        (CMD_FAV_FILTER, fname, true),
+                    ],
+                );
+                let _ = y;
+                let foot = format!("Show {} words   saved.tsv in {}", rows.len(), self.dir.to_string_lossy());
+                let f = self.fit(p, &foot, 9.0, w - PAD * 2);
+                p.text_at(&f, PAD, h - 24, 9.0, 400, false, t.dim, false);
+            }
+            View::Quiz => {
+                y = self.page_title(p, y, "Quiz: pick the right meaning", "");
+                let q = self.quiz.clone();
+                if q.opts.is_empty() {
+                    y = self.hint(p, w, y + 8, "Add a few words to the favourites first: the quiz is built from them.");
+                } else {
+                    p.text_at(&q.q, PAD, y + 8, 20.0, 700, false, t.text, false);
+                    y += 48;
+                    for (i, opt) in q.opts.iter().enumerate() {
+                        let r = RECT { left: PAD, top: y, right: w - PAD, bottom: y + 30 };
+                        let good = q.picked.is_some() && i == q.answer;
+                        let chosen = q.picked == Some(i);
+                        if good || chosen {
+                            p.fill(r, t.card);
+                        }
+                        p.hline(PAD, w - PAD, y + 29, t.sep);
+                        let fg = if good { t.accent } else { t.text };
+                        p.text_at(opt, PAD + 12, y + 8, 10.5, 400, false, fg, crate::model::mostly_arabic(opt));
+                        if q.picked.is_none() {
+                            self.page_btn.push((CMD_QUIZ_ANSWER + i as u16, r));
+                        }
+                        y += 32;
+                    }
+                    y += 4;
+                    let line = format!("Score: {} of {}", q.score, q.asked);
+                    p.text_at(&line, PAD, y, 10.5, 700, false, t.dim, false);
+                    y += 24;
+                    y = self.buttons(
+                        p,
+                        y,
+                        &[(CMD_QUIZ_NEXT, "Next question", true), (CMD_SPEAK, "Pronounce the question word", false)],
+                    );
+                    if q.picked.is_some() {
+                        let m = format!("Meaning: {}", q.meaning);
+                        y = self.hint(p, w, y, &m);
+                    }
+                    let _ = y;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn page_row_click(a: &mut App, _hwnd: HWND, i: usize, _w: i32) {
+    match a.view {
+        View::Dictionaries => {
+            a.dict_sel = if a.dict_sel == Some(i) { None } else { Some(i) };
+        }
+        View::Settings => a.apply_setting(i),
+        View::Favourites => {
+            let fi = a.fav_rows.get(i).copied().unwrap_or(i);
+            a.fav_sel = if a.fav_sel == Some(fi) { None } else { Some(fi) };
+        }
+        _ => {}
+    }
+}
+
+fn page_button(a: &mut App, hwnd: HWND, id: u16, w: i32) {
+    if id >= CMD_QUIZ_ANSWER && id < CMD_QUIZ_ANSWER + 4 {
+        let pick = (id - CMD_QUIZ_ANSWER) as usize;
+        if a.quiz.picked.is_none() && pick < a.quiz.opts.len() {
+            a.quiz.picked = Some(pick);
+            a.quiz.asked += 1;
+            if pick == a.quiz.answer {
+                a.quiz.score += 1;
+            }
+        }
+        return;
+    }
+    match id {
+        CMD_QUIZ_NEXT => a.new_question(),
+        CMD_FAV_OPEN | CMD_FAV_LOOKUP => {
+            if let Some(i) = a.fav_sel {
+                if let Some(f) = a.favs.get(i).cloned() {
+                    a.query = f.word.clone();
+                    a.view = View::Search;
+                    unsafe {
+                        let q = crate::ui::wide(&a.query);
+                        SetWindowTextW(a.edit, PCWSTR(q.as_ptr()));
+                        SetFocus(a.edit);
+                    }
+                    a.run_search(w);
+                }
+            }
+        }
+        CMD_FAV_DELETE => {
+            if let Some(i) = a.fav_sel {
+                if i < a.favs.len() {
+                    let gone = a.favs.remove(i);
+                    store::save_favs(&a.dir, &a.favs);
+                    a.fav_sel = None;
+                    a.status = format!("deleted {}", gone.word);
+                }
+            }
+        }
+        CMD_FAV_FILTER => {
+            a.fav_filter = (a.fav_filter + 1) % 3;
+        }
+        _ => do_command(a, hwnd, id, w),
+    }
+}
+
 fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
     match id {
         CMD_NEW_TAB => a.new_tab(w),
@@ -3951,6 +4814,60 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                 MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK);
             }
         }
+        CMD_PAGE_FAV => {
+            a.view = View::Favourites;
+        }
+        CMD_PAGE_QUIZ => {
+            if a.quiz.opts.is_empty() {
+                a.new_question();
+            }
+            a.view = View::Quiz;
+        }
+        CMD_PAGE_DICTS => {
+            a.dict_table();
+            a.view = View::Dictionaries;
+        }
+        CMD_PAGE_SETTINGS => {
+            a.view = View::Settings;
+        }
+        CMD_SAVE_WORD => {
+            a.save_current();
+        }
+        CMD_PIN_FOLDER => {
+            if let Some(folder) = pick_folder(hwnd) {
+                let path = folder.to_string_lossy().to_string();
+                if !a.pins.iter().any(|x| x == &path) {
+                    a.pins.push(path);
+                }
+                a.save_now();
+            }
+        }
+        CMD_PIN_RECENT => {
+            a.status = if a.pins.is_empty() {
+                "Nothing yet".to_string()
+            } else {
+                format!("{} pinned folders on the bar", a.pins.len())
+            };
+        }
+        CMD_REMOVE_DICT => {
+            let sel = a.dict_sel.and_then(|i| a.dict_paths().get(i).cloned());
+            match sel {
+                Some(path) => {
+                    let folder = path.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                    if remove_extra(&folder) {
+                        a.dict_rows.clear();
+                        a.dict_table();
+                        a.status = format!("removed {}", folder);
+                        a.reindex();
+                    } else {
+                        a.status = format!("{} is in a built-in folder: delete the file to remove it", path.to_string_lossy());
+                    }
+                }
+                None => {
+                    a.status = "pick a dictionary row first".to_string();
+                }
+            }
+        }
         _ => {
             a.status = "that part of the program is not built yet".into();
         }
@@ -4012,7 +4929,7 @@ fn build_menu(hwnd: HWND) {
 
 // ---- where dictionaries live, and how he points at them ----
 #[cfg(windows)]
-mod dictpaths {
+pub mod dictpaths {
 use std::path::PathBuf;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
@@ -4043,7 +4960,7 @@ pub fn is_dict_ext(p: &std::path::Path) -> bool {
 
 // The folders he added himself, kept in our own file so the .NET app's settings.json
 // is never rewritten behind its back.
-fn extra_list_path() -> Option<PathBuf> {
+pub fn extra_list_path() -> Option<PathBuf> {
     appdata_dir().map(|a| a.join("HoverDict").join("rust-dicts.txt"))
 }
 
@@ -4454,6 +5371,9 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 a.menu_open = Some(3);
                 render(a, w, h, shot);
                 a.menu_open = None;
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
             }
             "tabs" => {
                 a.query = word.clone();
@@ -4465,6 +5385,49 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 a.query = "car".to_string();
                 a.run_search(w);
                 render(a, w, h, shot);
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
+            }
+            "dictpage" => {
+                a.dict_table();
+                a.view = View::Dictionaries;
+                render(a, w, h, shot);
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
+            }
+            "settings" => {
+                a.view = View::Settings;
+                render(a, w, h, shot);
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
+            }
+            "favs" => {
+                for word in ["car", "carburetor", "harbourlight", "lantern", "quay"] {
+                    a.query = word.to_string();
+                    a.run_search(w);
+                    a.save_current();
+                }
+                a.view = View::Favourites;
+                render(a, w, h, shot);
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
+            }
+            "quiz" => {
+                for word in ["car", "carburetor", "harbourlight", "lantern", "quay"] {
+                    a.query = word.to_string();
+                    a.run_search(w);
+                    a.save_current();
+                }
+                a.view = View::Quiz;
+                a.new_question();
+                render(a, w, h, shot);
+                if let Some(d) = dump {
+                    a.dump(d);
+                }
             }
             "results" | "design" | "pages" | "mdx" => {
                 a.query = word.clone();
