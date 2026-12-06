@@ -159,6 +159,16 @@ pub fn presentation_forms(s: &str) -> usize {
 // What this machine can actually read. A Windows install without the Arabic OCR
 // language pack has no Arabic engine, and every Arabic read comes back empty; saying
 // that once is better than an empty word the reader has to guess about.
+// Whether this Windows install can read Arabic off the screen, in the words a person uses.
+// The hover language is the language he translates into, so it says nothing about this.
+pub fn arabic_plain_words() -> String {
+    if has_language("ar") {
+        "Arabic on screen: yes, this Windows install has the Arabic reader".to_string()
+    } else {
+        "Arabic on screen: no, Windows has no Arabic reader here (add Arabic in Settings, Time and language)".to_string()
+    }
+}
+
 pub fn available_languages() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     unsafe {
