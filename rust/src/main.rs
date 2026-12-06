@@ -3358,11 +3358,13 @@ impl App {
         self.add_dir_chip =
             RECT { left: hr - 92 - 8 - 104 - 8 - 116, top: hy, right: hr - 92 - 8 - 104 - 8, bottom: hy + 26 };
         let hist_label = if self.view == View::History { "Back" } else { "History" };
-        for (r, label) in [
-            (self.hist_chip, hist_label),
-            (self.add_file_chip, "Add files..."),
-            (self.add_dir_chip, "Add folder..."),
-        ] {
+        let on_dicts = self.view == View::Dictionaries;
+        let mut chips: Vec<(RECT, &str)> = vec![(self.hist_chip, hist_label)];
+        if !on_dicts {
+            chips.push((self.add_file_chip, "Add files..."));
+            chips.push((self.add_dir_chip, "Add folder..."));
+        }
+        for (r, label) in chips {
             p.fill(r, t.card);
             let (lw, lh) = p.measure_text(label, 10.5, 400, false);
             p.text_at(label, r.left + ((r.right - r.left) - lw) / 2, r.top + (26 - lh) / 2, 10.5, 400, false, t.text, false);
@@ -4331,14 +4333,15 @@ impl App {
             ("Translate to".to_string(), LANGS[s.lang as usize % 7].to_string(), opts(&LANGS)),
             ("Hover delay".to_string(), format!("{} ms", s.dwell_ms), opts(&DELAYS)),
             ("Hover panel".to_string(), PANELS[s.panel as usize % 3].to_string(), opts(&PANELS)),
-            ("Online: translate definitions and examples".to_string(), if s.online_defs { "On" } else { "Off" }.to_string(), onoff(s.online_defs)),
+            ("Use online sources too (optional extras, needs internet)".to_string(), if s.use_online { "On" } else { "Off" }.to_string(), onoff(s.use_online)),
+            ("Online: also translate definitions and example sentences into the target language".to_string(), if !s.use_online { "needs online sources".to_string() } else if s.online_defs { "On".to_string() } else { "Off".to_string() }, onoff(s.online_defs)),
             ("Pronounce the word when I search".to_string(), if s.pronounce_auto { "On" } else { "Off" }.to_string(), onoff(s.pronounce_auto)),
             ("Popup font".to_string(), s.popup_font.clone(), opts(&FONTS)),
             ("Popup text size %".to_string(), format!("{}", s.popup_size), opts(&SIZES)),
             ("Popup text colour".to_string(), COLOURS[s.popup_color as usize % 3].to_string(), opts(&COLOURS)),
             ("Compact popup: meaning only".to_string(), if s.compact_popup { "On" } else { "Off" }.to_string(), onoff(s.compact_popup)),
             ("Compact window (Ctrl+M)".to_string(), if s.compact_window { "On" } else { "Off" }.to_string(), onoff(s.compact_window)),
-            ("Use online sources too (needs internet)".to_string(), if s.use_online { "On" } else { "Off" }.to_string(), onoff(s.use_online)),
+
             ("Read words from the screen (OCR)".to_string(), if s.ocr { "On" } else { "Off" }.to_string(), onoff(s.ocr)),
             ("Start with Windows".to_string(), if s.start_windows { "On" } else { "Off" }.to_string(), onoff(s.start_windows)),
             ("Theme".to_string(), THEMES[s.theme as usize % 4].to_string(), opts(&THEMES)),
@@ -4362,20 +4365,24 @@ impl App {
                 s.dwell_ms = DELAYS[next].parse().unwrap_or(450);
             }
             4 => s.panel = cycle(s.panel, 3),
-            5 => s.online_defs = !s.online_defs,
-            6 => s.pronounce_auto = !s.pronounce_auto,
-            7 => {
+            5 => s.use_online = !s.use_online,
+            6 => {
+                if s.use_online {
+                    s.online_defs = !s.online_defs;
+                }
+            }
+            7 => s.pronounce_auto = !s.pronounce_auto,
+            8 => {
                 let cur = FONTS.iter().position(|x| *x == s.popup_font).unwrap_or(0);
                 s.popup_font = FONTS[(cur + 1) % FONTS.len()].to_string();
             }
-            8 => {
+            9 => {
                 let cur = SIZES.iter().position(|x| x.parse::<i32>().map(|v| v == s.popup_size).unwrap_or(false)).unwrap_or(1);
                 s.popup_size = SIZES[(cur + 1) % SIZES.len()].parse().unwrap_or(100);
             }
-            9 => s.popup_color = cycle(s.popup_color, 3),
-            10 => s.compact_popup = !s.compact_popup,
-            11 => s.compact_window = !s.compact_window,
-            12 => s.use_online = !s.use_online,
+            10 => s.popup_color = cycle(s.popup_color, 3),
+            11 => s.compact_popup = !s.compact_popup,
+            12 => s.compact_window = !s.compact_window,
             13 => s.ocr = !s.ocr,
             14 => s.start_windows = !s.start_windows,
             15 => s.theme = cycle(s.theme, 4),
@@ -4563,8 +4570,8 @@ impl App {
                 y = self.page_title(p, y, "Favourites", &format!("{} words", total));
                 let list = self.favs.clone();
                 self.fav_rows.clear();
-                let meaning_w = (w - PAD * 2 - 420).max(140);
-                let cols = [("Word", 220), ("Meaning", meaning_w), ("Saved", 120)];
+                let meaning_w = (w - PAD * 2 - 540).max(140);
+                let cols = [("Word", 220), ("Meaning", meaning_w), ("Saved", 110), ("State", 110)];
                 let mut rows: Vec<Vec<String>> = Vec::new();
                 for (i, f) in list.iter().enumerate() {
                     let state = store::saved_state(&f.word);
@@ -4576,10 +4583,18 @@ impl App {
                     if !ok {
                         continue;
                     }
+                    let state_name = match state.as_str() {
+                        "tolearn" => "to learn",
+                        "known" => "known",
+                        "special" => "special",
+                        "" => "saved",
+                        other => other,
+                    };
                     rows.push(vec![
                         self.fit(p, &f.word, 10.0, 200),
                         self.fit(p, &f.meaning, 10.0, meaning_w - 16),
-                        self.fit(p, &f.saved, 10.0, 104),
+                        self.fit(p, &f.saved, 10.0, 96),
+                        self.fit(p, state_name, 10.0, 96),
                     ]);
                     self.fav_rows.push(i);
                 }
@@ -4620,8 +4635,16 @@ impl App {
                             p.fill(r, t.card);
                         }
                         p.hline(PAD, w - PAD, y + 29, t.sep);
-                        let fg = if good { t.accent } else { t.text };
+                        let fg = if good { t.accent } else if chosen { t.dim } else { t.text };
                         p.text_at(opt, PAD + 12, y + 8, 10.5, 400, false, fg, crate::model::mostly_arabic(opt));
+                        if q.picked.is_some() {
+                            let mark = if good { "\u{2713} right" } else if chosen { "\u{2717} wrong" } else { "" };
+                            if !mark.is_empty() {
+                                let (mw, mh) = p.measure_text(mark, 10.0, 700, false);
+                                let mg = if good { t.accent } else { t.dim };
+                                p.text_at(mark, w - PAD - mw - 6, y + (30 - mh) / 2, 10.0, 700, false, mg, false);
+                            }
+                        }
                         if q.picked.is_none() {
                             self.page_btn.push((CMD_QUIZ_ANSWER + i as u16, r));
                         }
@@ -5435,6 +5458,11 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                 }
                 a.view = View::Quiz;
                 a.new_question();
+                for k in 0..3 {
+                    a.note(&format!("quiz {}: answer at position {} of 4", k + 1, a.quiz.answer + 1));
+                    a.new_question();
+                }
+                a.new_question();
                 render(a, w, h, shot);
                 if let Some(d) = dump {
                     a.dump(d);
@@ -5524,7 +5552,20 @@ pub fn dict_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
         collect(d, &mut out, 0);
     }
     out.sort();
-    out
+    // The same file reached through two folders is one dictionary: key on the resolved path.
+    let mut seen: Vec<String> = Vec::new();
+    let mut uniq: Vec<PathBuf> = Vec::new();
+    for p in out {
+        let key = std::fs::canonicalize(&p)
+            .map(|c| c.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|_| p.to_string_lossy().to_lowercase());
+        if seen.iter().any(|k| k == &key) {
+            continue;
+        }
+        seen.push(key);
+        uniq.push(p);
+    }
+    uniq
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
