@@ -8286,24 +8286,32 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
-    // 15: a drop of a real-sized dictionary never stops the window answering. The fixture is
-    // 60,000 entries, because a 1 KB file never showed what a real dictionary does.
+    // 15: dropping a FOLDER of real-sized dictionaries never stops the window answering. The
+    // fixtures are 60,000 entries each, because a 1 KB file never showed what a real one does.
     {
-        let big = out.join("fixture-60k.tsv");
-        let mut txt = String::with_capacity(3_000_000);
-        for k in 0..60000 {
-            txt.push_str(&format!("word{:05}\tmeaning number {}\t\u{645}\u{639}\u{646}\u{649} {}\n", k, k, k));
+        let folder = out.join("fixture-folder");
+        let _ = std::fs::create_dir_all(&folder);
+        let mut wrote_all = true;
+        let mut bytes = 0u64;
+        for f in 0..4 {
+            let mut txt = String::with_capacity(3_000_000);
+            for k in 0..60000 {
+                txt.push_str(&format!("d{}w{:05}\tmeaning {} {}\t\u{645}\u{639}\u{646}\u{649} {}\n", f, k, f, k, k));
+            }
+            let p = folder.join(format!("fixture-{}.tsv", f));
+            if std::fs::write(&p, txt.as_bytes()).is_err() {
+                wrote_all = false;
+            }
+            bytes += std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
         }
-        let wrote = std::fs::write(&big, txt.as_bytes()).is_ok();
-        let size = std::fs::metadata(&big).map(|m| m.len()).unwrap_or(0);
-        let dropped = synth_drop(hwnd, &[big.to_string_lossy().to_string()]);
-        // Every 100 ms the window has to answer a message. A drop that parses on the message
-        // loop shows up here as a message that never comes back.
+        let dropped = synth_drop(hwnd, &[folder.to_string_lossy().to_string()]);
+        // Every 100 ms the window has to answer a message, from the drop until the index lands.
         let mut worst = 0u128;
         let mut missed = 0;
         let mut beats = 0;
+        let mut seen_building = false;
         let t0 = std::time::Instant::now();
-        while t0.elapsed().as_millis() < 25000 {
+        while t0.elapsed().as_millis() < 90000 {
             let s = std::time::Instant::now();
             let r = unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 150, None) };
             let ms = s.elapsed().as_millis();
@@ -8315,17 +8323,26 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             }
             beats += 1;
             pump();
+            let building = unsafe { app() }.building;
+            if building {
+                seen_building = true;
+            }
             std::thread::sleep(std::time::Duration::from_millis(100));
-            if beats > 2 && !unsafe { app() }.building {
+            if seen_building && !building && beats > 3 {
+                break;
+            }
+            if !seen_building && beats > 30 {
                 break;
             }
         }
-        // The index has to land: a word from the dropped file has to answer.
+        // The index has to land: a word from one of the dropped files has to answer.
         let mut landed = false;
         let mut head = String::new();
-        for _ in 0..200 {
+        let mut waited = 0u128;
+        while waited < 60000 {
             pump();
             std::thread::sleep(std::time::Duration::from_millis(100));
+            waited += 100;
             if unsafe { app() }.building {
                 continue;
             }
@@ -8334,28 +8351,21 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             unsafe {
                 let _ = GetClientRect(hwnd, &mut rc);
             }
-            a.query = "word59999".to_string();
+            a.query = "d3w59999".to_string();
             a.run_search(rc.right);
             head = a.entry.as_ref().map(|e| e.head.clone()).unwrap_or_default();
-            if head.eq_ignore_ascii_case("word59999") {
+            if head.eq_ignore_ascii_case("d3w59999") {
                 landed = true;
                 break;
             }
-            if t0.elapsed().as_millis() > 60000 {
-                break;
-            }
         }
-        let (index_open, count) = {
-            let a = unsafe { app() };
-            (a.idx.is_some(), a.count_line.clone())
-        };
         lines.push(format!(
-            "15 drop: fixture {} bytes 60000 entries wrote {}, dropped {}, beats {} worst answer {} ms missed {}, index open {}, count {:?}, word59999 -> {:?}",
-            size, wrote, dropped, beats, worst, missed, index_open, count, head
+            "15 drop: folder of 4 fixtures {} bytes wrote {}, dropped {}, build seen {}, beats {} worst answer {} ms missed {}, d3w59999 -> {:?}",
+            bytes, wrote_all, dropped, seen_building, beats, worst, missed, head
         ));
-        if !wrote || !dropped || missed > 0 || worst > 900 || !landed {
+        if !wrote_all || !dropped || missed > 0 || worst > 900 || !landed {
             fails += 1;
-            lines.push("   FAIL a dropped dictionary stopped the window or never landed".into());
+            lines.push("   FAIL a dropped folder stopped the window or never landed".into());
         }
     }
 
