@@ -2325,6 +2325,8 @@ class MainWindow : Form
             return;
         }
         int my = ++gen;
+        // How much of the wait is the keystroke coalescing timer and how much is our own work.
+        Diag.Step("perf: search '" + w + "' started " + (Environment.TickCount64 - keystrokeAt) + " ms after the keystroke");
         SearchDone = false;
         UpdateSug(w);
         view.Zoom = S.Zoom;
