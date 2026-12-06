@@ -3271,7 +3271,14 @@ impl App {
     // Every file the index is built from: the folders above, the loose dictionary files
     // the .NET app reads straight out of the Downloads folder, and anything he added by hand.
     fn all_files(&self) -> Vec<PathBuf> {
-        let mut files = dict_files(&self.dict_dirs());
+        App::discover_files(&self.dict_dirs())
+    }
+
+    // Every dictionary file the app would read: the folders it knows, his Downloads, and what
+    // he added by hand. It is a disk walk, so it runs on the build worker, never on the message
+    // loop - a folder full of dictionaries froze the window while it was walked.
+    fn discover_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+        let mut files = dict_files(dirs);
         if let Some(profile) = profile_dir() {
             let dl = profile.join("Downloads");
             if let Ok(rd) = std::fs::read_dir(&dl) {
@@ -3295,17 +3302,18 @@ impl App {
 
     // Build again from every file found now, off the message loop, and redraw when it lands.
     fn reindex(&mut self) {
-        let files = self.all_files();
-        if files.is_empty() {
-            self.status = "no dictionaries found yet - use Add files or Add folder".into();
-            self.start_scan();
-            return;
-        }
+        // The walk over his folders is disk work as much as the parse is, so both go to the
+        // worker together and the window keeps painting and answering keys while they run.
         self.building = true;
-        self.status = format!("reading {} dictionary files...", files.len());
+        self.status = "looking through your folders for dictionaries...".into();
+        let dirs = self.dict_dirs();
         let out = self.index_path();
         let h = self.hwnd.0 as usize;
         std::thread::spawn(move || {
+            let files = App::discover_files(&dirs);
+            if let Ok(mut g) = crate::FILES.lock() {
+                *g = files.clone();
+            }
             let t0 = std::time::Instant::now();
             let r = build_index(&files, &out);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -5478,7 +5486,17 @@ impl App {
 
     fn dict_table(&mut self) {
         let mut rows = Vec::new();
-        for f in self.all_files() {
+        // The worker already walked the folders; walking them again here would put that disk
+        // work back on the message loop.
+        let list = {
+            let cached = crate::FILES.lock().map(|g| g.clone()).unwrap_or_default();
+            if cached.is_empty() {
+                self.all_files()
+            } else {
+                cached
+            }
+        };
+        for f in list {
             let name = f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
             let mut ext = f.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
             if ext == "dz" {
@@ -9053,6 +9071,8 @@ pub struct BuildReport {
 
 // The last build's per-file results, so the Dictionaries page can say what each file gave.
 pub static FILEINFO: std::sync::Mutex<Vec<(String, usize, String)>> = std::sync::Mutex::new(Vec::new());
+// The files the last walk found, so the page can list them without walking again.
+pub static FILES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 pub fn build_index(files: &[PathBuf], out: &Path) -> BuildReport {
     let t0 = Instant::now();
