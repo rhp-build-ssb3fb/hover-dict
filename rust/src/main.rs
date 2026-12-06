@@ -3689,6 +3689,15 @@ impl App {
         let t_lookup = t_mark.elapsed().as_secs_f64() * 1000.0;
         t_mark = std::time::Instant::now();
         self.popup_page = ui::page(&entry, 3, &DARK);
+        // One zoom value for the whole program: the card follows it like the page does.
+        let pz = self.settings.zoom;
+        if (pz - 1.0).abs() > 0.001 {
+            for item in self.popup_page.iter_mut() {
+                for r in item.runs.iter_mut() {
+                    r.pt *= pz;
+                }
+            }
+        }
         let t_page = t_mark.elapsed().as_secs_f64() * 1000.0;
         t_mark = std::time::Instant::now();
         let col = self.popup_w - 24;
@@ -3936,6 +3945,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let x = (lp.0 & 0xFFFF) as i16 as i32;
             let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
             let a = app();
+            if a.show_popup && a.settings.panel != 2 {
+                ShowWindow(a.popup, SW_HIDE);
+                a.show_popup = false;
+                a.last_hover.clear();
+            }
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let w = rc.right;
@@ -5877,6 +5891,26 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                     g.ms_grab, g.ms_prep, g.ms_ocr, g.text
                 ));
                 a.note(&format!("hoverocr: panel mode {} of 3 (auto, click, pin)", a.settings.panel));
+            }
+            "hovermode" => {
+                let mode: usize = std::env::var("HOVERDICT_PANEL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                a.settings.panel = mode as u8;
+                a.query = word.clone();
+                a.run_search(w);
+                a.build_popup(&word);
+                a.popup_rect = RECT { left: 470, top: 300, right: 470 + a.popup_w, bottom: 300 + a.popup_h };
+                a.show_popup = true;
+                a.status = match mode {
+                    1 => "panel: click - stays until a click elsewhere".to_string(),
+                    2 => "panel: pin - stays until Esc".to_string(),
+                    _ => "panel: auto - hides when the mouse moves away".to_string(),
+                };
+                a.note(&format!(
+                    "hovermode {}: popup {}x{}, {}",
+                    mode, a.popup_w, a.popup_h, a.status
+                ));
+                render(a, w, h, shot);
+                a.show_popup = false;
             }
             "startup" => {
                 a.query = word.clone();
