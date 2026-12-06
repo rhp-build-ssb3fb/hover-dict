@@ -96,6 +96,19 @@ jobs:
             "phase hovermode$m exit=$($p.ExitCode)"
           }
 
+      - name: Self test, as a user would run it
+        shell: pwsh
+        run: |
+          $exe = "target\x86_64-pc-windows-gnu\release\HoverDict.exe"
+          $out = "$PWD\shots\selftest"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", $out) -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); "selftest TIMED OUT" }
+          "selftest exit=$($p.ExitCode)"
+          if (Test-Path "$out\selftest.txt") { Get-Content "$out\selftest.txt" }
+          Copy-Item "$out\*" "$PWD\shots\" -Force
+          exit $p.ExitCode
+
       - name: Timing, keystroke to first result
         shell: pwsh
         run: |
@@ -166,6 +179,8 @@ jobs:
           path: |
             shots/rust-*.png
             shots/rust-*.txt
+            shots/selftest-*.png
+            shots/selftest.txt
             shots/rust-*.err.txt
             shots/rust-*.out.txt
           if-no-files-found: warn
@@ -178,7 +193,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view rust >/dev/null 2>&1 || gh release create rust --title "Rust build" --notes "The Rust version of the dictionary: automatic screenshots and timings from the latest build. The exe is the portable one, no runtime needed."
-          for f in shots/rust-*.png shots/rust-*.txt; do if [ -e "$f" ]; then gh release upload rust "$f" --clobber; fi; done
+          for f in shots/rust-*.png shots/rust-*.txt shots/selftest-*.png shots/selftest.txt; do if [ -e "$f" ]; then gh release upload rust "$f" --clobber; fi; done
           cp rust/target/release/HoverDict.exe HoverDict-rust.exe
           gh release upload rust HoverDict-rust.exe --clobber
           echo published
