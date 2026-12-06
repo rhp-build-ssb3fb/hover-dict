@@ -41,6 +41,7 @@ jobs:
       - name: Dictionaries in the Downloads folder
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
           New-Item -ItemType Directory -Force run-dl | Out-Null
           Copy-Item rust\target\release\HoverDict.exe run-dl\HoverDict.exe
           $dl = Join-Path $env:USERPROFILE "Downloads"
