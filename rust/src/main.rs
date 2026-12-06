@@ -9083,6 +9083,22 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
         // added by hand.
         let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
         if matches!(ext.as_str(), "mdx" | "dsl" | "dz" | "xdxf" | "ifo" | "dict" | "tsv") {
+            // The app's own lists live in the data folder and are tab separated, so they look
+            // like dictionaries to the walk. They are history and saved words, not sources:
+            // read as dictionaries they turn into senses such as a bare lookup count or a
+            // sense with the saved date glued on the end.
+            let name = p.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let own = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.to_path_buf()));
+            let parent = p.parent().map(|d| d.to_path_buf());
+            let in_data_folder = match (&parent, &own) {
+                (Some(par), Some(o)) => par == o || par.join("hoverdict.json").exists(),
+                _ => false,
+            };
+            if in_data_folder && (name == "saved.tsv" || name == "history.tsv") {
+                continue;
+            }
             out.push(p);
         }
     }
