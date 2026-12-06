@@ -160,8 +160,12 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32) -
         let r: Result<_> = unsafe { e.RecognizeAsync(&bmp).and_then(|op| op.get()) };
         match r {
             Ok(res) => {
+                // Words carry their own rectangles, so the word under the pointer can be
+                // picked out. A line is only ever a fallback for the log.
+                let mut inside: Option<(f64, String)> = None;
+                let mut band: Option<(f64, String)> = None;
+                let mut near: Option<(f64, String)> = None;
                 let mut lines: Vec<String> = Vec::new();
-                let mut hit = String::new();
                 unsafe {
                     if let Ok(ls) = res.Lines() {
                         for i in 0..ls.Size().unwrap_or(0) {
@@ -171,17 +175,30 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32) -
                                     for k in 0..ws.Size().unwrap_or(0) {
                                         if let Ok(w) = ws.GetAt(k) {
                                             let text = w.Text().map(|t| t.to_string()).unwrap_or_default();
-                                            if let Ok(rect) = w.BoundingRect() {
-                                                let cx = ox + rect.X as i32 + rect.Width as i32 / 2;
-                                                let cy = oy + rect.Y as i32 + rect.Height as i32 / 2;
-                                                let inside = (cx - px).abs() <= (rect.Width as i32 / 2 + 6)
-                                                    && (cy - py).abs() <= (rect.Height as i32 / 2 + 8);
-                                                if inside && hit.is_empty() {
-                                                    hit = text.clone();
-                                                }
+                                            if text.trim().is_empty() {
+                                                continue;
                                             }
-                                            if !text.is_empty() {
-                                                lw.push(text);
+                                            lw.push(text.clone());
+                                            if let Ok(rect) = w.BoundingRect() {
+                                                let x0 = ox + rect.X as i32;
+                                                let y0 = oy + rect.Y as i32;
+                                                let x1 = x0 + rect.Width as i32;
+                                                let y1 = y0 + rect.Height as i32;
+                                                let cx = (x0 + x1) / 2;
+                                                let cy = (y0 + y1) / 2;
+                                                let d = (((cx - px) as f64).powi(2) + ((cy - py) as f64).powi(2)).sqrt();
+                                                if px >= x0 - 2 && px <= x1 + 2 && py >= y0 - 2 && py <= y1 + 2 {
+                                                    if inside.as_ref().map(|b| d < b.0).unwrap_or(true) {
+                                                        inside = Some((d, text.clone()));
+                                                    }
+                                                } else if py >= y0 - 4 && py <= y1 + 4 {
+                                                    if band.as_ref().map(|b| d < b.0).unwrap_or(true) {
+                                                        band = Some((d, text.clone()));
+                                                    }
+                                                }
+                                                if near.as_ref().map(|b| d < b.0).unwrap_or(true) {
+                                                    near = Some((d, text.clone()));
+                                                }
                                             }
                                         }
                                     }
@@ -199,8 +216,12 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32) -
                     lines.len(),
                     t0.elapsed().as_secs_f64() * 1000.0
                 ));
-                if !hit.trim().is_empty() {
-                    return (hit.trim().to_string(), log, t0.elapsed().as_secs_f64() * 1000.0);
+                let pick = inside.or(band).or(near);
+                if let Some((_, w)) = pick {
+                    let w = w.trim().trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'').to_string();
+                    if !w.is_empty() {
+                        return (w, log, t0.elapsed().as_secs_f64() * 1000.0);
+                    }
                 }
                 if let Ok(all) = res.Text() {
                     let t = all.to_string();
