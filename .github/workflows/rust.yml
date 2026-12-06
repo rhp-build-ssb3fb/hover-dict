@@ -54,6 +54,8 @@ jobs:
           Shot "narrow"    "$PWD\shots\rust-narrow.png"    "$PWD\shots\rust-narrow.txt"
           Shot "popup"     "$PWD\shots\rust-popup.png"     "$PWD\shots\rust-popup.txt"
           Shot "hoverlive" "$PWD\shots\rust-hover.png"     "$PWD\shots\rust-hover.txt"
+          Shot "hoverlive" "$PWD\shots\rust-hover2.png"    "$PWD\shots\rust-hover2.txt"
+          Shot "hoverlive" "$PWD\shots\rust-hover3.png"    "$PWD\shots\rust-hover3.txt"
           Shot "history"   "$PWD\shots\rust-history.png"   "$PWD\shots\rust-history.txt"
 
       - name: Timing, keystroke to first result
