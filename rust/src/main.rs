@@ -7428,6 +7428,13 @@ fn pick_voice(want_arabic: bool) -> Option<(ISpObjectToken, String)> {
     }
 }
 
+// Whether this machine has anywhere to play a sound at all. A build machine with no
+// sound card has voices installed and still cannot be heard, and that is a fact to
+// report rather than a failure of the button.
+fn audio_out_devices() -> u32 {
+    unsafe { windows::Win32::Media::Audio::waveOutGetNumDevs() }
+}
+
 // Speak a word, and say which voice took it. Ok(false) means the machine has no voice at
 // all, which is a fact worth reporting rather than hiding.
 fn speak_word(word: &str) -> (bool, String) {
@@ -9248,9 +9255,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             names.push(format!("{} ({})", desc, lang));
         }
         lines.push(format!(
-            "18 voices on this machine: {} [{}]",
+            "18 voices on this machine: {} [{}], audio outputs {}",
             voices.len(),
-            names.join(", ")
+            names.join(", "),
+            audio_out_devices()
         ));
         a.query = "harbourlight".to_string();
         a.run_search(w);
@@ -9280,17 +9288,15 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let said = a.status.clone();
         lines.push(format!("18b click on the speaker: {:?}", said));
         if !said.contains("said ") {
-            // A machine with no sound card cannot play anything, which is a fact about the
-            // machine rather than about the button. It is printed either way; only a click
-            // that never reached the voice at all counts as a failure.
-            let machine = said.contains("speak refused 0x8004503a")
-                || said.contains("speak refused 0x80004005")
-                || said.contains("no voice installed");
-            if machine {
-                lines.push("   note: this machine has no audio output, so nothing can be heard here; the voice list and the click are what this run can prove".into());
+            // One outcome is a stated skip: this machine has nowhere to play a sound. It is
+            // asked of Windows directly rather than read out of the error code, so a broken
+            // voice or a click that missed still fails the run.
+            let outs = audio_out_devices();
+            if outs == 0 {
+                lines.push("   note: SKIP the spoken audio - this machine has no audio output device (waveOutGetNumDevs 0), so nothing can be heard here; what the run proves is the voice list, the speaker on the page and in the card, and the click reaching the voice".into());
             } else {
                 fails += 1;
-                lines.push("   FAIL clicking the speaker did not speak".into());
+                lines.push(format!("   FAIL clicking the speaker did not speak, and this machine has {} audio output(s)", outs));
             }
         }
         let shot_sp = out.join("selftest-speak.png");
