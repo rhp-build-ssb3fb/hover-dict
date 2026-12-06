@@ -3718,8 +3718,14 @@ impl App {
             }
         }
         if !narrow {
+            // The count belongs to what is in the box. An empty box says nothing, whatever
+            // the last search left behind.
             let (_, ch) = p.measure_text("Ag", 9.5, 400, false);
-            let c = self.count_line.clone();
+            let c = if self.query.trim().is_empty() || self.view != View::Search {
+                String::new()
+            } else {
+                self.count_line.clone()
+            };
             p.text_at(&c, field.right + 10, field.top + (36 - ch) / 2, 9.5, 400, false, t.dim, false);
         }
         let bx = w - PAD - 92;
@@ -5787,6 +5793,9 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
         }
         CMD_CLEAR_BOX => {
             a.query.clear();
+            a.count_line.clear();
+            a.hits.clear();
+            a.entry = None;
             unsafe {
                 SetWindowTextW(a.edit, w!(""));
             }
@@ -6954,6 +6963,29 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     }
     let shot = out.join("selftest-search.png");
     lines.push(format!("   picture {} {}", shot.display(), shot_window(hwnd, &shot)));
+
+    // 2b: an empty box never claims matches, whichever way it was emptied.
+    {
+        let before = a.count_line.clone();
+        do_command(a, hwnd, CMD_CLEAR_BOX, w);
+        let after = a.count_line.clone();
+        let q = a.query.clone();
+        lines.push(format!(
+            "2b empty box: count was {:?}, after clearing {:?}, box {:?}",
+            before, after, q
+        ));
+        if !after.is_empty() || !q.trim().is_empty() {
+            fails += 1;
+            lines.push("   FAIL the empty box still claimed matches".into());
+        }
+        // Put the search back, so the steps after this one start where they expect.
+        a.query = "car".into();
+        unsafe {
+            let qq = crate::ui::wide(&a.query);
+            SetWindowTextW(a.edit, PCWSTR(qq.as_ptr()));
+        }
+        a.run_search(w);
+    }
 
     // 3: every page
     let mut page_report: Vec<String> = Vec::new();
