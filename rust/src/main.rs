@@ -9077,9 +9077,12 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: u32) {
             collect(&p, out, depth + 1);
             continue;
         }
-        // Every format this build reads, not just .mdx: a folder of .dsl or .tsv dictionaries
-        // was walked and every file in it skipped.
-        if crate::app::dictpaths::is_dict_ext(&p) {
+        // A dictionary by its extension, not just .mdx: a folder of .dsl or .tsv dictionaries
+        // was walked and every file in it skipped. A .txt, .csv or .json lying in a folder is
+        // somebody's notes, so those stay out of the walk and are read only when dropped or
+        // added by hand.
+        let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "mdx" | "dsl" | "dz" | "xdxf" | "ifo" | "dict" | "tsv") {
             out.push(p);
         }
     }
