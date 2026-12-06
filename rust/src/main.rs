@@ -9235,6 +9235,14 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             fails += 1;
             lines.push("   FAIL hovering a word inside the page did not look that word up".into());
         }
+        // The card is its own topmost window and it hides itself a moment after the pointer
+        // settles, so it is photographed now, while it is up, rather than after the repeat.
+        {
+            let shot_in = out.join("selftest-hover-inside.png");
+            let _ = shot_window(hwnd, &shot_in);
+            let card = out.join("selftest-hover-card.png");
+            let _ = shot_window_raw(a.popup, &card);
+        }
         let (again, _, again_word) = hover_inside(at, 1200);
         lines.push(format!(
             "17b hover inside again: popup {}, word {:?} (the same answer, not a loop)",
@@ -9243,27 +9251,6 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         if !again_word.is_empty() && !again_word.eq_ignore_ascii_case(&want) {
             fails += 1;
             lines.push("   FAIL the in-app hover changed its mind on a second pass".into());
-        }
-        // The card is its own topmost window, so a capture of the page alone left it out and
-        // the picture showed a hover with nothing hovering. This takes the screen where the
-        // window and the card both are, which is what a person sees.
-        let shot_in = out.join("selftest-hover-inside.png");
-        {
-            let mut wr = RECT::default();
-            let mut pr = RECT::default();
-            unsafe {
-                let _ = GetWindowRect(hwnd, &mut wr);
-                let _ = GetWindowRect(a.popup, &mut pr);
-            }
-            let u = RECT {
-                left: wr.left.min(pr.left),
-                top: wr.top.min(pr.top),
-                right: wr.right.max(pr.right),
-                bottom: wr.bottom.max(pr.bottom),
-            };
-            if !shot_screen(u, &shot_in) {
-                let _ = shot_window(hwnd, &shot_in);
-            }
         }
         a.query = "car".to_string();
         a.run_search(w);
@@ -9389,6 +9376,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "selftest-hover-inside.png",
             "selftest-icon.png",
             "selftest-speak.png",
+            "selftest-hover-card.png",
         ] {
             let p = out.join(name);
             if let Ok(bytes) = std::fs::read(&p) {
