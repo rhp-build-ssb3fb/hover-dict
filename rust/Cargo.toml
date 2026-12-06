@@ -7,6 +7,9 @@ edition = "2021"
 name = "HoverDict"
 path = "src/main.rs"
 
+[build-dependencies]
+winresource = "0.1"
+
 [dependencies]
 miniz_oxide = "0.8"
 memmap2 = "0.9"
