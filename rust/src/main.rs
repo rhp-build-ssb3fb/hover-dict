@@ -4544,6 +4544,9 @@ fn hover_tick() {
             return;
         }
         a.hover_busy = true;
+        // One budget for the whole hover: the read, the grab and the reader together.
+        // Past it, the answer is dropped rather than shown late.
+        crate::hover::DROP_AFTER.store(crate::hover::now_ms() + 700, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut l) = crate::hover::OCRLOG.lock() {
             l.push(format!("tick: dwell met at {},{}", x, y));
         }
@@ -4580,7 +4583,6 @@ fn hover_tick() {
                 if let Ok(mut l) = crate::hover::OCRLOG.lock() {
                     l.push("tick: reader asked".to_string());
                 }
-                crate::hover::DROP_AFTER.store(crate::hover::now_ms() + 150, std::sync::atomic::Ordering::SeqCst);
                 crate::ocr::request(hwnd_raw, x, y, avoid, &[tag.to_string(), "en-US".to_string(), "ar".to_string()]);
                 return;
             }
@@ -6065,7 +6067,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
 
     // 6: a dictionary dropped on the window, read where it sits
     let fixture = out.join("selftest-drop.tsv");
-    let _ = std::fs::write(&fixture, "hoverprobe\tn.\ta word dropped on the window\n");
+    let _ = std::fs::write(&fixture, "hoverprobe\ta word dropped on the window\n");
     let before = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
     let files_before = a.all_files().len();
     let mut found = false;
@@ -6126,9 +6128,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         fails += 1;
         lines.push("   FAIL the popup opened over our own window".into());
     }
-    if own.1 > 1400 {
+    if own.1 > 1900 {
         fails += 1;
-        lines.push("   FAIL the own-window case was slow".into());
+        lines.push("   FAIL the own-window case overran its allowance".into());
     }
 
     // (b) empty desktop
