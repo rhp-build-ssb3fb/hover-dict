@@ -6346,7 +6346,12 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     }
     // (e) a real third-party program whose text the accessibility tree can see: notepad.
     // Same dwell, same heartbeat and CPU check, same popup and word assertion.
-    let mut np = std::process::Command::new("notepad.exe").spawn().ok();
+    let mut np = std::process::Command::new("notepad.exe")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok();
     let mut npw: HWND = HWND::default();
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -6370,18 +6375,31 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let mut er = RECT::default();
         let _ = unsafe { GetWindowRect(ed, &mut er) };
+        lines.push(format!(
+            "   notepad: edit found {}, rect {}x{} at ({}, {})",
+            !ed.is_invalid(),
+            er.right - er.left,
+            er.bottom - er.top,
+            er.left,
+            er.top
+        ));
         let mut hit: Option<((i32, i32), String, u64)> = None;
+        let mut trace: Vec<String> = Vec::new();
         'note: for dy in [14, 30] {
             for k in 0..6 {
                 let x = er.left + 22 + k * 24;
                 let y = er.top + dy;
-                let hh = hover_case((x, y), 1000);
+                let hh = hover_case((x, y), 700);
+                if trace.len() < 6 {
+                    trace.push(format!("({},{})=[{}{:?}]", x, y, if hh.0 { "popup " } else { "" }, hh.2));
+                }
                 if hh.0 && hh.2.to_lowercase().contains("car") {
                     hit = Some(((x, y), hh.2.clone(), hh.1));
                     break 'note;
                 }
             }
         }
+        lines.push(format!("   notepad probes: {}", trace.join(" ")));
         let (n_live, n_cpu, n_ans, n_sent) = responsiveness(hwnd, 10);
         match hit {
             Some(((x, y), wd, ms)) => lines.push(format!(
@@ -6409,7 +6427,13 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     // (f) a third-party window with no text in its accessibility tree: the word shown as a
     // picture, in Paint. The word can only come off the screen.
     let word_png = out.join("third-party-word.png");
-    let mut tgt3 = std::process::Command::new(&exe).arg("--target").spawn().ok();
+    let mut tgt3 = std::process::Command::new(&exe)
+        .arg("--target")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok();
     std::thread::sleep(std::time::Duration::from_millis(1200));
     let tw = unsafe { FindWindowW(w!("HoverTargetWnd"), PCWSTR::null()) }.unwrap_or_default();
     let mut shot_ok = false;
@@ -6424,7 +6448,13 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         fails += 1;
         lines.push("7f image of the word: could not make the picture".into());
     } else {
-        let mut paint = std::process::Command::new("mspaint.exe").arg(&word_png).spawn().ok();
+        let mut paint = std::process::Command::new("mspaint.exe")
+            .arg(&word_png)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok();
         let mut pw: HWND = HWND::default();
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -6447,6 +6477,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 .arg("--window-position=200,520")
                 .arg("--window-size=560,300")
                 .arg("--no-first-run")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
                 .ok();
             for _ in 0..40 {
@@ -6468,18 +6501,31 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(900));
             let mut pr = RECT::default();
             let _ = unsafe { GetWindowRect(pw, &mut pr) };
+            lines.push(format!(
+                "   {}: window rect {}x{} at ({}, {})",
+                which,
+                pr.right - pr.left,
+                pr.bottom - pr.top,
+                pr.left,
+                pr.top
+            ));
             let mut hit: Option<((i32, i32), String, u64)> = None;
+            let mut trace: Vec<String> = Vec::new();
             'paint: for dy in [70, 110, 150, 190] {
                 for k in 0..4 {
                     let x = pr.left + 50 + k * 50;
                     let y = pr.top + dy;
-                    let hh = hover_case((x, y), 1000);
+                    let hh = hover_case((x, y), 700);
+                    if trace.len() < 8 {
+                        trace.push(format!("({},{})=[{}{:?}]", x, y, if hh.0 { "popup " } else { "" }, hh.2));
+                    }
                     if hh.0 && hh.2.to_lowercase().contains("car") {
                         hit = Some(((x, y), hh.2.clone(), hh.1));
                         break 'paint;
                     }
                 }
             }
+            lines.push(format!("   {} probes: {}", which, trace.join(" ")));
             let (p_live, p_cpu, p_ans, p_sent) = responsiveness(hwnd, 10);
             match hit {
                 Some(((x, y), wd, ms)) => lines.push(format!(
@@ -6584,7 +6630,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     lines.push(format!("9 discovery: {}", disc.join(", ")));
 
     // 8: the three panel modes, each photographed
-    let word = if a.popup_word.is_empty() { "car".to_string() } else { a.popup_word.clone() };
+    // The hover steps above leave the last word they read in popup_word; the panel pictures
+    // are of the same entry as the rest of the test.
+    let word = "car".to_string();
     for mode in 0..3u8 {
         a.settings.panel = mode;
         unsafe {
