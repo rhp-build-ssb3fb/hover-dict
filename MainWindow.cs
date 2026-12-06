@@ -1183,7 +1183,10 @@ class MainWindow : Form
     readonly System.Windows.Forms.Timer liveT = new System.Windows.Forms.Timer { Interval = 220 };
     // 220 ms of dead time before anything appears is the pause he feels, so typing now looks up
     // after 30 ms and the first cards are drawn on the spot.
-    readonly System.Windows.Forms.Timer quickT = new System.Windows.Forms.Timer { Interval = 15 };
+    // A WinForms timer cannot fire faster than the system tick (about 15.6 ms on Windows), so a
+    // 15 ms interval actually waited two ticks, about 31 ms, before the first search of a
+    // keystroke even started. 1 ms means the next tick, about 16 ms.
+    readonly System.Windows.Forms.Timer quickT = new System.Windows.Forms.Timer { Interval = 1 };
     readonly System.Windows.Forms.Timer idleT = new System.Windows.Forms.Timer { Interval = 900 };
     // Watches for the moment the load finishes, so the card on screen fills in without him typing again.
     readonly System.Windows.Forms.Timer loadT = new System.Windows.Forms.Timer { Interval = 500 };
