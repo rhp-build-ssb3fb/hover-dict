@@ -3498,6 +3498,20 @@ impl App {
 
     fn paint(&mut self, hdc: HDC, w: i32, h: i32) {
         self.paint_body(hdc, w, h);
+        // The Dictionaries page says where files can go: dropped files are read where they sit.
+        if self.view == View::Dictionaries {
+            let mut p = Painter::new(hdc);
+            let t = &DARK;
+            let r = RECT { left: PAD, top: h - 92, right: w - PAD, bottom: h - 48 };
+            p.fill(r, t.field);
+            p.hline(r.left, r.right, r.top, t.sep);
+            p.hline(r.left, r.right, r.bottom - 1, t.sep);
+            p.vline(r.left, r.top, r.bottom, t.sep);
+            p.vline(r.right - 1, r.top, r.bottom, t.sep);
+            let msg = "Drop dictionary files or a folder here";
+            let (tw2, th2) = p.measure_text(msg, 10.0, 400, false);
+            p.text_at(msg, r.left + ((r.right - r.left) - tw2) / 2, r.top + ((r.bottom - r.top) - th2) / 2, 10.0, 400, false, t.dim, false);
+        }
         if let Some((tip, r)) = self.tip {
             let mut p = Painter::new(hdc);
             let (tw, th) = p.measure_text(tip, 9.0, 400, false);
@@ -4117,6 +4131,53 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.run_search(w);
                 }
             }
+            InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hd = windows::Win32::UI::Shell::HDROP(wp.0 as *mut std::ffi::c_void);
+            let a = app();
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let n = windows::Win32::UI::Shell::DragQueryFileW(hd, 0xFFFFFFFF, None);
+            let mut added = 0;
+            let mut refused: Vec<String> = Vec::new();
+            for i in 0..n {
+                let len = windows::Win32::UI::Shell::DragQueryFileW(hd, i, None);
+                let mut buf = vec![0u16; (len + 1) as usize];
+                windows::Win32::UI::Shell::DragQueryFileW(hd, i, Some(&mut buf));
+                let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+                if path.is_dir() || is_dict_ext(&path) {
+                    add_extra(&path);
+                    added += 1;
+                } else {
+                    refused.push(path.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default());
+                }
+            }
+            windows::Win32::UI::Shell::DragFinish(hd);
+            if added > 0 {
+                a.reindex();
+                a.dict_rows.clear();
+                a.dict_table();
+            }
+            a.status = if refused.is_empty() {
+                match added {
+                    0 => "nothing was dropped".to_string(),
+                    1 => "added 1 dictionary, read from where it sits".to_string(),
+                    k => format!("added {} dictionaries, read from where they sit", k),
+                }
+            } else if added == 0 {
+                format!(
+                    "{} is not a dictionary this build reads: use .mdx, .ifo, .dsl, .dz, .xdxf or .tsv",
+                    refused.join(", ")
+                )
+            } else {
+                format!(
+                    "added {}, refused {}: use .mdx, .ifo, .dsl, .dz, .xdxf or .tsv",
+                    added,
+                    refused.join(", ")
+                )
+            };
             InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
@@ -5551,6 +5612,8 @@ pub fn run(args: Vec<String>) {
         }
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
+        // Files and folders can be dropped on the window: they are read where they sit.
+        windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         app.t_ready = since_launch_ms();
         if app.building {
             let files = app.all_files();
