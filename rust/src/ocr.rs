@@ -211,6 +211,7 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32, w
         Some(b) => b,
         None => return (String::new(), log, 0.0),
     };
+    let mut fallback: Option<String> = None;
     for e in engs.iter() {
         let tag = unsafe {
             e.RecognizerLanguage()
@@ -284,6 +285,12 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32, w
                     if !w.is_empty() && right_script {
                         return (w, log, t0.elapsed().as_secs_f64() * 1000.0);
                     }
+                    // The hover language is the language he translates into, so it says nothing
+                    // about the script of the word under the pointer. A Latin word is the
+                    // answer when no engine finds an Arabic one: it is kept, not refused.
+                    if !w.is_empty() && fallback.is_none() {
+                        fallback = Some(w);
+                    }
                 }
                 if let Ok(all) = res.Text() {
                     let t = all.to_string();
@@ -294,6 +301,9 @@ fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32, w
             }
             Err(err) => log.push(format!("ocr {} error: {}", tag, err.message())),
         }
+    }
+    if let Some(w) = fallback {
+        return (w, log, t0.elapsed().as_secs_f64() * 1000.0);
     }
     (String::new(), log, t0.elapsed().as_secs_f64() * 1000.0)
 }
