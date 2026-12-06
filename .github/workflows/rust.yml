@@ -28,7 +28,9 @@ jobs:
         working-directory: rust
         shell: pwsh
         run: |
-          cargo build --release
+          New-Item -ItemType Directory -Force ..\shots | Out-Null
+          cargo build --release 2>&1 | Tee-Object -FilePath ..\shots\build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item target\release\HoverDict.exe | Format-Table Name, Length
 
       - name: Run folder
@@ -181,6 +183,7 @@ jobs:
             shots/rust-*.txt
             shots/selftest-*.png
             shots/selftest.txt
+            shots/build.log
             rust/target/release/HoverDict.exe
             shots/rust-*.err.txt
             shots/rust-*.out.txt
