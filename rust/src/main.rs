@@ -3016,7 +3016,6 @@ pub struct App {
     pub pins: Vec<String>,
     pub menu_open: Option<usize>,
     pub menu_rects: Vec<RECT>,
-    pub drop_rects: Vec<(u16, RECT)>,
     pub hist_rows: Vec<(String, RECT, RECT)>,
     pub hist_mem: std::collections::HashSet<String>,
     pub hist_off: usize,
@@ -3158,7 +3157,6 @@ impl App {
             pins,
             menu_open: None,
             menu_rects: Vec::new(),
-            drop_rects: Vec::new(),
             hist_chip: RECT::default(),
             hist_rows: Vec::new(),
             hist_mem: std::collections::HashSet::new(),
@@ -3799,38 +3797,8 @@ impl App {
         p.hline(0, w, by + BOOK_H - 1, t.sep);
         self.shell = by + BOOK_H;
 
-        // the open menu, over everything below it
-        self.drop_rects.clear();
-        if let Some(i) = self.menu_open {
-            let items = MENUS[i].1;
-            let mut dw = 0;
-            for (_, label, _) in items.iter() {
-                let (tw, _) = p.measure_text(label, 10.0, 400, false);
-                dw = dw.max(tw);
-            }
-            dw += 40;
-            let mut dy = MENU_H;
-            let mut dh = 8;
-            for (_, label, _) in items.iter() {
-                dh += if label.is_empty() { 7 } else { 24 };
-            }
-            let dx = self.menu_rects.get(i).map(|r| r.left).unwrap_or(8);
-            p.fill(RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh }, t.card);
-            let mut iy2 = dy + 4;
-            for (id, label, on) in items.iter() {
-                if label.is_empty() {
-                    p.hline(dx + 8, dx + dw - 8, iy2 + 3, t.sep);
-                    iy2 += 7;
-                    continue;
-                }
-                let r = RECT { left: dx, top: iy2, right: dx + dw, bottom: iy2 + 24 };
-                let fg = if *on { t.text } else { t.dim };
-                let (_, th) = p.measure_text(label, 10.0, 400, false);
-                p.text_at(label, dx + 14, iy2 + (24 - th) / 2, 10.0, 400, false, fg, false);
-                self.drop_rects.push((*id, r));
-                iy2 += 24;
-            }
-        }
+        // An open menu is its own popup window, drawn by paint_menu, so nothing here paints
+        // over it and nothing it covers is painted on top of it.
     }
 
     fn set_tab_title(&mut self, word: &str) {
@@ -4335,6 +4303,212 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+// ---------------- menus: top-level popups, above everything ----------------
+// A menu painted inside the client area sits under every row painted after it, so the search
+// row covered it. Each menu is now its own top-level popup window, owned by the main window
+// and topmost, placed under the title that opened it.
+
+static mut MENU_POPUP: HWND = HWND(std::ptr::null_mut());
+static mut MENU_OWNER: HWND = HWND(std::ptr::null_mut());
+static mut MENU_ITEMS: Vec<(u16, String, bool, RECT)> = Vec::new();
+static mut MENU_SEPS: Vec<i32> = Vec::new();
+static mut MENU_HOVER: Option<usize> = None;
+
+unsafe fn close_menu_popup() {
+    let p = MENU_POPUP;
+    MENU_POPUP = HWND(std::ptr::null_mut());
+    MENU_ITEMS.clear();
+    MENU_SEPS.clear();
+    MENU_HOVER = None;
+    if !p.is_invalid() {
+        let _ = DestroyWindow(p);
+    }
+    let a = app();
+    a.menu_open = None;
+}
+
+unsafe fn open_menu_popup(hwnd: HWND, i: usize) {
+    close_menu_popup();
+    if i >= MENUS.len() {
+        return;
+    }
+    let items = MENUS[i].1;
+    // The width comes from the same painter the window uses, so the popup looks like the bar.
+    let hdc = GetDC(hwnd);
+    let mut dw = 0;
+    {
+        let mut p = Painter::new(hdc);
+        for (_, label, _) in items.iter() {
+            if label.is_empty() {
+                continue;
+            }
+            let (tw, _) = p.measure_text(label, 10.0, 400, false);
+            dw = dw.max(tw);
+        }
+    }
+    ReleaseDC(hwnd, hdc);
+    let dw = dw + 40;
+    let mut dh = 8;
+    for (_, label, _) in items.iter() {
+        dh += if label.is_empty() { 7 } else { 24 };
+    }
+    let dx = {
+        let a = app();
+        a.menu_rects.get(i).map(|r| r.left).unwrap_or(8)
+    };
+    let mut pt = POINT { x: dx, y: MENU_H };
+    let _ = ClientToScreen(hwnd, &mut pt);
+    let (its, seps, _) = menu_items_for(i, dw);
+    MENU_ITEMS = its;
+    MENU_SEPS = seps;
+    MENU_HOVER = None;
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    let popup = match CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        w!("HoverDictMenu"),
+        w!(""),
+        WS_POPUP,
+        pt.x,
+        pt.y,
+        dw,
+        dh,
+        hwnd,
+        None,
+        hinst,
+        None,
+    ) {
+        Ok(h) => h,
+        Err(_) => return,
+    };
+    MENU_POPUP = popup;
+    MENU_OWNER = hwnd;
+    {
+        let a = app();
+        a.menu_open = Some(i);
+    }
+    let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
+    let _ = SetWindowPos(popup, HWND_TOPMOST, pt.x, pt.y, dw, dh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    let _ = InvalidateRect(popup, None, true);
+    let _ = UpdateWindow(popup);
+    let a = app();
+    a.note(&format!(
+        "menu: {} popup at {},{} {}x{} with {} items",
+        MENUS[i].0,
+        pt.x,
+        pt.y,
+        dw,
+        dh,
+        MENU_ITEMS.len()
+    ));
+}
+
+// The rows of one menu, laid out top down: live items, separators, and the height they need.
+fn menu_items_for(i: usize, dw: i32) -> (Vec<(u16, String, bool, RECT)>, Vec<i32>, i32) {
+    let mut items: Vec<(u16, String, bool, RECT)> = Vec::new();
+    let mut seps: Vec<i32> = Vec::new();
+    let mut y = 4;
+    for (id, label, on) in MENUS[i].1.iter() {
+        if label.is_empty() {
+            seps.push(y + 3);
+            y += 7;
+            continue;
+        }
+        items.push((*id, label.to_string(), *on, RECT { left: 0, top: y, right: dw, bottom: y + 24 }));
+        y += 24;
+    }
+    (items, seps, y + 4)
+}
+
+// The same drawing for the popup window and for the offscreen picture the build carries.
+fn draw_menu(
+    p: &mut Painter,
+    dx: i32,
+    dy: i32,
+    dw: i32,
+    dh: i32,
+    items: &[(u16, String, bool, RECT)],
+    seps: &[i32],
+    hover: Option<usize>,
+) {
+    let t = &DARK;
+    p.fill(RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh }, t.card);
+    for (k, (_, _, _, r)) in items.iter().enumerate() {
+        if hover == Some(k) {
+            p.fill(RECT { left: dx + r.left, top: dy + r.top, right: dx + r.right, bottom: dy + r.bottom }, t.accent);
+        }
+    }
+    for sy in seps.iter() {
+        p.hline(dx + 8, dx + dw - 8, dy + *sy, t.sep);
+    }
+    for (_, label, on, r) in items.iter() {
+        let fg = if *on { t.text } else { t.dim };
+        let (_, th) = p.measure_text(label, 10.0, 400, false);
+        p.text_at(label, dx + r.left + 14, dy + r.top + (24 - th) / 2, 10.0, 400, false, fg, false);
+    }
+    p.hline(dx, dx + dw, dy, t.sep);
+    p.hline(dx, dx + dw, dy + dh - 1, t.sep);
+    p.vline(dx, dy, dy + dh, t.sep);
+    p.vline(dx + dw - 1, dy, dy + dh, t.sep);
+}
+
+unsafe fn paint_menu(hwnd: HWND, hdc: HDC) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let mut p = Painter::new(hdc);
+    draw_menu(&mut p, 0, 0, rc.right, rc.bottom, &MENU_ITEMS, &MENU_SEPS, MENU_HOVER);
+}
+
+unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_menu(hwnd, hdc);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let x = (lp.0 & 0xFFFF) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut hit = None;
+            for (k, (_, _, _, r)) in MENU_ITEMS.iter().enumerate() {
+                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                    hit = Some(k);
+                }
+            }
+            if MENU_HOVER != hit {
+                MENU_HOVER = hit;
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lp.0 & 0xFFFF) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut id = 0u16;
+            for (i, (_, _, _, r)) in MENU_ITEMS.iter().enumerate() {
+                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                    id = MENU_ITEMS[i].0;
+                }
+            }
+            let owner = MENU_OWNER;
+            close_menu_popup();
+            if id != 0 && !owner.is_invalid() {
+                let _ = PostMessageW(owner, WM_COMMAND, WPARAM(id as usize), LPARAM(0));
+                let _ = InvalidateRect(owner, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            close_menu_popup();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
@@ -4446,6 +4620,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wp.0 & 0xFFFF) == 0 {
+                // The window lost the keyboard, so the menu goes with it.
+                close_menu_popup();
+                InvalidateRect(hwnd, None, false);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_CHAR => {
             // A printable key pressed while the window itself has the focus still belongs to
@@ -4629,24 +4811,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             if let Some(i) = title_hit {
-                a.menu_open = if a.menu_open == Some(i) { None } else { Some(i) };
-                InvalidateRect(hwnd, None, false);
-                return LRESULT(0);
-            }
-            let mut item_hit: Option<u16> = None;
-            for (id, r) in a.drop_rects.clone() {
-                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
-                    item_hit = Some(id);
+                if a.menu_open == Some(i) {
+                    close_menu_popup();
+                } else {
+                    open_menu_popup(hwnd, i);
                 }
-            }
-            if let Some(id) = item_hit {
-                a.menu_open = None;
-                do_command(a, hwnd, id, w);
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
             if a.menu_open.is_some() {
-                a.menu_open = None;
+                close_menu_popup();
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
             }
@@ -6604,6 +6778,89 @@ fn shot_window_raw(hwnd: HWND, path: &std::path::Path) -> bool {
     }
 }
 
+// A picture of a rectangle of the screen, which is the only way to photograph a popup.
+fn shot_screen(rc: RECT, path: &std::path::Path) -> bool {
+    unsafe {
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        let sf = match Surface::new(w, h) {
+            Some(s) => s,
+            None => return false,
+        };
+        let src = GetDC(None);
+        let ok = BitBlt(sf.dc, 0, 0, w, h, src, rc.left, rc.top, SRCCOPY).is_ok();
+        ReleaseDC(None, src);
+        ok && sf.save(&path.to_string_lossy()).is_ok()
+    }
+}
+
+fn share_of(px: &[u8], n: usize, want: COLORREF) -> (f32, bool) {
+    let (wr, wg, wb) = ((want.0 & 0xFF) as i32, ((want.0 >> 8) & 0xFF) as i32, ((want.0 >> 16) & 0xFF) as i32);
+    let mut hit = 0usize;
+    let mut varied = false;
+    let (r0, g0, b0) = (px[2] as i32, px[1] as i32, px[0] as i32);
+    for k in 0..n {
+        let b = px[k * 4] as i32;
+        let g = px[k * 4 + 1] as i32;
+        let r = px[k * 4 + 2] as i32;
+        if r != r0 || g != g0 || b != b0 {
+            varied = true;
+        }
+        if (r - wr).abs() <= 8 && (g - wg).abs() <= 8 && (b - wb).abs() <= 8 {
+            hit += 1;
+        }
+    }
+    (hit as f32 / n as f32, varied)
+}
+
+// What is on the screen where a rect sits: the share of it that is the menu's own colour, and
+// whether that capture shows anything at all.
+fn screen_pixels(rc: RECT, want: COLORREF) -> (f32, bool) {
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w <= 0 || h <= 0 {
+        return (0.0, false);
+    }
+    unsafe {
+        let sf = match Surface::new(w, h) {
+            Some(s) => s,
+            None => return (0.0, false),
+        };
+        let src = GetDC(None);
+        let ok = BitBlt(sf.dc, 0, 0, w, h, src, rc.left, rc.top, SRCCOPY).is_ok();
+        ReleaseDC(None, src);
+        if !ok {
+            return (0.0, false);
+        }
+        share_of(sf.pixels(), (w * h) as usize, want)
+    }
+}
+
+fn window_pixels(hwnd: HWND, want: COLORREF) -> (f32, bool) {
+    unsafe {
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_err() {
+            return (0.0, false);
+        }
+        let (w, h) = (rc.right, rc.bottom);
+        if w <= 0 || h <= 0 {
+            return (0.0, false);
+        }
+        let sf = match Surface::new(w, h) {
+            Some(s) => s,
+            None => return (0.0, false),
+        };
+        let src = GetDC(hwnd);
+        let ok = BitBlt(sf.dc, 0, 0, w, h, src, 0, 0, SRCCOPY).is_ok();
+        ReleaseDC(hwnd, src);
+        if !ok {
+            return (0.0, false);
+        }
+        share_of(sf.pixels(), (w * h) as usize, want)
+    }
+}
+
 fn post_hover(hwnd: HWND, word: &str) {
     let b = word.as_bytes().to_vec().into_boxed_slice();
     let n = b.len();
@@ -7910,6 +8167,101 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
+    // 14: every menu opens as its own popup window, above the window and over the search row,
+    // and the pixels where it sits are the menu's own - read off the screen, because a window
+    // capture cannot show another window.
+    {
+        let mut ok_all = true;
+        let mut said: Vec<String> = Vec::new();
+        for i in 0..MENUS.len() {
+            let r = a.menu_rects.get(i).copied().unwrap_or_default();
+            let cx = (r.left + r.right) / 2;
+            let cy = (r.top + r.bottom) / 2;
+            let lp = LPARAM(((((cy as i64) << 16) | (cx as i64 & 0xFFFF)) as i64) as isize);
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), lp);
+            }
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            pump();
+            let popup = unsafe { MENU_POPUP };
+            let mut pr = RECT::default();
+            let opened = unsafe { !popup.is_invalid() && GetWindowRect(popup, &mut pr).is_ok() };
+            let want = MENUS[i].1.iter().filter(|(_, l, _)| !l.is_empty()).count();
+            let have = unsafe { MENU_ITEMS.len() };
+            let mut on_top = false;
+            let mut share = 0.0f32;
+            let mut source = "screen";
+            let mut placed = false;
+            if opened {
+                unsafe {
+                    on_top = WindowFromPoint(POINT { x: (pr.left + pr.right) / 2, y: (pr.top + pr.bottom) / 2 }) == popup;
+                }
+                placed = (pr.top - r.bottom).abs() <= 4;
+                let (sc, varied) = screen_pixels(pr, DARK.card);
+                if varied {
+                    share = sc;
+                } else {
+                    source = "own pixels";
+                    share = window_pixels(popup, DARK.card).0;
+                }
+            }
+            said.push(format!(
+                "{} {} items {}/{} on top {} under the title {} menu colour {:.0}% ({})",
+                MENUS[i].0,
+                if opened { "open" } else { "MISSING" },
+                have,
+                want,
+                on_top,
+                placed,
+                share * 100.0,
+                source
+            ));
+            if !opened || have != want || !on_top || !placed || share < 0.35 {
+                ok_all = false;
+            }
+            unsafe {
+                close_menu_popup();
+            }
+            pump();
+            if !unsafe { MENU_POPUP.is_invalid() } {
+                ok_all = false;
+            }
+        }
+        lines.push(format!("14 menus: {}", said.join(" | ")));
+        // One picture of an open menu over the search row, taken off the screen, so the menu,
+        // the row under it and the word in the box are all in the same frame.
+        let r3 = a.menu_rects.get(3).copied().unwrap_or_default();
+        let lp = LPARAM((((((r3.top + r3.bottom) / 2) as i64) << 16) | (((r3.left + r3.right) / 2) as i64 & 0xFFFF)) as isize);
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), lp);
+        }
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        pump();
+        let mut shot_ok = false;
+        unsafe {
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok() {
+                let path = out.join("selftest-menu.png");
+                let (_, varied) = screen_pixels(wr, DARK.card);
+                if varied {
+                    shot_ok = shot_screen(wr, &path);
+                }
+                if !shot_ok {
+                    shot_ok = shot_window(hwnd, &path);
+                }
+            }
+            close_menu_popup();
+        }
+        pump();
+        lines.push(format!("   picture selftest-menu.png {}", shot_ok));
+        if !ok_all {
+            fails += 1;
+            lines.push("   FAIL a menu did not open as a popup above the window".into());
+        }
+    }
+
     // 12: the exe's own hash and size, and the pictures as text so a report can carry them
     // even when the build machine's artifact cannot be reached.
     {
@@ -7925,6 +8277,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "selftest-search.png",
             "selftest-dictionaries.png",
             "selftest-panel0.png",
+            "selftest-menu.png",
         ] {
             let p = out.join(name);
             if let Ok(bytes) = std::fs::read(&p) {
@@ -8147,6 +8500,15 @@ pub fn run(args: Vec<String>) {
             ..Default::default()
         };
         RegisterClassW(&pc);
+        let mc = WNDCLASSW {
+            lpfnWndProc: Some(menu_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: CreateSolidBrush(DARK.card),
+            lpszClassName: w!("HoverDictMenu"),
+            ..Default::default()
+        };
+        RegisterClassW(&mc);
         // One window per session: a second launch raises the first instead of starting again.
         if let Ok(open) = FindWindowW(w!("HoverDictRust"), PCWSTR::null()) {
             if !open.is_invalid() {
@@ -8293,9 +8655,35 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
             "menu" => {
                 a.query = word.clone();
                 a.run_search(w);
-                a.menu_open = Some(3);
-                render(a, w, h, shot);
-                a.menu_open = None;
+                // The menu is a popup window at run time, so the picture draws it here with the
+                // same routine the popup uses, in the place the popup opens.
+                if let Some(sf) = Surface::new(w, h) {
+                    a.offscreen = true;
+                    a.paint(sf.dc, w, h);
+                    let i = 3usize;
+                    let dx = a.menu_rects.get(i).map(|r| r.left).unwrap_or(8);
+                    let mut dw = 0;
+                    {
+                        let mut p = Painter::new(sf.dc);
+                        for (_, label, _) in MENUS[i].1.iter() {
+                            if label.is_empty() {
+                                continue;
+                            }
+                            let (tw, _) = p.measure_text(label, 10.0, 400, false);
+                            dw = dw.max(tw);
+                        }
+                    }
+                    let dw = dw + 40;
+                    let (its, seps, dh) = menu_items_for(i, dw);
+                    {
+                        let mut p = Painter::new(sf.dc);
+                        draw_menu(&mut p, dx, MENU_H, dw, dh, &its, &seps, None);
+                    }
+                    a.offscreen = false;
+                    if let Err(e) = sf.save(shot) {
+                        a.note(&format!("png: {}", e));
+                    }
+                }
                 if let Some(d) = dump {
                     a.dump(d);
                 }
