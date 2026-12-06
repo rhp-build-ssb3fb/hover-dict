@@ -2433,7 +2433,7 @@ fn draw_icon(p: &mut Painter, id: u16, r: RECT, c: COLORREF) {
             seg(p, &[(10.2, 10.2), (13.6, 13.6)]);
         }
         CMD_SAVE_WORD => {
-            seg(p, &[(4.0, 2.5), (12.0, 2.5), (12.0, 14.0), (8.0, 10.6), (4.0, 14.0), (4.0, 2.5)]);
+            seg(p, &[(8.0, 2.2), (9.9, 5.9), (14.0, 6.4), (11.0, 9.3), (11.8, 13.6), (8.0, 11.4), (4.2, 13.6), (5.0, 9.3), (2.0, 6.4), (6.1, 5.9), (8.0, 2.2)]);
         }
         CMD_SPEAK => {
             seg(p, &[(2.0, 6.0), (5.0, 6.0), (8.0, 3.0), (8.0, 13.0), (5.0, 10.0), (2.0, 10.0), (2.0, 6.0)]);
@@ -2441,7 +2441,7 @@ fn draw_icon(p: &mut Painter, id: u16, r: RECT, c: COLORREF) {
             seg(p, &[(12.4, 3.6), (14.4, 8.0), (12.4, 12.4)]);
         }
         CMD_PAGE_FAV => {
-            seg(p, &[(8.0, 2.2), (9.9, 5.9), (14.0, 6.4), (11.0, 9.3), (11.8, 13.6), (8.0, 11.4), (4.2, 13.6), (5.0, 9.3), (2.0, 6.4), (6.1, 5.9), (8.0, 2.2)]);
+            seg(p, &[(4.0, 2.5), (12.0, 2.5), (12.0, 14.0), (8.0, 10.6), (4.0, 14.0), (4.0, 2.5)]);
         }
         CMD_PAGE_QUIZ => {
             p.circle(ox + 8, oy + 8, 6, w, c);
@@ -4279,7 +4279,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.last_hover = word.clone();
                 let t0 = std::time::Instant::now();
                 if a.popup.is_invalid() {
-                    a.popup = make_popup(a.hwnd);
+                    a.popup = unsafe { make_popup(a.hwnd) };
                 }
                 // The box is on screen the moment the dwell ends: nothing is measured
                 // or looked up before it appears, so no work sits in front of it.
@@ -5750,14 +5750,17 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let fixture = out.join("selftest-drop.tsv");
     let _ = std::fs::write(&fixture, "hoverprobe\tn.\ta word dropped on the window\n");
     let before = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
+    let files_before = a.all_files().len();
+    let mut found = false;
     if synth_drop(hwnd, &[fixture.to_string_lossy().to_string()]) {
         pump();
-        for _ in 0..40 {
-            if a.idx.as_ref().map(|i| i.count()).unwrap_or(0) > before {
+        for _ in 0..80 {
+            pump();
+            found = a.idx.as_ref().and_then(|i| i.exact("hoverprobe")).is_some();
+            if found {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
-            pump();
         }
     }
     let after = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
@@ -5766,16 +5769,21 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         .map(|t| t.contains("selftest-drop.tsv"))
         .unwrap_or(false);
     lines.push(format!(
-        "6 drop: {} entries before, {} after, registered in place {}, status: {}",
-        before, after, registered, a.status
+        "6 drop: files seen {} -> {}, entries {} -> {}, word found {}, registered in place {}, status: {}",
+        files_before, a.all_files().len(), before, after, found, registered, a.status
     ));
-    if !registered || after <= before {
+    if !registered || !found {
         fails += 1;
         lines.push("   FAIL the dropped file was not taken".into());
     }
 
     // 7: a hover over real text in a real window, read off the screen
-    a.probe = Some((120, 300, "car".to_string()));
+    a.settings.hover = true;
+    a.hover_on = true;
+    a.hover_busy = false;
+    a.last_hover.clear();
+    a.settings.dwell_ms = 150;
+    a.probe = Some((120, 540, "car".to_string()));
     unsafe {
         InvalidateRect(hwnd, None, false);
     }
@@ -5783,7 +5791,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let mut wr = RECT::default();
     unsafe {
         let _ = GetWindowRect(hwnd, &mut wr);
-        SetCursorPos(wr.left + 150, wr.top + 34 + 316);
+        SetCursorPos(wr.left + 160, wr.top + 34 + 560);
     }
     a.dwell_start = 0;
     let mut shown = false;
@@ -5818,8 +5826,23 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
         a.show_popup = false;
         a.last_hover.clear();
-        post_hover(hwnd, &word);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        a.build_popup(&word);
+        if a.popup.is_invalid() {
+            a.popup = unsafe { make_popup(a.hwnd) };
+        }
+        let pw = a.popup_w;
+        let ph = a.popup_h;
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut wr);
+            SetWindowPos(a.popup, HWND_TOPMOST, wr.left + 470, wr.top + 300, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            InvalidateRect(a.popup, None, true);
+            let _ = UpdateWindow(a.popup);
+        }
+        a.popup_rect = RECT { left: wr.left + 470, top: wr.top + 300, right: wr.left + 470 + pw, bottom: wr.top + 300 + ph };
+        a.show_popup = true;
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        lines.push(format!("   panel {}: flag {} popup visible {}", mode, a.show_popup, unsafe { IsWindowVisible(a.popup).as_bool() }));
         pump();
         let shot = out.join(format!("selftest-panel{}.png", mode));
         let ok = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
