@@ -1317,6 +1317,37 @@ impl Painter {
         }
     }
 
+    // A stroked line through the points, for the icons: one weight everywhere, no bitmaps.
+    pub fn stroke(&mut self, pts: &[(i32, i32)], w: i32, c: COLORREF) {
+        if pts.len() < 2 {
+            return;
+        }
+        unsafe {
+            let pen = CreatePen(PS_SOLID, w, c);
+            let old = SelectObject(self.hdc, pen);
+            let _ = MoveToEx(self.hdc, pts[0].0, pts[0].1, None);
+            for q in pts.iter().skip(1) {
+                let _ = LineTo(self.hdc, q.0, q.1);
+            }
+            SelectObject(self.hdc, old);
+            let _ = DeleteObject(pen);
+        }
+    }
+
+    // An open circle: the pen draws it, the inside is left alone.
+    pub fn circle(&mut self, cx: i32, cy: i32, r: i32, w: i32, c: COLORREF) {
+        unsafe {
+            let pen = CreatePen(PS_SOLID, w, c);
+            let old = SelectObject(self.hdc, pen);
+            let brush = GetStockObject(NULL_BRUSH);
+            let ob = SelectObject(self.hdc, brush);
+            let _ = Ellipse(self.hdc, cx - r, cy - r, cx + r, cy + r);
+            SelectObject(self.hdc, ob);
+            SelectObject(self.hdc, old);
+            let _ = DeleteObject(pen);
+        }
+    }
+
     pub fn vline(&mut self, x: i32, y1: i32, y2: i32, c: COLORREF) {
         let b = self.brush(c);
         let r = RECT { left: x, top: y1, right: x + 1, bottom: y2 };
@@ -2379,7 +2410,79 @@ const PAD: i32 = 26;
 const HEAD_H: i32 = 62;
 // The shell above the search row: icon bar, tab bar, bookmark bar.
 const MENU_H: i32 = 24;
-const ICON_H: i32 = 34;
+const ICON_H: i32 = 42;
+// The bar is hidden on a narrow window, as the .NET build does.
+const ICON_MIN_W: i32 = 620;
+
+// Every icon is drawn here on a 16 px grid with one stroke weight, so it stays crisp at
+// any scale and costs nothing on disk.
+fn draw_icon(p: &mut Painter, id: u16, r: RECT, c: COLORREF) {
+    let ox = (r.left + r.right) / 2 - 8;
+    let oy = (r.top + r.bottom) / 2 - 8;
+    let w = 2;
+    let seg = |p: &mut Painter, pts: &[(f32, f32)]| {
+        let v: Vec<(i32, i32)> = pts
+            .iter()
+            .map(|&(x, y)| (ox + x.round() as i32, oy + y.round() as i32))
+            .collect();
+        p.stroke(&v, w, c);
+    };
+    match id {
+        CMD_PAGE_SEARCH => {
+            p.circle(ox + 7, oy + 7, 5, w, c);
+            seg(p, &[(10.2, 10.2), (13.6, 13.6)]);
+        }
+        CMD_SAVE_WORD => {
+            seg(p, &[(4.0, 2.5), (12.0, 2.5), (12.0, 14.0), (8.0, 10.6), (4.0, 14.0), (4.0, 2.5)]);
+        }
+        CMD_SPEAK => {
+            seg(p, &[(2.0, 6.0), (5.0, 6.0), (8.0, 3.0), (8.0, 13.0), (5.0, 10.0), (2.0, 10.0), (2.0, 6.0)]);
+            seg(p, &[(10.4, 5.8), (12.0, 8.0), (10.4, 10.2)]);
+            seg(p, &[(12.4, 3.6), (14.4, 8.0), (12.4, 12.4)]);
+        }
+        CMD_PAGE_FAV => {
+            seg(p, &[(8.0, 2.2), (9.9, 5.9), (14.0, 6.4), (11.0, 9.3), (11.8, 13.6), (8.0, 11.4), (4.2, 13.6), (5.0, 9.3), (2.0, 6.4), (6.1, 5.9), (8.0, 2.2)]);
+        }
+        CMD_PAGE_QUIZ => {
+            p.circle(ox + 8, oy + 8, 6, w, c);
+            seg(p, &[(5.9, 6.2), (8.0, 4.6), (10.1, 6.2), (8.7, 7.9), (8.7, 9.2)]);
+            p.fill(RECT { left: ox + 8, top: oy + 11, right: ox + 9, bottom: oy + 12 }, c);
+        }
+        CMD_PAGE_HISTORY => {
+            p.circle(ox + 8, oy + 8, 6, w, c);
+            seg(p, &[(8.0, 4.6), (8.0, 8.0), (10.6, 9.4)]);
+        }
+        CMD_PAGE_DICTS => {
+            seg(p, &[(2.5, 3.0), (6.5, 3.0), (6.5, 13.0), (2.5, 13.0), (2.5, 3.0)]);
+            seg(p, &[(9.5, 3.0), (13.5, 3.0), (13.5, 13.0), (9.5, 13.0), (9.5, 3.0)]);
+            seg(p, &[(2.5, 6.0), (6.5, 6.0)]);
+            seg(p, &[(9.5, 6.0), (13.5, 6.0)]);
+        }
+        CMD_PAGE_SETTINGS => {
+            p.circle(ox + 8, oy + 8, 3, w, c);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::PI / 4.0;
+                seg(p, &[(8.0 + a.cos() * 4.8, 8.0 + a.sin() * 4.8), (8.0 + a.cos() * 6.6, 8.0 + a.sin() * 6.6)]);
+            }
+        }
+        CMD_WEB => {
+            p.circle(ox + 8, oy + 8, 6, w, c);
+            seg(p, &[(8.0, 2.0), (8.0, 14.0)]);
+            seg(p, &[(2.0, 8.0), (14.0, 8.0)]);
+            seg(p, &[(3.4, 5.0), (12.6, 5.0)]);
+            seg(p, &[(3.4, 11.0), (12.6, 11.0)]);
+        }
+        CMD_SMALLER | CMD_BIGGER => {
+            seg(p, &[(2.5, 11.5), (5.5, 4.5), (8.5, 11.5)]);
+            seg(p, &[(3.7, 8.6), (7.3, 8.6)]);
+            seg(p, &[(10.5, 8.0), (14.5, 8.0)]);
+            if id == CMD_BIGGER {
+                seg(p, &[(12.5, 6.0), (12.5, 10.0)]);
+            }
+        }
+        _ => {}
+    }
+}
 const TABS_H: i32 = 30;
 const BOOK_H: i32 = 26;
 const SEARCH_H: i32 = 64;
@@ -2508,6 +2611,13 @@ pub struct App {
     pub add_file_chip: RECT,
     pub scanning: bool,
     pub icon_rects: Vec<(u16, RECT)>,
+    // The bar's height this paint: zero when the window is too narrow for it.
+    pub icons_h: i32,
+    // Icon names, shown as a tip after a short dwell.
+    pub icon_tips: Vec<(u16, RECT, &'static str)>,
+    pub hover_icon: Option<u16>,
+    pub hover_since: i64,
+    pub tip: Option<(&'static str, RECT)>,
     pub tab_rects: Vec<(usize, RECT)>,
     pub newtab_rect: RECT,
     pub closetab_rect: RECT,
@@ -2639,6 +2749,11 @@ impl App {
             add_file_chip: RECT::default(),
             scanning: false,
             icon_rects: Vec::new(),
+            icons_h: ICON_H,
+            icon_tips: Vec::new(),
+            hover_icon: None,
+            hover_since: 0,
+            tip: None,
             tab_rects: Vec::new(),
             newtab_rect: RECT::default(),
             closetab_rect: RECT::default(),
@@ -2996,12 +3111,42 @@ impl App {
         }
     }
 
+    // One zoom value for the whole program, saved the moment it changes.
+    fn set_zoom(&mut self, z: f32, hwnd: HWND) {
+        let z = z.clamp(0.7, 2.4);
+        if (z - self.settings.zoom).abs() < 0.001 {
+            return;
+        }
+        self.settings.zoom = z;
+        self.save_now();
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut rc);
+        }
+        if self.entry.is_some() {
+            self.build_page(rc.right);
+        }
+        self.status = format!("text {}%", (z * 100.0).round() as i32);
+        unsafe {
+            InvalidateRect(hwnd, None, false);
+        }
+    }
+
     fn build_page(&mut self, width: i32) {
         let col = (width - PAD * 2).max(160);
         self.page = match self.entry.as_ref() {
             Some(e) => ui::page(e, usize::MAX, &DARK),
             None => Vec::new(),
         };
+        // Zoom is the reader's own setting: it scales the entry text, never the chrome.
+        let z = self.settings.zoom;
+        if (z - 1.0).abs() > 0.001 {
+            for item in self.page.iter_mut() {
+                for r in item.runs.iter_mut() {
+                    r.pt *= z;
+                }
+            }
+        }
         self.page_h = measure(|p| self.measure_blocks(p, col));
         self.chips = measure(|p| self.chip_rects(p, width));
     }
@@ -3022,7 +3167,7 @@ impl App {
                         h = hh;
                     }
                 }
-                y += h.max(p.px(20.0));
+                y += h.max(p.px(20.0 * self.settings.zoom));
                 continue;
             }
             if item.kind == Kind::Pair {
@@ -3063,45 +3208,54 @@ impl App {
         }
         p.hline(0, w, MENU_H - 1, t.sep);
 
-        // icon bar
+        // icon bar: flat buttons, drawn icons, the name only as a tooltip
         let iy = MENU_H;
-        p.fill(RECT { left: 0, top: iy, right: w, bottom: iy + ICON_H }, t.bg);
-        p.hline(0, w, iy + ICON_H - 1, t.sep);
-        let items: [(u16, &str, bool); 11] = [
-            (CMD_PAGE_SEARCH, "Search", true),
-            (CMD_SAVE_WORD, "Save word", self.entry.is_some()),
-            (CMD_SPEAK, "Say", self.entry.is_some()),
-            (CMD_PAGE_FAV, "Favourites", true),
-            (CMD_PAGE_QUIZ, "Quiz", true),
-            (CMD_PAGE_HISTORY, "History", true),
-            (CMD_PAGE_DICTS, "Dictionaries", true),
-            (CMD_PAGE_SETTINGS, "Settings", true),
-            (CMD_SMALLER, "A-", false),
-            (CMD_BIGGER, "A+", false),
-            (CMD_WEB, "Web", false),
-        ];
         self.icon_rects.clear();
-        let mut x = PAD;
-        for (id, label, on) in items {
-            let (tw, th) = p.measure_text(label, 10.0, 400, false);
-            let bw = tw + 20;
-            let r = RECT { left: x, top: iy + 5, right: x + bw, bottom: iy + ICON_H - 5 };
-            p.fill(r, if on { t.card } else { t.bg });
-            let fg = if on { t.text } else { t.dim };
-            p.text_at(label, r.left + 10, r.top + ((r.bottom - r.top) - th) / 2, 10.0, 400, false, fg, false);
-            self.icon_rects.push((id, r));
-            x += bw + 4;
-        }
-        if !narrow {
-            let hr = RECT { left: w - PAD - 30, top: iy + 5, right: w - PAD, bottom: iy + ICON_H - 5 };
-            p.fill(hr, t.card);
-            let (hw, hh) = p.measure_text("\u{2630}", 11.0, 400, false);
-            p.text_at("\u{2630}", hr.left + (30 - hw) / 2, hr.top + ((hr.bottom - hr.top) - hh) / 2, 11.0, 400, false, t.text, false);
-            self.icon_rects.push((CMD_MENU_ALL, hr));
+        self.icon_tips.clear();
+        if self.icons_h > 0 {
+            p.fill(RECT { left: 0, top: iy, right: w, bottom: iy + ICON_H }, t.bg);
+            p.hline(0, w, iy + ICON_H - 1, t.sep);
+            let saved = self
+                .entry
+                .as_ref()
+                .map(|e| self.favs.iter().any(|f| f.word == e.head))
+                .unwrap_or(false);
+            let items: [(u16, &str, bool, i32); 11] = [
+                (CMD_PAGE_SEARCH, "Dictionary", true, 42),
+                (CMD_SAVE_WORD, if saved { "Saved" } else { "Save word" }, self.entry.is_some(), 42),
+                (CMD_SPEAK, "Say the word", self.entry.is_some(), 42),
+                (CMD_PAGE_FAV, "Favourites", true, 42),
+                (CMD_PAGE_QUIZ, "Quiz", true, 42),
+                (CMD_PAGE_HISTORY, "History", true, 42),
+                (CMD_PAGE_DICTS, "Dictionaries and watched folders", true, 42),
+                (CMD_PAGE_SETTINGS, "Settings", true, 42),
+                (CMD_WEB, "Web lookup", true, 42),
+                (CMD_SMALLER, "Smaller text", true, 44),
+                (CMD_BIGGER, "Bigger text", true, 44),
+            ];
+            let mut x = 8;
+            for (i, (id, tip, on, bw)) in items.iter().enumerate() {
+                if i == 3 || i == 8 {
+                    p.vline(x + 7, iy + 8, iy + ICON_H - 8, t.sep);
+                    x += 15;
+                }
+                let r = RECT { left: x, top: iy + 6, right: x + bw, bottom: iy + 36 };
+                let fg = if *on { t.text } else { t.dim };
+                draw_icon(p, *id, r, fg);
+                self.icon_rects.push((*id, r));
+                self.icon_tips.push((*id, r, *tip));
+                x += bw;
+            }
+            if !narrow {
+                let hr = RECT { left: w - PAD - 30, top: iy + 6, right: w - PAD, bottom: iy + 36 };
+                let (hw, hh) = p.measure_text("\u{2630}", 11.0, 400, false);
+                p.text_at("\u{2630}", hr.left + (30 - hw) / 2, hr.top + ((hr.bottom - hr.top) - hh) / 2, 11.0, 400, false, t.text, false);
+                self.icon_rects.push((CMD_MENU_ALL, hr));
+            }
         }
 
         // search row, under the icon bar
-        let sy = iy + ICON_H;
+        let sy = iy + self.icons_h;
         p.fill(RECT { left: 0, top: sy, right: w, bottom: sy + SEARCH_H }, t.bg);
         p.hline(0, w, sy + SEARCH_H - 1, t.sep);
         let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
@@ -3343,12 +3497,29 @@ impl App {
     // ---- painting ----
 
     fn paint(&mut self, hdc: HDC, w: i32, h: i32) {
+        self.paint_body(hdc, w, h);
+        if let Some((tip, r)) = self.tip {
+            let mut p = Painter::new(hdc);
+            let (tw, th) = p.measure_text(tip, 9.0, 400, false);
+            let bw = tw + 14;
+            let bx = r.left.min(w - bw - 4).max(4);
+            let by = r.bottom + 4;
+            let b = RECT { left: bx, top: by, right: bx + bw, bottom: by + 22 };
+            p.fill(b, DARK.card);
+            p.hline(b.left, b.right, b.top, DARK.sep);
+            p.hline(b.left, b.right, b.bottom - 1, DARK.sep);
+            p.text_at(tip, bx + 7, by + (22 - th) / 2, 9.0, 400, false, DARK.text, false);
+        }
+    }
+
+    fn paint_body(&mut self, hdc: HDC, w: i32, h: i32) {
         let t0 = std::time::Instant::now();
         let mut p = Painter::new(hdc);
         let t = &DARK;
         p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
         let show_tabs = self.tabs.len() > 1 && w >= 380;
-        self.shell = MENU_H + ICON_H + SEARCH_H + if show_tabs { TABS_H } else { 0 } + BOOK_H;
+        self.icons_h = if w >= ICON_MIN_W { ICON_H } else { 0 };
+        self.shell = MENU_H + self.icons_h + SEARCH_H + if show_tabs { TABS_H } else { 0 } + BOOK_H;
         self.paint_shell(&mut p, w);
 
         if self.view == View::Search {
@@ -3663,7 +3834,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.layout_history(w);
             }
             let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
-            SetWindowPos(a.edit, None, PAD + 8, MENU_H + ICON_H + 20, field_w - 16, 28, SWP_NOZORDER);
+            SetWindowPos(a.edit, None, PAD + 8, MENU_H + a.icons_h + 20, field_w - 16, 28, SWP_NOZORDER);
             InvalidateRect(hwnd, None, true);
             LRESULT(0)
         }
@@ -3735,6 +3906,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEWHEEL => {
             let d = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
             let a = app();
+            if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
+                a.set_zoom(a.settings.zoom + if d > 0 { 0.1 } else { -0.1 }, hwnd);
+                return LRESULT(0);
+            }
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let vis = rc.bottom - a.page_top();
@@ -3922,12 +4097,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             let bx = w - PAD - 92;
-            if x >= bx - 44 && x <= bx - 6 && y >= MENU_H + ICON_H + 14 && y <= MENU_H + ICON_H + 50 {
+            if x >= bx - 44 && x <= bx - 6 && y >= MENU_H + a.icons_h + 14 && y <= MENU_H + a.icons_h + 50 {
                 a.query.clear();
                 SetWindowTextW(a.edit, w!(""));
                 a.run_search(w);
                 SetFocus(a.edit);
-            } else if x >= bx && y >= MENU_H + ICON_H + 14 && y <= MENU_H + ICON_H + 50 {
+            } else if x >= bx && y >= MENU_H + a.icons_h + 14 && y <= MENU_H + a.icons_h + 50 {
                 a.run_search(w);
             } else {
                 let mut picked: Option<String> = None;
@@ -3943,6 +4118,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = (lp.0 & 0xFFFF) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+            let a = app();
+            let mut hit: Option<(u16, RECT, &'static str)> = None;
+            for (id, r, tip) in a.icon_tips.iter() {
+                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                    hit = Some((*id, *r, *tip));
+                }
+            }
+            let now = crate::hover::now_ms();
+            if a.hover_icon != hit.map(|h| h.0) {
+                a.hover_icon = hit.map(|h| h.0);
+                a.hover_since = now;
+                a.tip = None;
+                InvalidateRect(hwnd, None, false);
+            } else if let Some((_, r, tip)) = hit {
+                if a.tip.is_none() && now - a.hover_since > 500 {
+                    a.tip = Some((tip, r));
+                    InvalidateRect(hwnd, None, false);
+                }
+            }
             LRESULT(0)
         }
         WM_TIMER => {
@@ -4912,6 +5111,8 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
         CMD_SAVE_WORD => {
             a.save_current();
         }
+        CMD_BIGGER => a.set_zoom(a.settings.zoom + 0.15, hwnd),
+        CMD_SMALLER => a.set_zoom(a.settings.zoom - 0.15, hwnd),
         CMD_PIN_FOLDER => {
             if let Some(folder) = pick_folder(hwnd) {
                 let path = folder.to_string_lossy().to_string();
@@ -4980,8 +5181,8 @@ fn build_menu(hwnd: HWND) {
         let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_THEME_LIGHT as usize, w!("Theme: Light"));
         let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_THEME_VERBACE as usize, w!("Theme: Verbace-like"));
         let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_BIGGER as usize, w!("Bigger text"));
-        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_SMALLER as usize, w!("Smaller text"));
+        let _ = AppendMenuW(view, MF_STRING, CMD_BIGGER as usize, w!("Bigger text"));
+        let _ = AppendMenuW(view, MF_STRING, CMD_SMALLER as usize, w!("Smaller text"));
 
         let tools = CreatePopupMenu().unwrap_or_default();
         let _ = AppendMenuW(tools, MF_STRING, CMD_DIAG as usize, w!("Diagnostics..."));
