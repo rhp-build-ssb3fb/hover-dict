@@ -4268,17 +4268,21 @@ impl App {
             RestoreDC(hdc, saved);
         }
 
+        let mut status_w = 0;
         if !self.status.is_empty() {
             let s = self.status.clone();
+            status_w = p.measure_text(&s, 10.5, 400, false).0;
             p.text_at(&s, PAD, h - 30, 10.5, 400, true, t.dim, false);
         }
         // Whether Arabic can be read off the screen depends on this Windows install and nothing
         // in the app can change it, so the status bar says it in plain words and keeps saying it
-        // rather than leaving it to a message that the next search would wipe.
+        // rather than leaving it to a message that the next search would wipe. When a status is
+        // showing too, it takes the line above: the two used to be drawn over each other.
         {
             let ar = crate::ocr::arabic_plain_words();
             let (aw, _) = p.measure_text(&ar, 10.5, 400, false);
-            p.text_at(&ar, (w - PAD - aw).max(PAD), h - 30, 10.5, 400, false, t.dim, false);
+            let note_y = if status_w > 0 && h > 70 { h - 48 } else { h - 30 };
+            p.text_at(&ar, (w - PAD - aw).max(PAD), note_y, 10.5, 400, false, t.dim, false);
         }
 
         if self.show_popup && self.offscreen {
