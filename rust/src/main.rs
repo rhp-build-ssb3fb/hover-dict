@@ -4440,7 +4440,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if !a.edit.is_invalid() {
                 unsafe {
                     let _ = SetFocus(a.edit);
-                    let _ = PostMessageW(a.edit, WM_CHAR, wp, lp);
+                    SendMessageW(a.edit, WM_CHAR, wp, lp);
                 }
             }
             LRESULT(0)
