@@ -87,6 +87,58 @@ pub fn mostly_arabic(s: &str) -> bool {
     ar > lat
 }
 
+// Arabic that came back shaped: the presentation forms a screen reader can return carry
+// the letter's joined form, and a dictionary headword is written with the plain letter.
+// Every shaped code point is folded back to the letter it is a form of, so the lookup key
+// of a read word is the same key as the headword it belongs to. Lam-alef ligatures come
+// back as the two letters they stand for.
+pub fn base_of_shaped(c: char) -> Option<&'static str> {
+    let s = match c as u32 {
+        0xFE80 => "\u{0621}",
+        0xFE81 | 0xFE82 => "\u{0622}",
+        0xFE83 | 0xFE84 => "\u{0623}",
+        0xFE85 | 0xFE86 => "\u{0624}",
+        0xFE87 | 0xFE88 => "\u{0625}",
+        0xFE89..=0xFE8C => "\u{0626}",
+        0xFE8D | 0xFE8E => "\u{0627}",
+        0xFE8F..=0xFE92 => "\u{0628}",
+        0xFE93 | 0xFE94 => "\u{0629}",
+        0xFE95..=0xFE98 => "\u{062A}",
+        0xFE99..=0xFE9C => "\u{062B}",
+        0xFE9D..=0xFEA0 => "\u{062C}",
+        0xFEA1..=0xFEA4 => "\u{062D}",
+        0xFEA5..=0xFEA8 => "\u{062E}",
+        0xFEA9 | 0xFEAA => "\u{062F}",
+        0xFEAB | 0xFEAC => "\u{0630}",
+        0xFEAD | 0xFEAE => "\u{0631}",
+        0xFEAF | 0xFEB0 => "\u{0632}",
+        0xFEB1..=0xFEB4 => "\u{0633}",
+        0xFEB5..=0xFEB8 => "\u{0634}",
+        0xFEB9..=0xFEBC => "\u{0635}",
+        0xFEBD..=0xFEC0 => "\u{0636}",
+        0xFEC1..=0xFEC4 => "\u{0637}",
+        0xFEC5..=0xFEC8 => "\u{0638}",
+        0xFEC9..=0xFECC => "\u{0639}",
+        0xFECD..=0xFED0 => "\u{063A}",
+        0xFED1..=0xFED4 => "\u{0641}",
+        0xFED5..=0xFED8 => "\u{0642}",
+        0xFED9..=0xFEDC => "\u{0643}",
+        0xFEDD..=0xFEE0 => "\u{0644}",
+        0xFEE1..=0xFEE4 => "\u{0645}",
+        0xFEE5..=0xFEE8 => "\u{0646}",
+        0xFEE9..=0xFEEC => "\u{0647}",
+        0xFEED | 0xFEEE => "\u{0648}",
+        0xFEEF | 0xFEF0 => "\u{0649}",
+        0xFEF1..=0xFEF4 => "\u{064A}",
+        0xFEF5 | 0xFEF6 => "\u{0644}\u{0627}",
+        0xFEF7 | 0xFEF8 => "\u{0644}\u{0623}",
+        0xFEF9 | 0xFEFA => "\u{0644}\u{0625}",
+        0xFEFB | 0xFEFC => "\u{0644}\u{0622}",
+        _ => return None,
+    };
+    Some(s)
+}
+
 // The same word however a source voweled or accented it: Arabic harakat, the
 // tatweel and Latin combining marks all go before anything is compared.
 pub fn key_text(s: &str) -> String {
@@ -97,6 +149,10 @@ pub fn key_text(s: &str) -> String {
             continue;
         }
         if u == 0x0670 || u == 0x0640 || (0x06D6..=0x06ED).contains(&u) {
+            continue;
+        }
+        if let Some(rep) = base_of_shaped(c) {
+            out.push_str(rep);
             continue;
         }
         out.push(c);
@@ -7577,6 +7633,95 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     for t in [target.as_mut(), target2.as_mut()].into_iter().flatten() {
         let _ = t.kill();
         let _ = t.wait();
+    }
+    // (f) Arabic off the pixels: a line drawn into a bitmap, read back by the same reader
+    // the hover uses, and the word under the pointer asserted against the headword. An
+    // Arabic hover must come back in Arabic letters, not as a Latin word from whichever
+    // engine answered first.
+    {
+        let drawn = "\u{0633}\u{064A}\u{0627}\u{0631}\u{0629}"; // siyara
+        let want = crate::model::norm(&crate::model::key_text(drawn));
+        let mut ran = false;
+        if let Some(mut sf) = Surface::new(420, 90) {
+            unsafe {
+                let _ = FillRect(
+                    sf.dc,
+                    &RECT { left: 0, top: 0, right: 420, bottom: 90 },
+                    HBRUSH(GetStockObject(WHITE_BRUSH).0),
+                );
+            }
+            {
+                let mut p = Painter::new(sf.dc);
+                p.text_at(drawn, 40, 26, 26.0, 400, false, COLORREF(0x000000), true);
+            }
+            // The pointer goes to the middle of what was actually drawn, found from the
+            // pixels, so the probe does not depend on guessing the line's width.
+            let mut x0 = 420i32;
+            let mut y0 = 90i32;
+            let mut x1 = -1i32;
+            let mut y1 = -1i32;
+            {
+                let px = sf.pixels();
+                for y in 0..90i32 {
+                    for x in 0..420i32 {
+                        let i = ((y * 420 + x) * 4) as usize;
+                        if i + 3 >= px.len() {
+                            continue;
+                        }
+                        let b = px[i] as u32;
+                        let g = px[i + 1] as u32;
+                        let r = px[i + 2] as u32;
+                        if (r * 299 + g * 587 + b * 114) / 1000 < 140 {
+                            if x < x0 { x0 = x; }
+                            if y < y0 { y0 = y; }
+                            if x > x1 { x1 = x; }
+                            if y > y1 { y1 = y; }
+                        }
+                    }
+                }
+            }
+            let _ = sf.save(&out.join("selftest-arabic.png").to_string_lossy());
+            if x1 < x0 || y1 < y0 {
+                fails += 1;
+                lines.push("7g Arabic read: the Arabic line drew nothing, so nothing could be read".into());
+            } else {
+                ran = true;
+                let px = (x0 + x1) / 2;
+                let py = (y0 + y1) / 2;
+                let r = crate::ocr::read_pixels(
+                    sf.pixels(),
+                    420,
+                    90,
+                    px,
+                    py,
+                    0,
+                    0,
+                    RECT::default(),
+                    &["ar", "en-US"],
+                );
+                let shaped = crate::ocr::presentation_forms(&r.text);
+                let letters = r.text.chars().any(crate::model::is_arabic_char);
+                let got = crate::model::norm(&crate::model::key_text(&r.text));
+                lines.push(format!(
+                    "7g Arabic read: drew {:?} at ({}, {}), word {:?}, arabic letters {}, shaped forms {}, key match {}, read {:.1} ms",
+                    drawn, px, py, r.text, letters, shaped, got == want, r.ms_prep + r.ms_ocr
+                ));
+                for l in r.log.iter().take(4) {
+                    lines.push(format!("   stage: {}", l));
+                }
+                if !letters || got != want {
+                    fails += 1;
+                    lines.push(format!(
+                        "   FAIL the Arabic word came back as {:?} (key {:?}, wanted {:?})",
+                        r.text, got, want
+                    ));
+                }
+            }
+        }
+        if !ran {
+            fails += 1;
+            lines.push("7g Arabic read: the reader could not be run on drawn Arabic".into());
+        }
     }
     // (e) a real third-party program whose text the accessibility tree can see: notepad.
     // Same dwell, same heartbeat and CPU check, same popup and word assertion.
