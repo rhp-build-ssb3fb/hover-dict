@@ -5764,6 +5764,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
     let after = a.idx.as_ref().map(|i| i.count()).unwrap_or(0);
+    let built = BUILD.lock().ok().and_then(|g| g.map(|(e, f, ms)| (e, f, ms)));
     let registered = extra_list_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| t.contains("selftest-drop.tsv"))
@@ -5772,6 +5773,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         "6 drop: files seen {} -> {}, entries {} -> {}, word found {}, registered in place {}, status: {}",
         files_before, a.all_files().len(), before, after, found, registered, a.status
     ));
+    lines.push(format!("   rebuild reported {:?}", built));
     if !registered || !found {
         fails += 1;
         lines.push("   FAIL the dropped file was not taken".into());
@@ -5793,16 +5795,23 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let _ = GetWindowRect(hwnd, &mut wr);
         SetCursorPos(wr.left + 160, wr.top + 34 + 560);
     }
-    a.dwell_start = 0;
     let mut shown = false;
     for _ in 0..80 {
+        // Keep the dwell anchored on the pointer, so the "moved away" rule never fires
+        // while the test waits for the word.
+        let (cx, cy) = crate::hover::cursor();
+        a.dwell_pt = (cx, cy);
+        if a.dwell_start == 0 {
+            a.dwell_start = crate::hover::now_ms() - 500;
+        }
+        a.hover_busy = false;
         hover_tick();
         pump();
-        std::thread::sleep(std::time::Duration::from_millis(60));
         if a.show_popup {
             shown = true;
             break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(60));
     }
     lines.push(format!(
         "7 hover: popup {} at {}, word {:?}",
