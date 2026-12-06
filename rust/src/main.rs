@@ -893,11 +893,89 @@ pub fn read_file(path: &str) -> Result<Mdx, String> {
 }
 
 // Loads one MDX file into the map of normalised headword -> entries.
+fn read_text_pairs(path: &str) -> Result<(String, Vec<(String, String)>), String> {
+    fn flush(head: &mut String, body: &mut Vec<String>, out: &mut Vec<(String, String)>) {
+        if !head.is_empty() {
+            out.push((head.clone(), body.join("\n")));
+        }
+        head.clear();
+        body.clear();
+    }
+    let b = std::fs::read(path).map_err(|e| format!("{}: {}", path, e))?;
+    let t = String::from_utf8_lossy(&b).to_string();
+    let p = std::path::Path::new(path);
+    let stem = p
+        .file_stem()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut out: Vec<(String, String)> = Vec::new();
+    if ext == "dsl" {
+        // Lingvo DSL: a headword sits at the left edge, its senses are indented under it.
+        let mut head = String::new();
+        let mut body: Vec<String> = Vec::new();
+        for line in t.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if line.starts_with(' ') || line.starts_with('\t') {
+                body.push(line.trim().to_string());
+            } else if line.starts_with('#') {
+                continue;
+            } else {
+                flush(&mut head, &mut body, &mut out);
+                head = line.trim().to_string();
+            }
+        }
+        flush(&mut head, &mut body, &mut out);
+    } else {
+        // Plain lists: word then definition, tab or semicolon between them.
+        let mut first = true;
+        for line in t.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (head, body) = match line.split_once('\t') {
+                Some((a, b)) => (a.trim().to_string(), b.trim().to_string()),
+                None => match line.split_once(';') {
+                    Some((a, b)) => (a.trim().to_string(), b.trim().to_string()),
+                    None => (line.trim().to_string(), String::new()),
+                },
+            };
+            if first {
+                first = false;
+                let l = head.to_lowercase();
+                if l == "word" || l == "headword" || l == "entry" {
+                    continue;
+                }
+            }
+            if head.is_empty() {
+                continue;
+            }
+            out.push((head, body));
+        }
+    }
+    Ok((stem, out))
+}
+
 pub fn load_into(map: &mut HashMap<String, Vec<Entry>>, path: &str) -> Result<(String, usize), String> {
-    let m = read_file(path)?;
+    let ext = std::path::Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let (title, items) = if matches!(ext.as_str(), "tsv" | "txt" | "csv" | "dsl") {
+        read_text_pairs(path)?
+    } else {
+        let m = read_file(path)?;
+        (m.title, m.items)
+    };
     let mut added = 0usize;
-    for (head, body) in m.items.iter() {
-        let (senses, leftover) = crate::model::parse_senses(body, &m.title, head);
+    for (head, body) in items.iter() {
+        let (senses, leftover) = crate::model::parse_senses(body, &title, head);
         let mut e = Entry {
             head: head.clone(),
             phonetic: crate::model::first_phonetic(body),
@@ -905,7 +983,7 @@ pub fn load_into(map: &mut HashMap<String, Vec<Entry>>, path: &str) -> Result<(S
             senses,
             sources: Vec::new(),
         };
-        e.add_source(&m.title);
+        e.add_source(&title);
         if e.senses.is_empty() && !leftover.is_empty() {
             e.head_ar = leftover.join(crate::model::AR_SEP);
         }
@@ -932,7 +1010,7 @@ pub fn load_into(map: &mut HashMap<String, Vec<Entry>>, path: &str) -> Result<(S
             list.push(e);
         }
     }
-    Ok((m.title, added))
+    Ok((title, added))
 }
 }
 
@@ -4409,12 +4487,28 @@ fn hover_tick() {
             return;
         }
         a.hover_busy = true;
+        if let Ok(mut l) = crate::hover::OCRLOG.lock() {
+            l.push(format!("tick: dwell met at {},{}", x, y));
+        }
         let hwnd_raw = a.hwnd.0 as isize;
         let ocr_on = a.settings.ocr;
         let avoid = a.popup_rect;
         let lang = LANGS[a.settings.lang as usize % 7].to_string();
         std::thread::spawn(move || {
-            let mut word = crate::hover::word_at(x, y).unwrap_or_default();
+            let got = std::panic::catch_unwind(|| crate::hover::word_at(x, y));
+            let mut word = match &got {
+                Ok(Some(w)) => w.clone(),
+                Ok(None) => String::new(),
+                Err(_) => {
+                    if let Ok(mut l) = crate::hover::OCRLOG.lock() {
+                        l.push("tick: the accessibility read panicked".to_string());
+                    }
+                    String::new()
+                }
+            };
+            if let Ok(mut l) = crate::hover::OCRLOG.lock() {
+                l.push(format!("tick: word {:?} ocr {}", word, ocr_on));
+            }
             if word.is_empty() && ocr_on {
                 // Nothing exposes the word, so the reader gets it off the screen. It runs
                 // on its own thread, warm, and posts the word back when it has it.
@@ -4428,6 +4522,9 @@ fn hover_tick() {
                     "Russian" => "ru",
                     _ => "en-US",
                 };
+                if let Ok(mut l) = crate::hover::OCRLOG.lock() {
+                    l.push("tick: reader asked".to_string());
+                }
                 crate::ocr::request(hwnd_raw, x, y, avoid, &[tag.to_string(), "en-US".to_string(), "ar".to_string()]);
                 return;
             }
