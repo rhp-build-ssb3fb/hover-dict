@@ -6528,6 +6528,7 @@ fn shot_window(hwnd: HWND, path: &std::path::Path) -> bool {
     a.offscreen = true;
     unsafe {
         InvalidateRect(hwnd, None, false);
+        let _ = UpdateWindow(hwnd);
     }
     pump();
     let done = shot_window_raw(hwnd, path);
