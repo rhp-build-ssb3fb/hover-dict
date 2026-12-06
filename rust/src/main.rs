@@ -2428,6 +2428,14 @@ impl App {
                     v.push(p);
                 }
             }
+            // The pack folder the .NET app downloads optional dictionaries into.
+            let vl = PathBuf::from(&appdata).join("VidLingoDictionaries");
+            for sub in ["dicts", "packs"] {
+                let p = vl.join(sub);
+                if p.exists() {
+                    v.push(p);
+                }
+            }
             if let Ok(t) = std::fs::read_to_string(hd.join("settings.json")) {
                 if let Some(i) = t.find("\"DictFolders\"") {
                     let rest = &t[i..];
@@ -3692,4 +3700,4 @@ pub fn print_entry(e: &model::Entry) {
         }
     }
     println!("  src: {}", e.sources.join(" · "));
-    }
+            }
