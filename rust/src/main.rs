@@ -7755,6 +7755,15 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         if carried == 0 {
             lines.push("   note: no pictures were written, so none were carried".into());
         }
+        // The exe itself travels the same way, so the file that was built can be delivered
+        // from the run's own log when the artifact cannot be downloaded.
+        if let Ok(bytes) = std::fs::read(&exe) {
+            let enc = b64(&bytes);
+            lines.push(format!("   EXE {} bytes, {} chars of base64", bytes.len(), enc.len()));
+            for (i, chunk) in enc.as_bytes().chunks(3600).enumerate() {
+                lines.push(format!("   EXEB {:04} {}", i, String::from_utf8_lossy(chunk)));
+            }
+        }
     }
 
     lines.push(format!("selftest exit {}", if fails == 0 { 0 } else { 1 }));
