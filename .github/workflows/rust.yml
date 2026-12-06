@@ -89,6 +89,12 @@ jobs:
           Shot "favs"      "$PWD\shots\rust-favs.png"      "$PWD\shots\rust-favs.txt"
           Shot "quiz"      "$PWD\shots\rust-quiz.png"      "$PWD\shots\rust-quiz.txt"
           Shot "hoverocr"  "$PWD\shots\rust-hoverocr.png"  "$PWD\shots\rust-hoverocr.txt"
+          foreach ($m in 0,1,2) {
+            $env:HOVERDICT_PANEL = "$m"
+            $p = Start-Process -FilePath $exe -ArgumentList @("--phase", "hovermode", "--screenshot", "$PWD\shots\rust-panel$m.png", "--ui-dump", "$PWD\shots\rust-panel$m.txt") -PassThru -NoNewWindow
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); "phase hovermode$m TIMED OUT" }
+            "phase hovermode$m exit=$($p.ExitCode)"
+          }
 
       - name: Timing, keystroke to first result
         shell: pwsh
