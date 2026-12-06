@@ -8197,7 +8197,13 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 unsafe {
                     on_top = WindowFromPoint(POINT { x: (pr.left + pr.right) / 2, y: (pr.top + pr.bottom) / 2 }) == popup;
                 }
-                placed = (pr.top - r.bottom).abs() <= 4;
+                // The title's bottom edge is in client coordinates; the popup's is on the
+                // screen, so the anchor has to be converted before they are compared.
+                let mut anchor = POINT { x: r.left, y: r.bottom };
+                unsafe {
+                    let _ = ClientToScreen(hwnd, &mut anchor);
+                }
+                placed = (pr.left - anchor.x).abs() <= 4 && (pr.top - anchor.y).abs() <= 4;
                 let (sc, varied) = screen_pixels(pr, DARK.card);
                 if varied {
                     share = sc;
