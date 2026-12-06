@@ -3995,6 +3995,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let word = String::from_raw_parts(lp.0 as *mut u8, wp.0, wp.0);
             let a = app();
             a.hover_busy = false;
+            if let Ok(mut log) = crate::hover::OCRLOG.lock() {
+                for l in log.iter() {
+                    a.note(l);
+                }
+                log.clear();
+            }
             if !word.is_empty() && word != a.last_hover {
                 a.last_hover = word.clone();
                 let t0 = std::time::Instant::now();
@@ -4113,6 +4119,8 @@ fn hover_tick() {
         std::thread::spawn(move || {
             let mut word = crate::hover::word_at(x, y).unwrap_or_default();
             if word.is_empty() && ocr_on {
+                // Nothing exposes the word, so the reader gets it off the screen. It runs
+                // on its own thread, warm, and posts the word back when it has it.
                 let tag = match lang.as_str() {
                     "Arabic" => "ar",
                     "English" => "en-US",
@@ -4123,18 +4131,8 @@ fn hover_tick() {
                     "Russian" => "ru",
                     _ => "en-US",
                 };
-                let r = crate::ocr::word_at(x, y, avoid, &[tag, "en-US", "ar"]);
-                if !r.text.is_empty() {
-                    word = r.text;
-                }
-                let mut log = crate::hover::OCRLOG.lock().unwrap();
-                log.push(format!(
-                    "ocr stages: grab {:.1} ms, prep {:.1} ms, ocr {:.1} ms",
-                    r.ms_grab, r.ms_prep, r.ms_ocr
-                ));
-                for l in r.log.iter() {
-                    log.push(l.clone());
-                }
+                crate::ocr::request(hwnd_raw, x, y, avoid, &[tag.to_string(), "en-US".to_string(), "ar".to_string()]);
+                return;
             }
             let b = word.into_bytes();
             let n = b.len();
@@ -5265,6 +5263,7 @@ pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
 }
 
 pub fn run(args: Vec<String>) {
+    crate::ocr::start();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -5563,11 +5562,10 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
             "hoverocr" => {
                 a.query = word.clone();
                 a.run_search(w);
-                a.probe = Some((120, 296, "HoverDict".to_string()));
+                a.probe = Some((120, 552, "HoverDict".to_string()));
                 a.build_popup(&word);
                 a.popup_rect = RECT { left: 470, top: 300, right: 470 + a.popup_w, bottom: 300 + a.popup_h };
                 a.show_popup = true;
-                let mut r = None;
                 if let Some(sf) = Surface::new(w, h) {
                     a.offscreen = true;
                     a.paint(sf.dc, w, h);
@@ -5575,23 +5573,40 @@ fn run_phase(phase: &str, shot: &str, dump: Option<&str>) {
                     let _ = sf.save(shot);
                     // The reader runs on the very pixels this build drew, so the word it
                     // returns can be checked against the word on the page.
-                    r = Some(crate::ocr::read_pixels(sf.pixels(), w, h, 200, 316, 0, 0, a.popup_rect, &["en-US", "ar"]));
+                    for round in 0..2 {
+                        let r = crate::ocr::read_pixels(sf.pixels(), w, h, 200, 572, 0, 0, a.popup_rect, &["en-US", "ar"]);
+                        a.note(&format!(
+                            "hoverocr: read {} on our own pixels: prep {:.1} ms, read {:.1} ms, total {:.1} ms, word {:?}",
+                            round + 1,
+                            r.ms_prep,
+                            r.ms_ocr,
+                            r.ms_prep + r.ms_ocr,
+                            r.text
+                        ));
+                        if round == 0 {
+                            for l in r.log.iter() {
+                                a.note(l);
+                            }
+                        }
+                    }
                 }
                 a.show_popup = false;
                 a.probe = None;
-                if let Some(r) = r {
-                    a.note(&format!(
-                        "hoverocr: prep {:.1} ms, read {:.1} ms, total {:.1} ms",
-                        r.ms_prep,
-                        r.ms_ocr,
-                        r.ms_prep + r.ms_ocr
-                    ));
-                    a.note(&format!("hoverocr: the reader returned {:?} for the word on the page", r.text));
-                    for l in r.log.iter() {
-                        a.note(l);
+                // The live path: a job to the reader thread that holds the engines.
+                crate::ocr::request(a.hwnd.0 as isize, 200, 572, a.popup_rect, &["en-US".to_string(), "ar".to_string()]);
+                for _ in 0..80 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if let Ok(last) = crate::ocr::LAST.lock() {
+                        if let Some(r) = last.as_ref() {
+                            a.note(&format!(
+                                "hoverocr: reader thread on the live path: grab {:.1} ms, prep {:.1} ms, read {:.1} ms, word {:?}",
+                                r.ms_grab, r.ms_prep, r.ms_ocr, r.text
+                            ));
+                            break;
+                        }
                     }
                 }
-                // And the grab stage on the real desktop: pixels straight off the screen.
+                // And the grab stage off the real desktop.
                 let g = crate::ocr::word_at(150, 316, RECT::default(), &["en-US", "ar"]);
                 a.note(&format!(
                     "hoverocr: screen grab {:.1} ms, prep {:.1} ms, read {:.1} ms, text {:?}",
