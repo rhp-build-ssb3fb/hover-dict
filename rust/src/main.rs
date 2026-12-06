@@ -7311,6 +7311,20 @@ fn crc32(b: &[u8]) -> u32 {
     c ^ 0xFFFF_FFFF
 }
 
+// Hovering over another window is timing sensitive on a fresh session: the window may not be
+// painted yet, or the reader may fire before it settles. One retry on an empty word, no more.
+fn hover_case_retry(at: (i32, i32), ms: u64) -> (bool, u64, String) {
+    let mut r = hover_case(at, ms);
+    if r.2.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let again = hover_case(at, ms);
+        if !again.2.is_empty() {
+            r = again;
+        }
+    }
+    r
+}
+
 fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let a = unsafe { app() };
     let mut lines: Vec<String> = Vec::new();
@@ -7577,7 +7591,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let mut mode_pics = 0;
     for mode in 0..3u8 {
         a.settings.panel = mode;
-        let h = hover_case((TARGET_X + 78, TARGET_Y + 60), 4000);
+        let h = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
         let mut pic = false;
         if h.0 {
             let shot = out.join(format!("selftest-hover-mode{}.png", mode));
@@ -7623,7 +7637,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     if let Some(t) = target.as_mut() { let _ = t.kill(); let _ = t.wait(); }
     let mut target2 = std::process::Command::new(&exe).arg("--target-edit").spawn().ok();
     std::thread::sleep(std::time::Duration::from_millis(1200));
-    let acc = hover_case((TARGET_X + 60, TARGET_Y + 45), 4000);
+    let acc = hover_case_retry((TARGET_X + 60, TARGET_Y + 45), 4000);
     let (acc_live, acc_cpu, acc_ans, acc_sent) = responsiveness(hwnd, 10);
     lines.push(format!(
         "7d readable text in another app: popup {}, took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
@@ -7641,99 +7655,141 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let _ = t.kill();
         let _ = t.wait();
     }
-    // (f) Arabic off the pixels: a line drawn into a bitmap, read back by the same reader
-    // the hover uses, and the word under the pointer asserted against the headword. An
-    // Arabic hover must come back in Arabic letters, not as a Latin word from whichever
-    // engine answered first.
+    // (g) The two Arabic fixes that need no OCR engine at all, so they hold on every machine:
+    // the engine order follows the language asked for, and a shaped presentation form folds
+    // back to the same key as the plain headword.
     {
-        let drawn = "\u{0633}\u{064A}\u{0627}\u{0631}\u{0629}"; // siyara
-        let want = crate::model::norm(&crate::model::key_text(drawn));
-        let mut ran = false;
-        if let Some(mut sf) = Surface::new(420, 90) {
-            unsafe {
-                let _ = FillRect(
-                    sf.dc,
-                    &RECT { left: 0, top: 0, right: 420, bottom: 90 },
-                    HBRUSH(GetStockObject(WHITE_BRUSH).0),
-                );
-            }
-            {
-                let mut p = Painter::new(sf.dc);
-                p.text_at(drawn, 40, 26, 26.0, 400, false, COLORREF(0x000000), true);
-            }
-            // The pointer goes to the middle of what was actually drawn, found from the
-            // pixels, so the probe does not depend on guessing the line's width.
-            let mut x0 = 420i32;
-            let mut y0 = 90i32;
-            let mut x1 = -1i32;
-            let mut y1 = -1i32;
-            {
-                let px = sf.pixels();
-                for y in 0..90i32 {
-                    for x in 0..420i32 {
-                        let i = ((y * 420 + x) * 4) as usize;
-                        if i + 3 >= px.len() {
-                            continue;
-                        }
-                        let b = px[i] as u32;
-                        let g = px[i + 1] as u32;
-                        let r = px[i + 2] as u32;
-                        if (r * 299 + g * 587 + b * 114) / 1000 < 140 {
-                            if x < x0 { x0 = x; }
-                            if y < y0 { y0 = y; }
-                            if x > x1 { x1 = x; }
-                            if y > y1 { y1 = y; }
-                        }
-                    }
-                }
-            }
-            let _ = sf.save(&out.join("selftest-arabic.png").to_string_lossy());
-            if x1 < x0 || y1 < y0 {
-                fails += 1;
-                lines.push("7g Arabic read: the Arabic line drew nothing, so nothing could be read".into());
-            } else {
-                ran = true;
-                let px = (x0 + x1) / 2;
-                let py = (y0 + y1) / 2;
-                let r = crate::ocr::read_pixels(
-                    sf.pixels(),
-                    420,
-                    90,
-                    px,
-                    py,
-                    0,
-                    0,
-                    RECT::default(),
-                    &["ar", "en-US"],
-                );
-                let shaped = crate::ocr::presentation_forms(&r.text);
-                let letters = r.text.chars().any(crate::model::is_arabic_char);
-                let got = crate::model::norm(&crate::model::key_text(&r.text));
-                lines.push(format!(
-                    "7g Arabic read: drew {:?} at ({}, {}), word {:?}, arabic letters {}, shaped forms {}, key match {}, read {:.1} ms",
-                    drawn, px, py, r.text, letters, shaped, got == want, r.ms_prep + r.ms_ocr
-                ));
-                for l in r.log.iter().take(4) {
-                    lines.push(format!("   stage: {}", l));
-                }
-                if !letters || got != want {
-                    fails += 1;
-                    if !crate::ocr::has_language("ar") {
-                        lines.push(
-                            "   this machine has no Arabic OCR engine: no Arabic read can succeed here until the ar-SA OCR language is installed".into(),
-                        );
-                    }
-                    lines.push(format!(
-                        "   FAIL the Arabic word came back as {:?} (key {:?}, wanted {:?})",
-                        r.text, got, want
-                    ));
-                }
-            }
-        }
-        if !ran {
+        let order = crate::ocr::engine_order(&["ar", "en-US"]);
+        let first_ar = order.first().map(|t| t.to_lowercase().starts_with("ar")).unwrap_or(false);
+        lines.push(format!(
+            "7g Arabic engines: asked ar first, built {:?}, first is arabic {}",
+            order, first_ar
+        ));
+        if !first_ar {
             fails += 1;
-            lines.push("7g Arabic read: the reader could not be run on drawn Arabic".into());
+            lines.push("   FAIL the Arabic engine was not first for an Arabic read".into());
         }
+        // A word as a screen reader can hand it back: presentation forms, and a lam-alef
+        // ligature, which stands for two letters.
+        let plain = "\u{0633}\u{064A}\u{0627}\u{0631}\u{0629}";
+        let shaped = "\u{FEB3}\u{FEF4}\u{FE8E}\u{FEB1}\u{FE94}";
+        let lig_plain = "\u{0644}\u{0627}";
+        let lig_shaped = "\u{FEFB}";
+        let k_plain = crate::model::norm(&crate::model::key_text(plain));
+        let k_shaped = crate::model::norm(&crate::model::key_text(shaped));
+        let k_lp = crate::model::norm(&crate::model::key_text(lig_plain));
+        let k_ls = crate::model::norm(&crate::model::key_text(lig_shaped));
+        lines.push(format!(
+            "7g Arabic key: shaped {:?} vs plain {:?}: {}; lam-alef {:?} vs {:?}: {}",
+            k_shaped,
+            k_plain,
+            k_shaped == k_plain,
+            k_ls,
+            k_lp,
+            k_ls == k_lp
+        ));
+        if k_shaped != k_plain || k_ls != k_lp {
+            fails += 1;
+            lines.push("   FAIL a shaped Arabic word did not fold to its headword's key".into());
+        }
+    }
+    // (h) Arabic off the pixels: a line drawn into a bitmap, read back by the same reader the
+    // hover uses. Only when this machine has an Arabic recogniser: when it does not, the line
+    // says so and the read is skipped, never passed.
+    if !crate::ocr::has_language("ar") {
+        lines.push(format!(
+            "7h Arabic read: no Arabic OCR on this machine, so the read is skipped; languages {:?}",
+            crate::ocr::available_languages()
+        ));
+    } else {
+    let drawn = "\u{0633}\u{064A}\u{0627}\u{0631}\u{0629}"; // siyara
+    let want = crate::model::norm(&crate::model::key_text(drawn));
+    let mut ran = false;
+    if let Some(mut sf) = Surface::new(420, 90) {
+        unsafe {
+            let _ = FillRect(
+                sf.dc,
+                &RECT { left: 0, top: 0, right: 420, bottom: 90 },
+                HBRUSH(GetStockObject(WHITE_BRUSH).0),
+            );
+        }
+        {
+            let mut p = Painter::new(sf.dc);
+            p.text_at(drawn, 40, 26, 26.0, 400, false, COLORREF(0x000000), true);
+        }
+        // The pointer goes to the middle of what was actually drawn, found from the
+        // pixels, so the probe does not depend on guessing the line's width.
+        let mut x0 = 420i32;
+        let mut y0 = 90i32;
+        let mut x1 = -1i32;
+        let mut y1 = -1i32;
+        {
+            let px = sf.pixels();
+            for y in 0..90i32 {
+                for x in 0..420i32 {
+                    let i = ((y * 420 + x) * 4) as usize;
+                    if i + 3 >= px.len() {
+                        continue;
+                    }
+                    let b = px[i] as u32;
+                    let g = px[i + 1] as u32;
+                    let r = px[i + 2] as u32;
+                    if (r * 299 + g * 587 + b * 114) / 1000 < 140 {
+                        if x < x0 { x0 = x; }
+                        if y < y0 { y0 = y; }
+                        if x > x1 { x1 = x; }
+                        if y > y1 { y1 = y; }
+                    }
+                }
+            }
+        }
+        let _ = sf.save(&out.join("selftest-arabic.png").to_string_lossy());
+        if x1 < x0 || y1 < y0 {
+            fails += 1;
+            lines.push("7h Arabic read: the Arabic line drew nothing, so nothing could be read".into());
+        } else {
+            ran = true;
+            let px = (x0 + x1) / 2;
+            let py = (y0 + y1) / 2;
+            let r = crate::ocr::read_pixels(
+                sf.pixels(),
+                420,
+                90,
+                px,
+                py,
+                0,
+                0,
+                RECT::default(),
+                &["ar", "en-US"],
+            );
+            let shaped = crate::ocr::presentation_forms(&r.text);
+            let letters = r.text.chars().any(crate::model::is_arabic_char);
+            let got = crate::model::norm(&crate::model::key_text(&r.text));
+            lines.push(format!(
+                "7h Arabic read: drew {:?} at ({}, {}), word {:?}, arabic letters {}, shaped forms {}, key match {}, read {:.1} ms",
+                drawn, px, py, r.text, letters, shaped, got == want, r.ms_prep + r.ms_ocr
+            ));
+            for l in r.log.iter().take(4) {
+                lines.push(format!("   stage: {}", l));
+            }
+            if !letters || got != want {
+                fails += 1;
+                if !crate::ocr::has_language("ar") {
+                    lines.push(
+                        "   this machine has no Arabic OCR engine: no Arabic read can succeed here until the ar-SA OCR language is installed".into(),
+                    );
+                }
+                lines.push(format!(
+                    "   FAIL the Arabic word came back as {:?} (key {:?}, wanted {:?})",
+                    r.text, got, want
+                ));
+            }
+        }
+    }
+    if !ran {
+        fails += 1;
+        lines.push("7h Arabic read: the reader could not be run on drawn Arabic".into());
+    }
     }
     // (e) a real third-party program whose text the accessibility tree can see: notepad.
     // Same dwell, same heartbeat and CPU check, same popup and word assertion.
