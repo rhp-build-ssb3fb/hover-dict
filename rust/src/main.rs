@@ -2520,6 +2520,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const WM_HOVER: u32 = WM_APP + 1;
 const WM_INDEXED: u32 = WM_APP + 2;
 const WM_SCAN: u32 = WM_APP + 3;
+// A ping the self test sends to prove the window still answers while the pointer rests.
+const WM_PING: u32 = WM_APP + 7;
+static PINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 // What the first-run search of the user's own folders found.
 static SCAN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 // What the first-run index build found, handed back to the window thread.
@@ -4412,6 +4415,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(a.hwnd, None, false);
             LRESULT(0)
         }
+        WM_PING => {
+            PINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            LRESULT(0)
+        }
         WM_HOVER => {
             let word = String::from_raw_parts(lp.0 as *mut u8, wp.0, wp.0);
             // A late answer is dropped: a hover that takes longer than the allowance is
@@ -5891,6 +5898,46 @@ fn synth_drop(hwnd: HWND, paths: &[String]) -> bool {
     true
 }
 
+// How much processor time this process has used, in seconds.
+fn cpu_seconds() -> f64 {
+    unsafe {
+        let mut c = FILETIME::default();
+        let mut e = FILETIME::default();
+        let mut k = FILETIME::default();
+        let mut u = FILETIME::default();
+        if GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).is_err() {
+            return 0.0;
+        }
+        let f = |x: FILETIME| (((x.dwHighDateTime as u64) << 32) | x.dwLowDateTime as u64) as f64;
+        (f(k) + f(u)) / 1e7
+    }
+}
+
+// Leave the pointer where it is for a while, the way a person does, and watch two things:
+// that the window still answers a posted message, and that the process is not burning the
+// processor while it waits.
+fn responsiveness(hwnd: HWND, secs: u64) -> (bool, f64, usize, usize) {
+    let a = unsafe { app() };
+    let cpu0 = cpu_seconds();
+    let pings0 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+    let t0 = crate::hover::now_ms();
+    let mut sent = 0usize;
+    while crate::hover::now_ms() - t0 < (secs * 1000) as i64 {
+        let (cx, cy) = crate::hover::cursor();
+        a.dwell_pt = (cx, cy);
+        a.hover_busy = false;
+        hover_tick();
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_PING, WPARAM(0), LPARAM(0));
+        }
+        sent += 1;
+        pump();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let answered = PINGS.load(std::sync::atomic::Ordering::SeqCst) - pings0;
+    (answered >= sent / 2, cpu_seconds() - cpu0, answered, sent)
+}
+
 // One hover case, bounded: it never waits longer than the caller allows, so a read that
 // hangs cannot freeze the window or the test.
 fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
@@ -6115,55 +6162,94 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     a.hover_on = true;
     a.hover_busy = false;
     let exe = std::env::current_exe().unwrap_or_default();
+    let exe_dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     unsafe {
         SetWindowPos(hwnd, HWND_TOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
         let _ = UpdateWindow(hwnd);
     }
     let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
 
-    // (a) our own window: never read, never a popup
-    let own = hover_case((140, 120), 1500);
-    lines.push(format!("7a own window: popup {}, took {} ms, word {:?}", own.0, own.1, own.2));
+    // (a) our own window: never read, never a popup, and still answering ten seconds later
+    let own = hover_case((140, 120), 1200);
+    let (own_live, own_cpu, own_ans, own_sent) = responsiveness(hwnd, 10);
+    lines.push(format!(
+        "7a own window: popup {}, took {} ms, word {:?}; ten seconds on it: answered {}/{}, cpu +{:.2} s",
+        own.0, own.1, own.2, own_ans, own_sent, own_cpu
+    ));
     if own.0 {
         fails += 1;
         lines.push("   FAIL the popup opened over our own window".into());
     }
-    if own.1 > 1900 {
+    if !own_live || own_cpu > 3.0 {
         fails += 1;
-        lines.push("   FAIL the own-window case overran its allowance".into());
+        lines.push("   FAIL the window stopped answering or burned the processor".into());
     }
 
     // (b) empty desktop
-    let desk = hover_case((sw - 6, 6), 1500);
-    lines.push(format!("7b desktop: popup {}, took {} ms, word {:?}", desk.0, desk.1, desk.2));
+    let desk = hover_case((sw - 6, 6), 1200);
+    let (desk_live, desk_cpu, desk_ans, desk_sent) = responsiveness(hwnd, 10);
+    lines.push(format!(
+        "7b desktop: popup {}, took {} ms; ten seconds on it: answered {}/{}, cpu +{:.2} s",
+        desk.0, desk.1, desk_ans, desk_sent, desk_cpu
+    ));
     if desk.0 {
         fails += 1;
         lines.push("   FAIL the popup opened over empty desktop".into());
     }
+    if !desk_live || desk_cpu > 3.0 {
+        fails += 1;
+        lines.push("   FAIL the window stopped answering over the desktop".into());
+    }
 
-    // (c) another process, no accessibility text: the word has to come off the screen
+    // (c) another process, no accessibility text: the word has to come off the screen,
+    // in each of the three panel modes, with a picture of each
     let mut target = std::process::Command::new(&exe).arg("--target").spawn().ok();
     std::thread::sleep(std::time::Duration::from_millis(1200));
     unsafe {
         SetWindowPos(hwnd, HWND_NOTOPMOST, 40, 40, w, h, SWP_SHOWWINDOW);
     }
-    let ocr = hover_case((TARGET_X + 78, TARGET_Y + 60), 4000);
-    lines.push(format!("7c other process, no text: popup {}, took {} ms, word {:?}", ocr.0, ocr.1, ocr.2));
-    if !ocr.0 {
-        fails += 1;
-        lines.push("   FAIL no popup over a window without accessibility text".into());
+    let mut mode_pics = 0;
+    for mode in 0..3u8 {
+        a.settings.panel = mode;
+        let h = hover_case((TARGET_X + 78, TARGET_Y + 60), 4000);
+        let mut pic = false;
+        if h.0 {
+            let shot = out.join(format!("selftest-hover-mode{}.png", mode));
+            pic = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
+            if pic {
+                mode_pics += 1;
+            }
+        }
+        lines.push(format!(
+            "7c mode {}: popup {}, took {} ms, word {:?}, picture {}",
+            mode, h.0, h.1, h.2, pic
+        ));
+        if !h.0 {
+            fails += 1;
+            lines.push(format!("   FAIL no popup over another app in mode {}", mode));
+        }
+        if h.2.to_lowercase() != "car" {
+            fails += 1;
+            lines.push(format!("   FAIL the word was {:?}, not car", h.2));
+        }
     }
-    if ocr.0 {
-        let shot = out.join("selftest-hover.png");
-        let ok = if a.popup.is_invalid() { false } else { shot_window(a.popup, &shot) };
-        lines.push(format!("   picture {} {}", shot.display(), ok));
+    a.settings.panel = 0;
+    // Ten seconds sitting on the other app: it must stay alive and quiet.
+    let (tgt_live, tgt_cpu, tgt_ans, tgt_sent) = responsiveness(hwnd, 10);
+    lines.push(format!(
+        "7c ten seconds over another app: answered {}/{}, cpu +{:.2} s, pictures {}",
+        tgt_ans, tgt_sent, tgt_cpu, mode_pics
+    ));
+    if !tgt_live || tgt_cpu > 3.0 {
+        fails += 1;
+        lines.push("   FAIL the window stopped answering over another app".into());
     }
     let last = crate::ocr::LAST.lock().ok().and_then(|g| {
         g.as_ref().map(|r| format!("{:?} grab {:.1} prep {:.1} read {:.1}", r.text, r.ms_grab, r.ms_prep, r.ms_ocr))
     });
     lines.push(format!("   reader {:?}", last));
     let ocrlog: Vec<String> = crate::hover::OCRLOG.lock().map(|g| g.clone()).unwrap_or_default();
-    for l in ocrlog.iter().rev().take(5) {
+    for l in ocrlog.iter().rev().take(4) {
         lines.push(format!("   stage: {}", l));
     }
 
@@ -6171,10 +6257,18 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let mut target2 = std::process::Command::new(&exe).arg("--target-edit").spawn().ok();
     std::thread::sleep(std::time::Duration::from_millis(1200));
     let acc = hover_case((TARGET_X + 60, TARGET_Y + 250), 4000);
-    lines.push(format!("7d other process, readable text: popup {}, took {} ms, word {:?}", acc.0, acc.1, acc.2));
+    let (acc_live, acc_cpu, acc_ans, acc_sent) = responsiveness(hwnd, 10);
+    lines.push(format!(
+        "7d readable text in another app: popup {}, took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
+        acc.0, acc.1, acc.2, acc_ans, acc_sent, acc_cpu
+    ));
     if !acc.0 {
         fails += 1;
         lines.push("   FAIL no popup over readable text in another process".into());
+    }
+    if !acc_live || acc_cpu > 3.0 {
+        fails += 1;
+        lines.push("   FAIL the window stopped answering over readable text".into());
     }
     for t in [target.as_mut(), target2.as_mut()].into_iter().flatten() {
         let _ = t.kill();
@@ -6183,6 +6277,80 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     if drop_ok.is_err() {
         fails += 1;
     }
+
+    // 9: discovery, laid out the way his machine is: a dictionary beside the app, one in
+    // the app's own dicts folder, one in a folder named in the .NET settings file.
+    let mut mdx_fixture: Option<PathBuf> = None;
+    for d in [exe_dir.join("dicts"), exe_dir.clone()] {
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref() == Some("mdx") {
+                    mdx_fixture = Some(p);
+                    break;
+                }
+            }
+        }
+        if mdx_fixture.is_some() {
+            break;
+        }
+    }
+    let mut disc: Vec<String> = Vec::new();
+    if let (Some(fx), Some(appdata), Some(profile)) = (
+        mdx_fixture.clone(),
+        crate::app::dictpaths::appdata_dir(),
+        crate::app::dictpaths::profile_dir(),
+    ) {
+        let hd = appdata.join("HoverDict");
+        let own = hd.join("dicts");
+        let _ = std::fs::create_dir_all(&own);
+        let a1 = own.join("in-appdata-dicts.mdx");
+        let _ = std::fs::copy(&fx, &a1);
+        let elsewhere = profile.join("Documents").join("My Dictionaries");
+        let _ = std::fs::create_dir_all(&elsewhere);
+        let a2 = elsewhere.join("in-a-settings-folder.mdx");
+        let _ = std::fs::copy(&fx, &a2);
+        // The .NET settings file, with the folder it points at. Put back as it was after.
+        let cfg = hd.join("settings.json");
+        let saved = std::fs::read(&cfg).ok();
+        let _ = std::fs::write(
+            &cfg,
+            format!(
+                "{{\n  \"DictFolders\": [\n    \"{}\"\n  ]\n}}\n",
+                elsewhere.to_string_lossy().replace('\\', "\\\\")
+            ),
+        );
+        let before_n = a.all_files().len();
+        a.reindex();
+        for _ in 0..100 {
+            pump();
+            if !a.building && a.all_files().len() > before_n {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let files = a.all_files();
+        let got1 = files.iter().any(|p| p.ends_with("in-appdata-dicts.mdx"));
+        let got2 = files.iter().any(|p| p.ends_with("in-a-settings-folder.mdx"));
+        disc.push(format!("appdata dicts folder found {}", got1));
+        disc.push(format!("settings.json folder found {}", got2));
+        disc.push(format!("files {} -> {}", before_n, files.len()));
+        if !got1 || !got2 {
+            fails += 1;
+            disc.push("FAIL discovery missed a dictionary that was there".into());
+        }
+        if let Some(t) = saved {
+            let _ = std::fs::write(&cfg, t);
+        } else {
+            let _ = std::fs::remove_file(&cfg);
+        }
+        let _ = std::fs::remove_file(&a1);
+        let _ = std::fs::remove_file(&a2);
+    } else {
+        disc.push("no mdx fixture or no profile to lay the test out in".to_string());
+        fails += 1;
+    }
+    lines.push(format!("9 discovery: {}", disc.join(", ")));
 
     // 8: the three panel modes, each photographed
     let word = if a.popup_word.is_empty() { "car".to_string() } else { a.popup_word.clone() };
