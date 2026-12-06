@@ -4119,6 +4119,14 @@ impl App {
             let s = self.status.clone();
             p.text_at(&s, PAD, h - 30, 10.5, 400, true, t.dim, false);
         }
+        // Whether Arabic can be read off the screen depends on this Windows install and nothing
+        // in the app can change it, so the status bar says it in plain words and keeps saying it
+        // rather than leaving it to a message that the next search would wipe.
+        {
+            let ar = crate::ocr::arabic_plain_words();
+            let (aw, _) = p.measure_text(&ar, 10.5, 400, false);
+            p.text_at(&ar, (w - PAD - aw).max(PAD), h - 30, 10.5, 400, false, t.dim, false);
+        }
 
         if self.show_popup && self.offscreen {
             let r = self.popup_rect;
@@ -7337,6 +7345,11 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     lines.push(format!(
         "0 ocr languages on this machine: {:?}",
         crate::ocr::available_languages()
+    ));
+    // What the status bar says, so the log and the picture agree.
+    lines.push(format!(
+        "0b status bar: {}",
+        crate::ocr::arabic_plain_words()
     ));
     let _ = std::fs::create_dir_all(out);
     let mut rc = RECT::default();
