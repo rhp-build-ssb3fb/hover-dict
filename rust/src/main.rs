@@ -2252,12 +2252,62 @@ static SCAN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None
 static BUILD: std::sync::Mutex<Option<(usize, usize, f64)>> = std::sync::Mutex::new(None);
 const PAD: i32 = 26;
 const HEAD_H: i32 = 62;
+// The shell above the search row: icon bar, tab bar, bookmark bar.
+const ICON_H: i32 = 34;
+const TABS_H: i32 = 30;
+const BOOK_H: i32 = 28;
+const SHELL_H: i32 = ICON_H + TABS_H + BOOK_H;
+
+// Commands the menu and the icon bar send.
+const CMD_NEW_TAB: u16 = 1001;
+const CMD_CLOSE_TAB: u16 = 1002;
+const CMD_EXPORT_SAVED: u16 = 1003;
+const CMD_IMPORT_LIST: u16 = 1004;
+const CMD_EXIT: u16 = 1005;
+const CMD_COPY_WORD: u16 = 1011;
+const CMD_COPY_DEF: u16 = 1012;
+const CMD_CLEAR_BOX: u16 = 1013;
+const CMD_CLEAR_HISTORY: u16 = 1014;
+const CMD_VIEW_FULL: u16 = 1021;
+const CMD_VIEW_COMPACT: u16 = 1022;
+const CMD_THEME_DARK: u16 = 1023;
+const CMD_THEME_LIGHT: u16 = 1024;
+const CMD_THEME_VERBACE: u16 = 1025;
+const CMD_BIGGER: u16 = 1026;
+const CMD_SMALLER: u16 = 1027;
+const CMD_DIAG: u16 = 1031;
+const CMD_PAUSE_HOVER: u16 = 1032;
+const CMD_OPEN_DICT_DIR: u16 = 1033;
+const CMD_RELOAD_DICTS: u16 = 1034;
+const CMD_PACKS: u16 = 1035;
+const CMD_ABOUT: u16 = 1041;
+const CMD_SHORTCUTS: u16 = 1042;
+const CMD_PAGE_SEARCH: u16 = 1051;
+const CMD_PAGE_FAV: u16 = 1052;
+const CMD_PAGE_QUIZ: u16 = 1053;
+const CMD_PAGE_HISTORY: u16 = 1054;
+const CMD_PAGE_DICTS: u16 = 1055;
+const CMD_PAGE_SETTINGS: u16 = 1056;
+const CMD_ADD_FOLDER: u16 = 1061;
+const CMD_ADD_FILES: u16 = 1062;
+const CMD_SAVE_WORD: u16 = 1063;
+const CMD_SPEAK: u16 = 1064;
+const CMD_WEB: u16 = 1065;
+const CMD_MENU_ALL: u16 = 1066;
 const EN_CHANGE: u32 = 0x0300;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum View {
     Search,
     History,
+}
+
+#[derive(Clone)]
+pub struct Tab {
+    pub title: String,
+    pub query: String,
+    pub view: View,
+    pub scroll: i32,
 }
 
 pub struct App {
@@ -2275,6 +2325,14 @@ pub struct App {
     pub add_dir_chip: RECT,
     pub add_file_chip: RECT,
     pub scanning: bool,
+    pub icon_rects: Vec<(u16, RECT)>,
+    pub tab_rects: Vec<(usize, RECT)>,
+    pub newtab_rect: RECT,
+    pub closetab_rect: RECT,
+    pub book_rects: Vec<(String, RECT)>,
+    pub tabs: Vec<Tab>,
+    pub tab: usize,
+    pub pins: Vec<String>,
     pub hist_rows: Vec<(String, RECT, RECT)>,
     pub hist_mem: std::collections::HashSet<String>,
     pub hist_off: usize,
@@ -2378,6 +2436,14 @@ impl App {
             add_dir_chip: RECT::default(),
             add_file_chip: RECT::default(),
             scanning: false,
+            icon_rects: Vec::new(),
+            tab_rects: Vec::new(),
+            newtab_rect: RECT::default(),
+            closetab_rect: RECT::default(),
+            book_rects: Vec::new(),
+            tabs: vec![Tab { title: "Dictionary".into(), query: String::new(), view: View::Search, scroll: 0 }],
+            tab: 0,
+            pins: Vec::new(),
             hist_chip: RECT::default(),
             hist_rows: Vec::new(),
             hist_mem: std::collections::HashSet::new(),
@@ -2753,6 +2819,163 @@ impl App {
         y + 10
     }
 
+    // ---- the shell: icon bar, tab bar, bookmark bar ----
+
+    fn paint_shell(&mut self, p: &mut Painter, w: i32) {
+        let t = &DARK;
+        p.fill(RECT { left: 0, top: 0, right: w, bottom: ICON_H }, t.bg);
+        p.hline(0, w, ICON_H - 1, t.sep);
+
+        let items: [(u16, &str, bool); 11] = [
+            (CMD_PAGE_SEARCH, "Search", true),
+            (CMD_SAVE_WORD, "Save word", self.entry.is_some()),
+            (CMD_SPEAK, "Say", self.entry.is_some()),
+            (CMD_PAGE_FAV, "Favourites", false),
+            (CMD_PAGE_QUIZ, "Quiz", false),
+            (CMD_PAGE_HISTORY, "History", true),
+            (CMD_PAGE_DICTS, "Dictionaries", false),
+            (CMD_PAGE_SETTINGS, "Settings", false),
+            (CMD_SMALLER, "A-", false),
+            (CMD_BIGGER, "A+", false),
+            (CMD_WEB, "Web", false),
+        ];
+        self.icon_rects.clear();
+        let mut x = PAD;
+        for (id, label, on) in items {
+            let (tw, th) = p.measure_text(label, 10.0, 400, false);
+            let bw = tw + 20;
+            let r = RECT { left: x, top: 5, right: x + bw, bottom: ICON_H - 5 };
+            p.fill(r, if on { t.card } else { t.bg });
+            let fg = if on { t.text } else { t.dim };
+            p.text_at(label, r.left + 10, r.top + ((r.bottom - r.top) - th) / 2, 10.0, 400, false, fg, false);
+            self.icon_rects.push((id, r));
+            x += bw + 4;
+        }
+        let hr = RECT { left: w - PAD - 30, top: 5, right: w - PAD, bottom: ICON_H - 5 };
+        p.fill(hr, t.card);
+        let (hw, hh) = p.measure_text("\u{2630}", 11.0, 400, false);
+        p.text_at("\u{2630}", hr.left + (30 - hw) / 2, hr.top + ((hr.bottom - hr.top) - hh) / 2, 11.0, 400, false, t.text, false);
+        self.icon_rects.push((CMD_MENU_ALL, hr));
+
+        // tab bar
+        let ty = ICON_H;
+        p.fill(RECT { left: 0, top: ty, right: w, bottom: ty + TABS_H }, t.bg);
+        self.tab_rects.clear();
+        let mut tx = PAD;
+        for (i, tab) in self.tabs.clone().iter().enumerate() {
+            let (tw, th) = p.measure_text(&tab.title, 10.5, 400, false);
+            let bw = (tw + 34).min(200).max(96);
+            let r = RECT { left: tx, top: ty + 3, right: tx + bw, bottom: ty + TABS_H };
+            p.fill(r, if i == self.tab { t.card } else { t.bg });
+            let fg = if i == self.tab { t.text } else { t.dim };
+            p.text_at(&tab.title, r.left + 10, r.top + ((r.bottom - r.top) - th) / 2 - 1, 10.5, 400, false, fg, false);
+            if i == self.tab {
+                let (cw, ch) = p.measure_text("\u{2715}", 9.0, 400, false);
+                let cr = RECT { left: r.right - 20, top: r.top + 4, right: r.right - 4, bottom: r.bottom - 4 };
+                p.text_at("\u{2715}", cr.left + ((cr.right - cr.left) - cw) / 2, cr.top + ((cr.bottom - cr.top) - ch) / 2, 9.0, 400, false, t.dim, false);
+                self.closetab_rect = cr;
+            }
+            self.tab_rects.push((i, r));
+            tx += bw + 3;
+        }
+        let nr = RECT { left: tx + 2, top: ty + 3, right: tx + 28, bottom: ty + TABS_H };
+        p.fill(nr, t.bg);
+        let (pw, ph) = p.measure_text("+", 12.0, 400, false);
+        p.text_at("+", nr.left + (26 - pw) / 2, nr.top + ((nr.bottom - nr.top) - ph) / 2, 12.0, 400, false, t.dim, false);
+        self.newtab_rect = nr;
+        p.hline(0, w, ty + TABS_H - 1, t.sep);
+
+        // bookmark bar
+        let by = ICON_H + TABS_H;
+        p.fill(RECT { left: 0, top: by, right: w, bottom: by + BOOK_H }, t.bg);
+        let (lw, lh) = p.measure_text("Pinned:", 9.5, 700, false);
+        p.text_at("Pinned:", PAD, by + (BOOK_H - lh) / 2, 9.5, 700, false, t.dim, false);
+        self.book_rects.clear();
+        let mut bx = PAD + lw + 10;
+        if self.pins.is_empty() {
+            p.text_at("nothing pinned yet - use Tools > Open the dictionaries folder, then pin a dictionary", bx, by + (BOOK_H - lh) / 2, 9.5, 400, false, t.dim, false);
+        } else {
+            for label in self.pins.clone() {
+                let (tw, th) = p.measure_text(&label, 9.5, 400, false);
+                let bw = tw + 18;
+                let r = RECT { left: bx, top: by + 4, right: bx + bw, bottom: by + BOOK_H - 4 };
+                p.fill(r, t.card);
+                p.text_at(&label, r.left + 9, r.top + ((r.bottom - r.top) - th) / 2, 9.5, 400, false, t.text, false);
+                self.book_rects.push((label, r));
+                bx += bw + 4;
+            }
+        }
+        p.hline(0, w, by + BOOK_H - 1, t.sep);
+    }
+
+    fn switch_tab(&mut self, i: usize, w: i32) {
+        if i == self.tab || i >= self.tabs.len() {
+            return;
+        }
+        if let Some(cur) = self.tabs.get_mut(self.tab) {
+            cur.query = self.query.clone();
+            cur.view = self.view;
+            cur.scroll = self.scroll;
+        }
+        self.tab = i;
+        let t = self.tabs[i].clone();
+        self.query = t.query.clone();
+        self.view = t.view;
+        self.scroll = t.scroll;
+        unsafe {
+            let q = crate::ui::wide(&self.query);
+            SetWindowTextW(self.edit, PCWSTR(q.as_ptr()));
+        }
+        if self.view == View::History {
+            self.open_history(w);
+        } else if self.query.is_empty() {
+            self.welcome_page(w);
+        } else {
+            self.run_search(w);
+        }
+    }
+
+    fn new_tab(&mut self, w: i32) {
+        if let Some(cur) = self.tabs.get_mut(self.tab) {
+            cur.query = self.query.clone();
+            cur.view = self.view;
+            cur.scroll = self.scroll;
+        }
+        self.tabs.push(Tab { title: "New tab".into(), query: String::new(), view: View::Search, scroll: 0 });
+        let i = self.tabs.len() - 1;
+        self.tab = i;
+        self.query.clear();
+        self.view = View::Search;
+        self.scroll = 0;
+        unsafe {
+            SetWindowTextW(self.edit, w!(""));
+        }
+        self.welcome_page(w);
+    }
+
+    fn close_tab(&mut self, w: i32) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        self.tabs.remove(self.tab);
+        if self.tab >= self.tabs.len() {
+            self.tab = self.tabs.len() - 1;
+        }
+        let t = self.tabs[self.tab].clone();
+        self.query = t.query;
+        self.view = t.view;
+        self.scroll = t.scroll;
+        unsafe {
+            let q = crate::ui::wide(&self.query);
+            SetWindowTextW(self.edit, PCWSTR(q.as_ptr()));
+        }
+        if self.query.is_empty() {
+            self.welcome_page(w);
+        } else {
+            self.run_search(w);
+        }
+    }
+
     fn chip_rects(&mut self, p: &mut Painter, width: i32) -> Vec<(String, RECT)> {
         let mut out = Vec::new();
         let mut x = PAD;
@@ -2763,7 +2986,7 @@ impl App {
             if x + cw > right && x > PAD {
                 break;
             }
-            out.push((head.clone(), RECT { left: x, top: HEAD_H, right: x + cw, bottom: HEAD_H + th + 12 }));
+            out.push((head.clone(), RECT { left: x, top: HEAD_H + SHELL_H, right: x + cw, bottom: HEAD_H + th + 12 + SHELL_H }));
             x += cw + 6;
         }
         out
@@ -2778,7 +3001,7 @@ impl App {
     }
 
     fn page_top(&self) -> i32 {
-        HEAD_H + self.chips_h() + 10
+        SHELL_H + HEAD_H + self.chips_h() + 10
     }
 
     // ---- painting ----
@@ -2788,9 +3011,10 @@ impl App {
         let mut p = Painter::new(hdc);
         let t = &DARK;
         p.fill(RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+        self.paint_shell(&mut p, w);
 
         let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
-        let field = RECT { left: PAD, top: 14, right: PAD + field_w, bottom: 50 };
+        let field = RECT { left: PAD, top: 14 + SHELL_H, right: PAD + field_w, bottom: 50 + SHELL_H };
         p.fill(field, t.field);
         if self.offscreen || self.query.is_empty() {
             let (_, fh) = p.measure_text("Ag", 12.0, 400, false);
@@ -2808,11 +3032,11 @@ impl App {
         p.text_at(&c, field.right + 10, field.top + (36 - ch) / 2, 9.5, 400, false, t.dim, false);
 
         let bx = w - PAD - 92;
-        let clear = RECT { left: bx - 44, top: 14, right: bx - 6, bottom: 50 };
+        let clear = RECT { left: bx - 44, top: 14 + SHELL_H, right: bx - 6, bottom: 50 + SHELL_H };
         p.fill(clear, t.card);
         let (xw, xh) = p.measure_text("\u{2715}", 11.0, 400, false);
         p.text_at("\u{2715}", clear.left + (38 - xw) / 2, clear.top + (36 - xh) / 2, 11.0, 400, false, t.dim, false);
-        let sb = RECT { left: bx, top: 14, right: w - PAD, bottom: 50 };
+        let sb = RECT { left: bx, top: 14 + SHELL_H, right: w - PAD, bottom: 50 + SHELL_H };
         p.fill(sb, t.accent);
         let (sw, sh) = p.measure_text("Search", 10.5, 700, false);
         p.text_at("Search", sb.left + (sb.right - sb.left - sw) / 2, sb.top + (36 - sh) / 2, 10.5, 700, false, t.ui, false);
@@ -2825,10 +3049,11 @@ impl App {
         }
         // The history switch and the two dictionary buttons, at the right end of the chip row.
         let hr = w - PAD;
-        self.hist_chip = RECT { left: hr - 92, top: HEAD_H, right: hr, bottom: HEAD_H + 26 };
-        self.add_file_chip = RECT { left: hr - 92 - 8 - 104, top: HEAD_H, right: hr - 92 - 8, bottom: HEAD_H + 26 };
+        let hy = HEAD_H + SHELL_H;
+        self.hist_chip = RECT { left: hr - 92, top: hy, right: hr, bottom: hy + 26 };
+        self.add_file_chip = RECT { left: hr - 92 - 8 - 104, top: hy, right: hr - 92 - 8, bottom: hy + 26 };
         self.add_dir_chip =
-            RECT { left: hr - 92 - 8 - 104 - 8 - 116, top: HEAD_H, right: hr - 92 - 8 - 104 - 8, bottom: HEAD_H + 26 };
+            RECT { left: hr - 92 - 8 - 104 - 8 - 116, top: hy, right: hr - 92 - 8 - 104 - 8, bottom: hy + 26 };
         let hist_label = if self.view == View::History { "Back" } else { "History" };
         for (r, label) in [
             (self.hist_chip, hist_label),
@@ -3102,7 +3327,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.layout_history(w);
             }
             let field_w = (w - PAD * 2 - 44 - 92 - 104).max(120);
-            SetWindowPos(a.edit, None, PAD + 8, 20, field_w - 16, 28, SWP_NOZORDER);
+            SetWindowPos(a.edit, None, PAD + 8, 20 + SHELL_H, field_w - 16, 28, SWP_NOZORDER);
             InvalidateRect(hwnd, None, true);
             LRESULT(0)
         }
@@ -3127,6 +3352,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_COMMAND => {
             let code = ((wp.0 >> 16) & 0xFFFF) as u32;
+            if code == 0 {
+                let id = (wp.0 & 0xFFFF) as u16;
+                let a = app();
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                do_command(a, hwnd, id, rc.right);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             if code == EN_CHANGE {
                 let a = app();
                 a.view = View::Search;
@@ -3180,6 +3414,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             let w = rc.right;
+            // the shell first: icon bar, tabs, new tab, close tab
+            let mut hit: Option<u16> = None;
+            for (id, r) in a.icon_rects.clone() {
+                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                    hit = Some(id);
+                }
+            }
+            if let Some(id) = hit {
+                do_command(a, hwnd, id, w);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let cr = a.closetab_rect;
+            if a.tabs.len() > 1 && x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom {
+                a.close_tab(w);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let nr = a.newtab_rect;
+            if x >= nr.left && x <= nr.right && y >= nr.top && y <= nr.bottom {
+                a.new_tab(w);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let mut tab_hit: Option<usize> = None;
+            for (i, r) in a.tab_rects.clone() {
+                if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                    tab_hit = Some(i);
+                }
+            }
+            if let Some(i) = tab_hit {
+                a.switch_tab(i, w);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let ad = a.add_dir_chip;
             if x >= ad.left && x <= ad.right && y >= ad.top && y <= ad.bottom {
                 if let Some(folder) = pick_folder(hwnd) {
@@ -3246,12 +3515,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             let bx = w - PAD - 92;
-            if x >= bx - 44 && x <= bx - 6 && y >= 14 && y <= 50 {
+            if x >= bx - 44 && x <= bx - 6 && y >= 14 + SHELL_H && y <= 50 + SHELL_H {
                 a.query.clear();
                 SetWindowTextW(a.edit, w!(""));
                 a.run_search(w);
                 SetFocus(a.edit);
-            } else if x >= bx && y >= 14 && y <= 50 {
+            } else if x >= bx && y >= 14 + SHELL_H && y <= 50 + SHELL_H {
                 a.run_search(w);
             } else {
                 let mut picked: Option<String> = None;
@@ -3444,6 +3713,172 @@ fn hover_tick() {
 }
 
 // ---------------- run ----------------
+
+// ---- what the menu and the icon bar do ----
+fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
+    match id {
+        CMD_NEW_TAB => a.new_tab(w),
+        CMD_CLOSE_TAB => a.close_tab(w),
+        CMD_EXIT => {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+        }
+        CMD_CLEAR_BOX => {
+            a.query.clear();
+            unsafe {
+                SetWindowTextW(a.edit, w!(""));
+            }
+            a.welcome_page(w);
+        }
+        CMD_CLEAR_HISTORY => {
+            let hp = store::history_path(&a.dir);
+            let _ = std::fs::write(&hp, "");
+            a.open_history(w);
+        }
+        CMD_PAGE_SEARCH => {
+            a.view = View::Search;
+            if a.query.is_empty() {
+                a.welcome_page(w);
+            } else {
+                a.run_search(w);
+            }
+        }
+        CMD_PAGE_HISTORY => a.open_history(w),
+        CMD_ADD_FOLDER => {
+            if let Some(folder) = pick_folder(hwnd) {
+                add_extra(&folder);
+                a.reindex();
+            }
+        }
+        CMD_ADD_FILES => {
+            let picks = pick_files(hwnd);
+            if !picks.is_empty() {
+                for f in picks.iter() {
+                    add_extra(f);
+                }
+                a.reindex();
+            }
+        }
+        CMD_RELOAD_DICTS => {
+            let _ = std::fs::remove_file(a.index_path());
+            a.reindex();
+        }
+        CMD_OPEN_DICT_DIR => {
+            let mut opened = false;
+            if let Some(appdata) = appdata_dir() {
+                let d = appdata.join("HoverDict").join("dicts");
+                let _ = std::fs::create_dir_all(&d);
+                opened = open_folder(&d);
+            }
+            if !opened {
+                a.status = "the dictionaries folder could not be opened".into();
+            }
+        }
+        CMD_COPY_WORD => {
+            if let Some(e) = a.entry.clone() {
+                let _ = e;
+                a.status = "copying to the clipboard is not built yet".into();
+            }
+        }
+        CMD_COPY_DEF => {
+            if let Some(e) = a.entry.clone() {
+                let mut out = String::new();
+                for (i, s) in e.senses.iter().enumerate() {
+                    out.push_str(&format!("{}. {}\n", i + 1, s.text));
+                }
+                let _ = out;
+                a.status = "copying to the clipboard is not built yet".into();
+            }
+        }
+        CMD_ABOUT => {
+            let n = a.idx.as_ref().map(|i| i.n).unwrap_or(0);
+            let body = format!(
+                "HoverDict for Windows, Rust build {}\n\n{} entries indexed\n{} dictionary files\n\nWiktionary (Arabic and English) via kaikki.org, CC BY-SA 4.0; WordNet 3.0, Princeton licence; Tatoeba EN-AR, CC BY 2.0 FR; Arabic WordNet, CC BY-SA 3.0; CMUdict, BSD.",
+                crate::VERSION,
+                n,
+                a.all_files().len()
+            );
+            let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+            let title: Vec<u16> = "About HoverDict".encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK);
+            }
+        }
+        CMD_DIAG => {
+            let body = format!(
+                "index entries: {}\ndictionary files: {}\nindex open: {:.2} ms\nsearch + layout: {:.2} ms\npaint: {:.2} ms\nlaunch to ready: {:.0} ms",
+                a.idx.as_ref().map(|i| i.n).unwrap_or(0),
+                a.all_files().len(),
+                a.t_open,
+                a.t_search,
+                a.t_paint,
+                a.t_ready
+            );
+            let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+            let title: Vec<u16> = "Diagnostics".encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK);
+            }
+        }
+        _ => {
+            a.status = "that part of the program is not built yet".into();
+        }
+    }
+}
+
+// The menu bar. Items whose feature is not in the Rust build yet are greyed, so nothing
+// on screen promises something that does not happen.
+fn build_menu(hwnd: HWND) {
+    unsafe {
+        let file = CreatePopupMenu().unwrap_or_default();
+        let _ = AppendMenuW(file, MF_STRING, CMD_NEW_TAB as usize, w!("New tab\tCtrl+T"));
+        let _ = AppendMenuW(file, MF_STRING, CMD_CLOSE_TAB as usize, w!("Close tab\tCtrl+W"));
+        let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(file, MF_STRING | MF_GRAYED, CMD_EXPORT_SAVED as usize, w!("Export saved words to CSV..."));
+        let _ = AppendMenuW(file, MF_STRING | MF_GRAYED, CMD_IMPORT_LIST as usize, w!("Import a word list..."));
+        let _ = AppendMenuW(file, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(file, MF_STRING, CMD_EXIT as usize, w!("Exit"));
+
+        let edit = CreatePopupMenu().unwrap_or_default();
+        let _ = AppendMenuW(edit, MF_STRING | MF_GRAYED, CMD_COPY_WORD as usize, w!("Copy the word"));
+        let _ = AppendMenuW(edit, MF_STRING | MF_GRAYED, CMD_COPY_DEF as usize, w!("Copy the definition"));
+        let _ = AppendMenuW(edit, MF_STRING, CMD_CLEAR_BOX as usize, w!("Clear the search box"));
+        let _ = AppendMenuW(edit, MF_STRING, CMD_CLEAR_HISTORY as usize, w!("Clear the lookup history"));
+
+        let view = CreatePopupMenu().unwrap_or_default();
+        let _ = AppendMenuW(view, MF_STRING, CMD_VIEW_FULL as usize, w!("Full mode"));
+        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_VIEW_COMPACT as usize, w!("Compact mode\tCtrl+M"));
+        let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_THEME_DARK as usize, w!("Theme: Dark"));
+        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_THEME_LIGHT as usize, w!("Theme: Light"));
+        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_THEME_VERBACE as usize, w!("Theme: Verbace-like"));
+        let _ = AppendMenuW(view, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_BIGGER as usize, w!("Bigger text"));
+        let _ = AppendMenuW(view, MF_STRING | MF_GRAYED, CMD_SMALLER as usize, w!("Smaller text"));
+
+        let tools = CreatePopupMenu().unwrap_or_default();
+        let _ = AppendMenuW(tools, MF_STRING, CMD_DIAG as usize, w!("Diagnostics..."));
+        let _ = AppendMenuW(tools, MF_STRING | MF_GRAYED, CMD_PAUSE_HOVER as usize, w!("Pause hover for 30 minutes"));
+        let _ = AppendMenuW(tools, MF_STRING, CMD_OPEN_DICT_DIR as usize, w!("Open the dictionaries folder"));
+        let _ = AppendMenuW(tools, MF_STRING, CMD_RELOAD_DICTS as usize, w!("Reload dictionaries"));
+        let _ = AppendMenuW(tools, MF_STRING, CMD_ADD_FOLDER as usize, w!("Add a dictionary folder..."));
+        let _ = AppendMenuW(tools, MF_STRING, CMD_ADD_FILES as usize, w!("Add dictionary files..."));
+        let _ = AppendMenuW(tools, MF_STRING | MF_GRAYED, CMD_PACKS as usize, w!("Dictionary packs..."));
+
+        let help = CreatePopupMenu().unwrap_or_default();
+        let _ = AppendMenuW(help, MF_STRING, CMD_ABOUT as usize, w!("About HoverDict"));
+        let _ = AppendMenuW(help, MF_STRING | MF_GRAYED, CMD_SHORTCUTS as usize, w!("Keyboard shortcuts"));
+
+        let bar = CreateMenu().unwrap_or_default();
+        let _ = AppendMenuW(bar, MF_POPUP, file.0 as usize, w!("File"));
+        let _ = AppendMenuW(bar, MF_POPUP, edit.0 as usize, w!("Edit"));
+        let _ = AppendMenuW(bar, MF_POPUP, view.0 as usize, w!("View"));
+        let _ = AppendMenuW(bar, MF_POPUP, tools.0 as usize, w!("Tools"));
+        let _ = AppendMenuW(bar, MF_POPUP, help.0 as usize, w!("Help"));
+        SetMenu(hwnd, bar);
+    }
+}
 
 // ---- where dictionaries live, and how he points at them ----
 #[cfg(windows)]
@@ -3656,6 +4091,22 @@ pub fn pick_files(owner: HWND) -> Vec<PathBuf> {
     }
 }
 
+pub fn open_folder(p: &std::path::Path) -> bool {
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let path: Vec<u16> = p.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let r = windows::Win32::UI::Shell::ShellExecuteW(
+            HWND(std::ptr::null_mut()),
+            PCWSTR(op.as_ptr()),
+            PCWSTR(path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+        r.0 as usize > 32
+    }
+}
+
 pub fn pick_folder(owner: HWND) -> Option<PathBuf> {
     unsafe {
         let mut name = vec![0u16; 1024];
@@ -3770,6 +4221,7 @@ pub fn run(args: Vec<String>) {
         if hwnd.is_invalid() {
             return;
         }
+        build_menu(hwnd);
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
         app.t_ready = since_launch_ms();
