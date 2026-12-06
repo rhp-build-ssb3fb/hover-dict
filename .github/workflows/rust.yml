@@ -101,10 +101,26 @@ jobs:
       - name: Arabic OCR language on the runner
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 6
         run: |
-          $c = Add-WindowsCapability -Online -Name 'Language.OCR~~~ar-SA~0.0.1.0'
-          "arabic ocr: online=$($c.Online) restart=$($c.RestartNeeded)"
-          Get-WindowsCapability -Online -Name 'Language.OCR*' | Select-Object -First 10 Name, State | Format-Table -AutoSize | Out-String
+          # A hang here must not eat the run: the capability comes from Windows Update and
+          # that can stall. Bounded, and the self test below says in its own log whether the
+          # Arabic engine exists on this machine.
+          $cap = Get-WindowsCapability -Online -Name 'Language.OCR~~~ar-SA*' | Select-Object -First 1
+          "before: $($cap.Name) $($cap.State)"
+          $job = Start-Job { Add-WindowsCapability -Online -Name 'Language.OCR~~~ar-SA~0.0.1.0' }
+          if (-not (Wait-Job $job -Timeout 240)) {
+            "arabic ocr: the install did not finish in 240 s, carrying on without it"
+            Stop-Job $job
+          } else {
+            $c = Receive-Job $job
+            "arabic ocr: online=$($c.Online) restart=$($c.RestartNeeded)"
+          }
+          Remove-Job $job -Force -ErrorAction SilentlyContinue
+          $cap = Get-WindowsCapability -Online -Name 'Language.OCR~~~ar-SA*' | Select-Object -First 1
+          "after: $($cap.Name) $($cap.State)"
+          # The install touches Windows services; let the desktop settle before the hover checks.
+          Start-Sleep -Seconds 60
 
       - name: Self test, as a user would run it
         shell: pwsh
@@ -118,6 +134,16 @@ jobs:
           if (Test-Path "$out\selftest.txt") { Get-Content "$out\selftest.txt" }
           Copy-Item "$out\*" "$PWD\shots\" -Force
           exit $p.ExitCode
+
+      - name: Self test log to the release
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $f = "$PWD\shots\selftest\selftest.txt"
+          if (Test-Path $f) { Copy-Item $f "$PWD\shots\selftest.txt" -Force; gh release upload rust "$PWD\shots\selftest.txt" --clobber } else { "no selftest.txt was written" }
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Timing, keystroke to first result
         shell: pwsh
