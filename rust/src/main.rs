@@ -5895,14 +5895,7 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                 a.status = "type or hover a word first".into();
             } else {
                 let u = w.replace(' ', "+");
-                let url = match id {
-                    CMD_GLOBE_WIKTIONARY => format!("https://en.wiktionary.org/wiki/{}", u),
-                    CMD_GLOBE_TRANSLATE => format!("https://translate.google.com/?sl=en&tl=ar&text={}", u),
-                    CMD_GLOBE_IMAGES => format!("https://www.google.com/search?tbm=isch&q={}", u),
-                    CMD_GLOBE_FORVO => format!("https://forvo.com/word/{}", u),
-                    CMD_GLOBE_YOUGLISH => format!("https://youglish.com/pronounce/{}/english", u),
-                    _ => format!("https://www.merriam-webster.com/dictionary/{}", u),
-                };
+                let url = globe_url(id, &u);
                 let _ = std::process::Command::new("rundll32.exe")
                     .arg("url.dll,FileProtocolHandler")
                     .arg(&url)
@@ -6624,6 +6617,20 @@ fn responsiveness(hwnd: HWND, secs: u64) -> (bool, f64, usize, usize) {
 
 // One hover case, bounded: it never waits longer than the caller allows, so a read that
 // hangs cannot freeze the window or the test.
+// The six web lookups the globe menu offers, as addresses. Kept in one place so the menu
+// and the check agree on what each item opens.
+pub fn globe_url(id: u16, word: &str) -> String {
+    let u = word.trim();
+    match id {
+        CMD_GLOBE_WIKTIONARY => format!("https://en.wiktionary.org/wiki/{}", u),
+        CMD_GLOBE_TRANSLATE => format!("https://translate.google.com/?sl=en&tl=ar&text={}", u),
+        CMD_GLOBE_IMAGES => format!("https://www.google.com/search?tbm=isch&q={}", u),
+        CMD_GLOBE_FORVO => format!("https://forvo.com/word/{}", u),
+        CMD_GLOBE_YOUGLISH => format!("https://youglish.com/pronounce/{}/english", u),
+        _ => format!("https://www.merriam-webster.com/dictionary/{}", u),
+    }
+}
+
 fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
     let a = unsafe { app() };
     if !a.popup.is_invalid() {
@@ -6665,7 +6672,7 @@ const WM_TRAY: u32 = WM_APP + 9;
 // The one system-wide shortcut: read the word under the pointer.
 const HOTKEY_READ: i32 = 1;
 
-fn tray_add(hwnd: HWND) {
+fn tray_add(hwnd: HWND) -> bool {
     use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD};
     unsafe {
         let mut nid = NOTIFYICONDATAW {
@@ -6681,7 +6688,7 @@ fn tray_add(hwnd: HWND) {
         for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = *c;
         }
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
     }
 }
 
@@ -7494,6 +7501,110 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
+    // 11a: several folders, each counted on the Dictionaries page, one removed on its own.
+    {
+        let base = a.dir.join("selftest-folders");
+        let f1 = base.join("one");
+        let f2 = base.join("two");
+        let _ = std::fs::create_dir_all(&f1);
+        let _ = std::fs::create_dir_all(&f2);
+        let src = std::fs::read(a.dir.join("dicts").join("fixture-a.mdx")).unwrap_or_default();
+        let _ = std::fs::write(f1.join("alpha.mdx"), &src);
+        let _ = std::fs::write(f2.join("beta.mdx"), &src);
+        add_extra(&f1);
+        add_extra(&f2);
+        a.reindex();
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        a.dict_rows.clear();
+        a.dict_table();
+        let has = |rows: &Vec<(String, String, String, String, String)>, p: &std::path::Path| {
+            rows.iter().any(|r| std::path::Path::new(&r.3) == p)
+        };
+        let both = has(&a.dict_rows, &f1) && has(&a.dict_rows, &f2);
+        let files_both = a.all_files().len();
+        let groups = a
+            .dict_rows
+            .iter()
+            .map(|r| r.3.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        if let Some(i) = a.dict_rows.iter().position(|r| std::path::Path::new(&r.3) == f2) {
+            a.dict_sel = Some(i);
+        }
+        do_command(a, hwnd, CMD_REMOVE_FOLDER, w);
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        a.dict_rows.clear();
+        a.dict_table();
+        let left = has(&a.dict_rows, &f1);
+        let gone = !has(&a.dict_rows, &f2);
+        let files_one = a.all_files().len();
+        lines.push(format!(
+            "11a folders: two added {}, {} groups, files {}; after removing one: first still {}, second gone {}, files {}",
+            both, groups, files_both, left, gone, files_one
+        ));
+        if !both || groups < 2 || !left || !gone || files_one >= files_both {
+            fails += 1;
+            lines.push("   FAIL folders were not added, counted or removed one at a time".into());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 11b: the globe menu offers six lookups, each carrying the word in hand.
+    {
+        let ids = [
+            CMD_GLOBE_WIKTIONARY,
+            CMD_GLOBE_TRANSLATE,
+            CMD_GLOBE_IMAGES,
+            CMD_GLOBE_FORVO,
+            CMD_GLOBE_YOUGLISH,
+            CMD_GLOBE_MW,
+        ];
+        let urls: Vec<String> = ids.iter().map(|id| globe_url(*id, "car")).collect();
+        let carry = urls.iter().all(|u| u.contains("car"));
+        let distinct = urls.iter().collect::<std::collections::HashSet<_>>().len();
+        lines.push(format!(
+            "11b globe menu: {} items, all carry the word {}, {} different addresses",
+            urls.len(),
+            carry,
+            distinct
+        ));
+        if urls.len() != 6 || !carry || distinct != 6 {
+            fails += 1;
+            lines.push("   FAIL the globe menu is not six distinct lookups".into());
+        }
+    }
+
+    // 11c: the zoom keys resize the card and 0 puts it back.
+    {
+        let z0 = a.settings.zoom;
+        a.build_popup("car");
+        let h0 = a.popup_h;
+        a.set_zoom((z0 * 1.3).min(2.0), hwnd);
+        a.build_popup("car");
+        let h1 = a.popup_h;
+        a.set_zoom(z0, hwnd);
+        a.build_popup("car");
+        let h2 = a.popup_h;
+        lines.push(format!(
+            "11c popup zoom: card {} tall at {:.2}, {} at {:.2}, {} back at {:.2}",
+            h0, z0, h1, (z0 * 1.3).min(2.0), h2, z0
+        ));
+        if h0 >= 460 || h1 <= h0 || h2 != h0 {
+            fails += 1;
+            lines.push("   FAIL the card did not follow the zoom and come back".into());
+        }
+    }
+
+    // 11d: the tray icon is taken by the shell.
+    {
+        let ok = tray_add(hwnd);
+        lines.push(format!("11d tray: icon accepted by the shell {}", ok));
+        if !ok {
+            fails += 1;
+            lines.push("   FAIL the shell refused the tray icon".into());
+        }
+    }
+
     lines.push(format!("selftest exit {}", if fails == 0 { 0 } else { 1 }));
     let report = out.join("selftest.txt");
     let _ = std::fs::write(&report, lines.join("\n") + "\n");
@@ -7719,7 +7830,7 @@ pub fn run(args: Vec<String>) {
             return;
         }
         ShowWindow(hwnd, SW_SHOW);
-        tray_add(hwnd);
+        let _ = tray_add(hwnd);
         // Ctrl+Alt+D reads the word under the pointer from any program, the same read the
         // hover does. If another program already owns the combination the window says so
         // rather than staying quiet about it.
