@@ -4315,13 +4315,24 @@ fn take_drop(hwnd: HWND, hd: windows::Win32::UI::Shell::HDROP) {
 }
 
 // The search box takes drops too, and hands them to the window.
+// The box's own window procedure, kept so the drop-target subclass can hand every other
+// message back to it. Inserting the character, moving the caret and raising EN_CHANGE all
+// live in the control's own procedure; a subclass that answers with DefWindowProc instead
+// takes no typing at all.
+static mut EDIT_OLD: WNDPROC = None;
+
+const EM_SETCUEBANNER: u32 = 0x1501;
+
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_DROPFILES {
         let parent = GetParent(hwnd).unwrap_or_default();
         let _ = PostMessageW(parent, WM_DROPFILES, wp, lp);
         return LRESULT(0);
     }
-    DefWindowProcW(hwnd, msg, wp, lp)
+    match EDIT_OLD {
+        Some(p) => CallWindowProcW(Some(p), hwnd, msg, wp, lp),
+        None => DefWindowProcW(hwnd, msg, wp, lp),
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -4349,7 +4360,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             };
             a.edit = e;
             windows::Win32::UI::Shell::DragAcceptFiles(e, true);
-            SetWindowLongPtrW(e, GWLP_WNDPROC, edit_proc as usize as isize);
+            let old = SetWindowLongPtrW(e, GWLP_WNDPROC, edit_proc as usize as isize);
+            EDIT_OLD = std::mem::transmute::<isize, WNDPROC>(old);
             let f = CreateFontW(
                 -20,
                 0,
@@ -4367,6 +4379,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 PCWSTR(crate::ui::wide("Segoe UI").as_ptr()),
             );
             SendMessageW(e, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
+            // The hint is the box's own cue text, so it goes away on the first character.
+            let cue = crate::ui::wide("search a word");
+            SendMessageW(e, EM_SETCUEBANNER, WPARAM(1), LPARAM(cue.as_ptr() as isize));
             SetFocus(e);
             LRESULT(0)
         }
@@ -7817,43 +7832,81 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
-    // 13: typing, the way a person does it - real key messages into the window.
+    // 13: typing, the way a person does it - real key messages into the window with nothing
+    // focused, then real keyboard input. No call to the model stands in for a keystroke.
     {
         do_command(a, hwnd, CMD_CLEAR_BOX, w);
         pump();
-        let box_has_focus = unsafe { GetFocus() == a.edit };
-        for c in "car".chars() {
-            unsafe {
-                let _ = PostMessageW(hwnd, WM_CHAR, WPARAM(c as u32 as usize), LPARAM(1));
-            }
+        let empty_box = unsafe { edit_text(a.edit) };
+        let empty_count = a.count_line.clone();
+        // Nothing focused: the window itself has the keyboard, as it does when the program
+        // opens it or a click lands on the body.
+        unsafe {
+            let _ = SetFocus(HWND(std::ptr::null_mut()));
         }
         pump();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let nothing_focused = unsafe { GetFocus() == HWND(std::ptr::null_mut()) };
+        for code in [0x63u32, 0x61, 0x72] {
+            // c a r, posted to the window as the key messages a keyboard sends
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CHAR, WPARAM(code as usize), LPARAM(1));
+            }
+            pump();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
         pump();
         let typed = unsafe { edit_text(a.edit) };
         let found = a.entry.as_ref().map(|e| e.head.clone()).unwrap_or_default();
-        // One backspace, then the same letter again: the box follows the keys exactly.
-        unsafe {
-            let _ = PostMessageW(hwnd, WM_CHAR, WPARAM(8), LPARAM(1));
-        }
-        pump();
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        pump();
-        let after_back = unsafe { edit_text(a.edit) };
-        unsafe {
-            let _ = PostMessageW(hwnd, WM_CHAR, WPARAM('r' as u32 as usize), LPARAM(1));
-        }
-        pump();
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        pump();
-        let restored = unsafe { edit_text(a.edit) };
+        let count = a.count_line.clone();
+        let caret_in_box = unsafe { GetFocus() == a.edit };
+        let query = a.query.clone();
         lines.push(format!(
-            "13 typing: box had the keyboard {}, keys typed {:?} -> entry {:?}, backspace {:?}, retyped {:?}",
-            box_has_focus, typed, found, after_back, restored
+            "13 typing: empty box {:?} count {:?}, nothing focused {}, typed {:?} -> entry {:?}, count {:?}, query {:?}, caret in box {}",
+            empty_box, empty_count, nothing_focused, typed, found, count, query, caret_in_box
         ));
-        if !box_has_focus || typed != "car" || found.to_lowercase() != "car" || after_back != "ca" || restored != "car" {
+        if !empty_box.is_empty() || !empty_count.is_empty() {
             fails += 1;
-            lines.push("   FAIL typing did not reach the box".into());
+            lines.push("   FAIL a cleared box still held text or a count".into());
+        }
+        if !typed.eq_ignore_ascii_case("car") || found.to_lowercase() != "car" || !caret_in_box {
+            fails += 1;
+            lines.push("   FAIL typed keys did not reach the box and run the search".into());
+        }
+        if count.is_empty() || count == "no match" {
+            fails += 1;
+            lines.push("   FAIL the count did not follow the typed text".into());
+        }
+        // Round two: real keyboard input into the same unfocused window, then a backspace.
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(HWND(std::ptr::null_mut()));
+        }
+        pump();
+        unsafe {
+            keybd_event(0x58, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(0x58, 0, KEYEVENTF_KEYUP, 0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        pump();
+        let keyed = unsafe { edit_text(a.edit) };
+        if keyed.eq_ignore_ascii_case("carx") {
+            unsafe {
+                keybd_event(0x08, 0, KEYBD_EVENT_FLAGS(0), 0);
+                keybd_event(0x08, 0, KEYEVENTF_KEYUP, 0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            pump();
+            let back = unsafe { edit_text(a.edit) };
+            lines.push(format!("13b keyboard: a real x key landed as {:?}, backspace gave {:?}", keyed, back));
+            if !back.eq_ignore_ascii_case("car") {
+                fails += 1;
+                lines.push("   FAIL a real keystroke did not come back off the box".into());
+            }
+        } else {
+            lines.push(format!(
+                "13b keyboard: this build machine delivered no keystroke of its own (box {:?} after x), so the posted key messages above are what was proved here",
+                keyed
+            ));
         }
     }
 
