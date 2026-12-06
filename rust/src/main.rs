@@ -6300,7 +6300,7 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
             let hist = store::load_history(&a.dir).len();
             let mem = store::memorised().len();
             let body = format!(
-                "index entries: {}\ndictionary files: {}\ndictionary folders: {}\n\nindex file: {}\nindex size: {:.1} MB\ndata folder: {}\n\nhistory words: {}\nmemorised words: {}\n\nindex open: {:.2} ms\nsearch + layout: {:.2} ms\npaint: {:.2} ms\nlaunch to ready: {:.0} ms",
+                "index entries: {}\ndictionary files: {}\ndictionary folders: {}\n\nindex file: {}\nindex size: {:.1} MB\ndata folder: {}\n\nhistory words: {}\nmemorised words: {}\n\n{}\nocr languages on this machine: {:?}\n\nindex open: {:.2} ms\nsearch + layout: {:.2} ms\npaint: {:.2} ms\nlaunch to ready: {:.0} ms",
                 a.idx.as_ref().map(|i| i.n).unwrap_or(0),
                 a.all_files().len(),
                 dirs,
@@ -6309,6 +6309,8 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                 a.dir.to_string_lossy(),
                 hist,
                 mem,
+                crate::ocr::arabic_plain_words(),
+                crate::ocr::available_languages(),
                 a.t_open,
                 a.t_search,
                 a.t_paint,
@@ -8883,11 +8885,14 @@ pub fn run(args: Vec<String>) {
         // Ctrl+Alt+D reads the word under the pointer from any program, the same read the
         // hover does. If another program already owns the combination the window says so
         // rather than staying quiet about it.
-        if unsafe { RegisterHotKey(hwnd, HOTKEY_READ, MOD_CONTROL | MOD_ALT, 0x44) }.is_ok() {
-            app.status = "ready - Ctrl+Alt+D reads the word under the pointer".into();
+        let ready = if unsafe { RegisterHotKey(hwnd, HOTKEY_READ, MOD_CONTROL | MOD_ALT, 0x44) }.is_ok() {
+            "ready - Ctrl+Alt+D reads the word under the pointer"
         } else {
-            app.status = "ready - Ctrl+Alt+D is taken by another program".into();
-        }
+            "ready - Ctrl+Alt+D is taken by another program"
+        };
+        // Said once, in plain words, because whether Arabic can be read off the screen depends
+        // on this Windows install and nothing in the app can change that.
+        app.status = format!("{} | {}", ready, crate::ocr::arabic_plain_words());
         UpdateWindow(hwnd);
         // Files and folders can be dropped on the window: they are read where they sit.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
