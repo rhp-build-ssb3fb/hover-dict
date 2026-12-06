@@ -7315,6 +7315,13 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let a = unsafe { app() };
     let mut lines: Vec<String> = Vec::new();
     let mut fails = 0;
+    // What this machine can read at all, said once at the top: a Windows install without
+    // the Arabic OCR pack has no Arabic engine, and that fact belongs in the log rather
+    // than in an empty word three checks later.
+    lines.push(format!(
+        "0 ocr languages on this machine: {:?}",
+        crate::ocr::available_languages()
+    ));
     let _ = std::fs::create_dir_all(out);
     let mut rc = RECT::default();
     unsafe {
@@ -7711,6 +7718,11 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 }
                 if !letters || got != want {
                     fails += 1;
+                    if !crate::ocr::has_language("ar") {
+                        lines.push(
+                            "   this machine has no Arabic OCR engine: no Arabic read can succeed here until the ar-SA OCR language is installed".into(),
+                        );
+                    }
                     lines.push(format!(
                         "   FAIL the Arabic word came back as {:?} (key {:?}, wanted {:?})",
                         r.text, got, want
@@ -8545,6 +8557,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "selftest-search.png",
             "selftest-dictionaries.png",
             "selftest-panel0.png",
+            "selftest-arabic.png",
             "selftest-menu.png",
         ] {
             let p = out.join(name);
