@@ -2894,7 +2894,7 @@ pub const MENUS: [(&str, &[(u16, &str, bool)]); 6] = [
         (CMD_PAUSE_HOVER, "Pause hover for 30 minutes", false),
         (CMD_OPEN_DICT_DIR, "Open the dictionaries folder", true),
         (CMD_RELOAD_DICTS, "Reload dictionaries", true),
-        (CMD_PACKS, "Dictionary packs...", false),
+        (CMD_PACKS, "Dictionary packs...", true),
     ]),
     ("Globe", &[
         (CMD_GLOBE_WIKTIONARY, "Wiktionary", true),
@@ -2906,7 +2906,7 @@ pub const MENUS: [(&str, &[(u16, &str, bool)]); 6] = [
     ]),
     ("Help", &[
         (CMD_ABOUT, "About HoverDict", true),
-        (CMD_SHORTCUTS, "Keyboard shortcuts", false),
+        (CMD_SHORTCUTS, "Keyboard shortcuts", true),
     ]),
 ];
 
@@ -5441,7 +5441,7 @@ impl App {
                     p,
                     y,
                     &[
-                        (CMD_PACKS, "Pack manager...", false),
+                        (CMD_PACKS, "Pack manager...", true),
                         (CMD_ADD_FOLDER, "Choose folder...", true),
                         (CMD_ADD_FILES, "Add dictionary...", true),
                         (CMD_REMOVE_DICT, "Remove selected", has_sel),
@@ -5814,6 +5814,55 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                 Err(e) => format!("could not write {}: {}", path.to_string_lossy(), e),
             };
         }
+        CMD_PACKS => {
+            // Dictionary packs: every .zip in the packs folders is unpacked into its own
+            // folder under packs/dicts and added as a folder.
+            let mut roots: Vec<PathBuf> = Vec::new();
+            if let Some(appdata) = appdata_dir() {
+                roots.push(appdata.join("HoverDict").join("packs"));
+            }
+            roots.push(a.dir.join("packs"));
+            let mut zips: Vec<PathBuf> = Vec::new();
+            for r in roots.iter() {
+                if let Ok(rd) = std::fs::read_dir(r) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref() == Some("zip") {
+                            zips.push(p);
+                        }
+                    }
+                }
+            }
+            if zips.is_empty() {
+                a.status = "no packs found: put a .zip of dictionary files in the packs folder".into();
+            } else {
+                let mut total = 0usize;
+                let mut folders = 0usize;
+                for z in zips.iter() {
+                    let stem = z.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| "pack".into());
+                    let dest = z.parent().unwrap_or(&a.dir).join("dicts").join(&stem);
+                    let _ = std::fs::create_dir_all(&dest);
+                    let got = std::fs::read(z).map(|d| crate::unzip_dicts(&d, &dest)).unwrap_or_default();
+                    if !got.is_empty() {
+                        add_extra(&dest);
+                        total += got.len();
+                        folders += 1;
+                    }
+                }
+                a.status = format!("unpacked {} files from {} packs", total, folders);
+                a.dict_rows.clear();
+                a.where_lines.clear();
+                a.reindex();
+            }
+        }
+        CMD_SHORTCUTS => {
+            let body = "F9            history\nEnter         search the box\nEsc           close the popup\n+  -  0       popup zoom while the popup shows\nCtrl+wheel    zoom the page\n";
+            let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+            let title: Vec<u16> = "Keyboard shortcuts".encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK);
+            }
+        }
         CMD_ABOUT => {
             let n = a.idx.as_ref().map(|i| i.n).unwrap_or(0);
             let body = format!(
@@ -5943,7 +5992,7 @@ fn build_menu(hwnd: HWND) {
         let _ = AppendMenuW(tools, MF_STRING, CMD_RELOAD_DICTS as usize, w!("Reload dictionaries"));
         let _ = AppendMenuW(tools, MF_STRING, CMD_ADD_FOLDER as usize, w!("Add a dictionary folder..."));
         let _ = AppendMenuW(tools, MF_STRING, CMD_ADD_FILES as usize, w!("Add dictionary files..."));
-        let _ = AppendMenuW(tools, MF_STRING | MF_GRAYED, CMD_PACKS as usize, w!("Dictionary packs..."));
+        let _ = AppendMenuW(tools, MF_STRING, CMD_PACKS as usize, w!("Dictionary packs..."));
 
         let help = CreatePopupMenu().unwrap_or_default();
         let _ = AppendMenuW(help, MF_STRING, CMD_ABOUT as usize, w!("About HoverDict"));
@@ -7728,6 +7777,84 @@ pub fn build_index(files: &[PathBuf], out: &Path) -> BuildReport {
         *g = per_file.clone();
     }
     BuildReport { entries, files: files.len(), bytes, ms: t0.elapsed().as_millis(), errors, titles, per_file }
+}
+
+// Unpack the dictionary files out of a .zip and into a folder. Only the formats the app reads.
+fn unzip_dicts(data: &[u8], out_dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut wrote: Vec<PathBuf> = Vec::new();
+    let n = data.len();
+    if n < 22 {
+        return wrote;
+    }
+    let mut eocd = None;
+    let mut i = n - 22;
+    loop {
+        if i + 4 <= n && &data[i..i + 4] == b"PK\x05\x06" {
+            eocd = Some(i);
+            break;
+        }
+        if i == 0 {
+            break;
+        }
+        i -= 1;
+        if n - i > 66000 {
+            break;
+        }
+    }
+    let e = match eocd {
+        Some(x) => x,
+        None => return wrote,
+    };
+    if e + 22 > n {
+        return wrote;
+    }
+    let count = u16::from_le_bytes([data[e + 10], data[e + 11]]) as usize;
+    let mut off = u32::from_le_bytes([data[e + 16], data[e + 17], data[e + 18], data[e + 19]]) as usize;
+    for _ in 0..count {
+        if off + 46 > n || &data[off..off + 4] != b"PK\x01\x02" {
+            break;
+        }
+        let method = u16::from_le_bytes([data[off + 10], data[off + 11]]);
+        let csize = u32::from_le_bytes([data[off + 20], data[off + 21], data[off + 22], data[off + 23]]) as usize;
+        let usize_ = u32::from_le_bytes([data[off + 24], data[off + 25], data[off + 26], data[off + 27]]) as usize;
+        let nlen = u16::from_le_bytes([data[off + 28], data[off + 29]]) as usize;
+        let elen = u16::from_le_bytes([data[off + 30], data[off + 31]]) as usize;
+        let clen = u16::from_le_bytes([data[off + 32], data[off + 33]]) as usize;
+        let lho = u32::from_le_bytes([data[off + 42], data[off + 43], data[off + 44], data[off + 45]]) as usize;
+        if off + 46 + nlen > n {
+            break;
+        }
+        let name = String::from_utf8_lossy(&data[off + 46..off + 46 + nlen]).to_string();
+        off += 46 + nlen + elen + clen;
+        let p = std::path::PathBuf::from(&name);
+        if !crate::app::dictpaths::is_dict_ext(&p) || lho + 30 > n {
+            continue;
+        }
+        let lnlen = u16::from_le_bytes([data[lho + 26], data[lho + 27]]) as usize;
+        let lelen = u16::from_le_bytes([data[lho + 28], data[lho + 29]]) as usize;
+        let start = lho + 30 + lnlen + lelen;
+        if start + csize > n {
+            continue;
+        }
+        let raw = &data[start..start + csize];
+        let bytes = if method == 0 {
+            raw.to_vec()
+        } else {
+            match miniz_oxide::inflate::decompress_to_vec_with_limit(raw, usize_.max(1) + 1024) {
+                Ok(v) => v,
+                Err(_) => continue,
+            }
+        };
+        let fname = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        if fname.is_empty() {
+            continue;
+        }
+        let dest = out_dir.join(&fname);
+        if std::fs::write(&dest, bytes).is_ok() {
+            wrote.push(dest);
+        }
+    }
+    wrote
 }
 
 fn main() {
