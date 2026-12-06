@@ -186,6 +186,24 @@ pub fn has_language(tag: &str) -> bool {
         .any(|x| x.to_lowercase().split('-').next().unwrap_or("") == want)
 }
 
+// The recogniser language tags of the engines built for a tag list, in the order they would
+// be tried. The self test uses it to prove an Arabic read starts with the Arabic engine,
+// which needs no OCR engine of any particular language to be installed.
+pub fn engine_order(prefer: &[&str]) -> Vec<String> {
+    let engs = engines(prefer);
+    let mut out: Vec<String> = Vec::new();
+    for e in engs.iter() {
+        let tag = unsafe {
+            e.RecognizerLanguage()
+                .and_then(|l| l.LanguageTag())
+                .map(|t| t.to_string())
+                .unwrap_or_else(|_| "?".to_string())
+        };
+        out.push(tag);
+    }
+    out
+}
+
 fn recognize(engs: &[OcrEngine], g: &Grab, px: i32, py: i32, ox: i32, oy: i32, want_ar: bool) -> (String, Vec<String>, f64) {
     let t0 = Instant::now();
     let mut log = Vec::new();
