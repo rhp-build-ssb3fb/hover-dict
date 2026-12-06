@@ -1500,7 +1500,7 @@ pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
             out.push(Para {
                 runs: vec![Run { s: text.clone(), pt: 12.0, weight: 400, italic: false, color: t.text }],
                 indent: 0,
-                gap: 2,
+                gap: 12,
                 rtl: mostly_arabic(&text),
                 kind: Kind::Para,
             });
@@ -1512,7 +1512,7 @@ pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
             out.push(Para {
                 runs: vec![Run { s: a.clone(), pt: 14.0, weight: 400, italic: false, color: t.trans }],
                 indent: 26,
-                gap: 8,
+                gap: 3,
                 rtl: mostly_arabic(a),
                 kind: Kind::Para,
             });
@@ -1527,7 +1527,7 @@ pub fn page(entry: &Entry, max_senses: usize, t: &Theme) -> Vec<Para> {
                     color: t.dim,
                 }],
                 indent: 34,
-                gap: 4,
+                gap: 3,
                 rtl: mostly_arabic(&s.example),
                 kind: Kind::Para,
             });
@@ -3079,17 +3079,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if !word.is_empty() && word != a.last_hover {
                 a.last_hover = word.clone();
                 let t0 = std::time::Instant::now();
-                a.build_popup(&word);
                 if a.popup.is_invalid() {
                     a.popup = make_popup(a.hwnd);
                 }
+                // The box is on screen the moment the dwell ends: nothing is measured
+                // or looked up before it appears, so no work sits in front of it.
                 let (cx, cy) = crate::hover::cursor();
                 let pw = a.popup_w;
-                let ph = a.popup_h;
+                let mut ph = 96;
                 let mut px = cx + 18;
                 let mut py = cy + 22;
-                let mut rc = RECT::default();
-                let _ = GetClientRect(a.hwnd, &mut rc);
                 let mon_w = GetSystemMetrics(SM_CXSCREEN);
                 let mon_h = GetSystemMetrics(SM_CYSCREEN);
                 if px + pw > mon_w {
@@ -3098,12 +3097,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if py + ph > mon_h {
                     py = cy - ph - 18;
                 }
-                let _ = rc;
                 SetWindowPos(a.popup, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 InvalidateRect(a.popup, None, true);
                 a.popup_shown_at = crate::hover::now_ms();
+                let shown = t0.elapsed().as_secs_f64() * 1000.0;
+                // Then the page, and the box grows to fit it.
+                a.build_popup(&word);
+                ph = a.popup_h;
+                if py + ph > mon_h {
+                    py = cy - ph - 18;
+                }
+                SetWindowPos(a.popup, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                InvalidateRect(a.popup, None, true);
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                a.note(&format!("hover: {} popup in {:.2} ms", word, ms));
+                a.note(&format!(
+                    "hover: {} popup shown at {:.2} ms, filled at {:.2} ms",
+                    word, shown, ms
+                ));
                 a.t_popup = ms;
             }
             LRESULT(0)
@@ -3572,4 +3582,4 @@ pub fn print_entry(e: &model::Entry) {
         }
     }
     println!("  src: {}", e.sources.join(" · "));
-    }
+                }
