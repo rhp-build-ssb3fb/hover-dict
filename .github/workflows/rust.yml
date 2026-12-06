@@ -84,6 +84,10 @@ jobs:
           Shot "history"   "$PWD\shots\rust-history.png"   "$PWD\shots\rust-history.txt"
           Shot "menu"      "$PWD\shots\rust-menu.png"      "$PWD\shots\rust-menu.txt"
           Shot "tabs"      "$PWD\shots\rust-tabs.png"      "$PWD\shots\rust-tabs.txt"
+          Shot "dictpage"      "$PWD\shots\rust-dictpage.png"      "$PWD\shots\rust-dictpage.txt"
+          Shot "settings"      "$PWD\shots\rust-settings.png"      "$PWD\shots\rust-settings.txt"
+          Shot "favs"      "$PWD\shots\rust-favs.png"      "$PWD\shots\rust-favs.txt"
+          Shot "quiz"      "$PWD\shots\rust-quiz.png"      "$PWD\shots\rust-quiz.txt"
 
       - name: Timing, keystroke to first result
         shell: pwsh
