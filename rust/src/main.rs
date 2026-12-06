@@ -3135,6 +3135,8 @@ impl App {
         self.entry = None;
         self.scroll = 0;
         if q.is_empty() {
+            // An empty box never claims matches: the count follows the box.
+            self.count_line.clear();
             self.welcome_page(width);
             self.t_search = 0.0;
             return;
@@ -6424,130 +6426,90 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
     }
 
-    // (f) a third-party window with no text in its accessibility tree: the word shown as a
-    // picture, in Paint. The word can only come off the screen.
-    let word_png = out.join("third-party-word.png");
-    let mut tgt3 = std::process::Command::new(&exe)
-        .arg("--target")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok();
-    std::thread::sleep(std::time::Duration::from_millis(1200));
-    let tw = unsafe { FindWindowW(w!("HoverTargetWnd"), PCWSTR::null()) }.unwrap_or_default();
-    let mut shot_ok = false;
-    if !tw.is_invalid() {
-        shot_ok = shot_window(tw, &word_png);
-    }
-    if let Some(t) = tgt3.as_mut() {
-        let _ = t.kill();
-        let _ = t.wait();
-    }
-    if !shot_ok {
-        fails += 1;
-        lines.push("7f image of the word: could not make the picture".into());
-    } else {
-        let mut paint = std::process::Command::new("mspaint.exe")
-            .arg(&word_png)
+    // (f) a third-party window with no text in its accessibility tree: the browser showing the
+    // word drawn into a canvas. The word can only come off the screen.
+    let word_html = out.join("third-party-word.html");
+    let html = "<html><body style=\"margin:0;background:#ffffff\"><canvas id=c width=420 height=160></canvas><script>var g=document.getElementById('c').getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,420,160);g.fillStyle='#000000';g.font='bold 64px Segoe UI, Arial';g.fillText('car',30,100);</script></body></html>";
+    let mut browser = None;
+    if std::fs::write(&word_html, html).is_ok() {
+        let url = format!("file:///{}", word_html.to_string_lossy().replace('\\', "/"));
+        let profile = out.join("edge-profile");
+        browser = std::process::Command::new("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe")
+            .arg(format!("--app={}", url))
+            .arg("--window-position=200,520")
+            .arg("--window-size=560,300")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg(format!("--user-data-dir={}", profile.to_string_lossy()))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .ok();
-        let mut pw: HWND = HWND::default();
-        for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            pw = unsafe { FindWindowW(w!("MSPaintApp"), PCWSTR::null()) }.unwrap_or_default();
+    }
+    let mut pw: HWND = HWND::default();
+    if browser.is_some() {
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            pw = unsafe { FindWindowW(w!("Chrome_WidgetWin_1"), PCWSTR::null()) }.unwrap_or_default();
             if !pw.is_invalid() {
                 break;
             }
         }
-        let mut which = "paint";
-        if pw.is_invalid() {
-            // No Paint on this machine: the browser shows the same picture, also with no text.
-            if let Some(p) = paint.as_mut() {
-                let _ = p.kill();
-                let _ = p.wait();
-            }
-            let url = format!("file:///{}", word_png.to_string_lossy().replace('\\', "/"));
-            let edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
-            paint = std::process::Command::new(edge)
-                .arg(format!("--app={}", url))
-                .arg("--window-position=200,520")
-                .arg("--window-size=560,300")
-                .arg("--no-first-run")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok();
-            for _ in 0..40 {
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                pw = unsafe { FindWindowW(w!("Chrome_WidgetWin_1"), PCWSTR::null()) }.unwrap_or_default();
-                if !pw.is_invalid() {
-                    break;
-                }
-            }
-            which = "browser";
+    }
+    if pw.is_invalid() {
+        fails += 1;
+        lines.push("7f picture in a third-party app: the browser did not open".into());
+    } else {
+        unsafe {
+            SetWindowPos(pw, HWND_TOPMOST, TARGET_X, TARGET_Y, 560, 300, SWP_SHOWWINDOW);
         }
-        if pw.is_invalid() {
-            fails += 1;
-            lines.push("7f image of the word: neither Paint nor the browser opened".into());
-        } else {
-            unsafe {
-                SetWindowPos(pw, HWND_TOPMOST, TARGET_X, TARGET_Y, 560, 260, SWP_SHOWWINDOW);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(900));
-            let mut pr = RECT::default();
-            let _ = unsafe { GetWindowRect(pw, &mut pr) };
-            lines.push(format!(
-                "   {}: window rect {}x{} at ({}, {})",
-                which,
-                pr.right - pr.left,
-                pr.bottom - pr.top,
-                pr.left,
-                pr.top
-            ));
-            let mut hit: Option<((i32, i32), String, u64)> = None;
-            let mut trace: Vec<String> = Vec::new();
-            'paint: for dy in [70, 110, 150, 190] {
-                for k in 0..4 {
-                    let x = pr.left + 50 + k * 50;
-                    let y = pr.top + dy;
-                    let hh = hover_case((x, y), 700);
-                    if trace.len() < 8 {
-                        trace.push(format!("({},{})=[{}{:?}]", x, y, if hh.0 { "popup " } else { "" }, hh.2));
-                    }
-                    if hh.0 && hh.2.to_lowercase().contains("car") {
-                        hit = Some(((x, y), hh.2.clone(), hh.1));
-                        break 'paint;
-                    }
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let mut pr = RECT::default();
+        let _ = unsafe { GetWindowRect(pw, &mut pr) };
+        lines.push(format!(
+            "   browser: window rect {}x{} at ({}, {})",
+            pr.right - pr.left,
+            pr.bottom - pr.top,
+            pr.left,
+            pr.top
+        ));
+        let mut hit: Option<((i32, i32), String, u64)> = None;
+        let mut trace: Vec<String> = Vec::new();
+        'paint: for dy in [80, 100, 120, 140] {
+            for k in 0..4 {
+                let x = pr.left + 40 + k * 30;
+                let y = pr.top + dy;
+                let hh = hover_case((x, y), 700);
+                trace.push(format!("({},{})=[{}{:?}]", x, y, if hh.0 { "popup " } else { "" }, hh.2));
+                if hh.0 && hh.2.to_lowercase().contains("car") {
+                    hit = Some(((x, y), hh.2.clone(), hh.1));
+                    break 'paint;
                 }
             }
-            lines.push(format!("   {} probes: {}", which, trace.join(" ")));
-            let (p_live, p_cpu, p_ans, p_sent) = responsiveness(hwnd, 10);
-            match hit {
-                Some(((x, y), wd, ms)) => lines.push(format!(
-                    "7f {} picture, no accessibility text: popup true at ({}, {}), took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
-                    which, x, y, ms, wd, p_ans, p_sent, p_cpu
-                )),
-                None => {
-                    fails += 1;
-                    lines.push(format!(
-                        "7f {} picture: no popup with the word; ten seconds: answered {}/{}, cpu +{:.2} s",
-                        which, p_ans, p_sent, p_cpu
-                    ));
-                }
-            }
-            if !p_live || p_cpu > 3.0 {
+        }
+        lines.push(format!("   browser probes: {}", trace.join(" ")));
+        let (p_live, p_cpu, p_ans, p_sent) = responsiveness(hwnd, 10);
+        match hit {
+            Some(((x, y), wd, ms)) => lines.push(format!(
+                "7f browser canvas, no accessibility text: popup true at ({}, {}), took {} ms, word {:?}; ten seconds: answered {}/{}, cpu +{:.2} s",
+                x, y, ms, wd, p_ans, p_sent, p_cpu
+            )),
+            None => {
                 fails += 1;
-                lines.push("   FAIL the window stopped answering over the picture".into());
+                lines.push(format!(
+                    "7f browser canvas: no popup with the word; ten seconds: answered {}/{}, cpu +{:.2} s",
+                    p_ans, p_sent, p_cpu
+                ));
             }
         }
-        if let Some(p) = paint.as_mut() {
-            let _ = p.kill();
-            let _ = p.wait();
+        if !p_live || p_cpu > 3.0 {
+            fails += 1;
+            lines.push("   FAIL the window stopped answering over the picture".into());
+        }
+        if let Some(b) = browser.as_mut() {
+            let _ = b.kill();
+            let _ = b.wait();
         }
     }
 
