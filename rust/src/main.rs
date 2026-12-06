@@ -6519,6 +6519,27 @@ fn pump() {
 
 // The window's own pixels, off its own device context.
 fn shot_window(hwnd: HWND, path: &std::path::Path) -> bool {
+    // The search box is a child edit control, and a BitBlt of the window leaves child
+    // windows out of the picture, so the box came out empty while the page under it was
+    // full. Painting the box ourselves for the length of the capture puts in the picture
+    // exactly what the window shows.
+    let a = unsafe { app() };
+    let was = a.offscreen;
+    a.offscreen = true;
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    let done = shot_window_raw(hwnd, path);
+    a.offscreen = was;
+    unsafe {
+        InvalidateRect(hwnd, None, false);
+    }
+    pump();
+    done
+}
+
+fn shot_window_raw(hwnd: HWND, path: &std::path::Path) -> bool {
     unsafe {
         let mut rc = RECT::default();
         if GetClientRect(hwnd, &mut rc).is_err() {
