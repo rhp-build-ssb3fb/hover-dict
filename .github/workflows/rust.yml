@@ -88,6 +88,7 @@ jobs:
           Shot "settings"      "$PWD\shots\rust-settings.png"      "$PWD\shots\rust-settings.txt"
           Shot "favs"      "$PWD\shots\rust-favs.png"      "$PWD\shots\rust-favs.txt"
           Shot "quiz"      "$PWD\shots\rust-quiz.png"      "$PWD\shots\rust-quiz.txt"
+          Shot "hoverocr"  "$PWD\shots\rust-hoverocr.png"  "$PWD\shots\rust-hoverocr.txt"
 
       - name: Timing, keystroke to first result
         shell: pwsh
