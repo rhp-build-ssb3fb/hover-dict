@@ -3058,6 +3058,9 @@ pub struct App {
     pub t_ready: f64,
     pub log: Vec<String>,
     pub hover_on: bool,
+    // Set by the Ctrl+Alt+D hotkey: read the word under the pointer now, without waiting
+    // for the dwell the mouse hover needs.
+    pub force_read: bool,
     pub last_hover: String,
     // A word this build paints on the real screen, so the reader has something true to read.
     pub probe: Option<(i32, i32, String)>,
@@ -3198,6 +3201,7 @@ impl App {
             t_ready: 0.0,
             log: Vec::new(),
             hover_on: true,
+            force_read: false,
             last_hover: String::new(),
             probe: None,
             dwell_start: 0,
@@ -3495,7 +3499,7 @@ impl App {
 
     fn layout_history(&mut self, width: i32) {
         let mut rows: Vec<(String, RECT, RECT)> = Vec::new();
-        let mut y = self.page_top() + 52;
+        let mut y = self.page_top() + 68;
         let right = width - PAD;
         for h in self.hist.iter().skip(self.hist_off).take(80) {
             let r = RECT { left: PAD, top: y, right, bottom: y + 26 };
@@ -3508,8 +3512,17 @@ impl App {
 
     fn paint_history(&mut self, p: &mut Painter, w: i32, h: i32) {
         let t = &DARK;
+        self.page_btn.clear();
+        self.page_row.clear();
         let right = w - PAD;
-        let top = self.page_top() + 24;
+        let has = !self.hist.is_empty();
+        self.buttons(
+            p,
+            self.page_top() + 6,
+            &[(CMD_EXPORT_SAVED, "Export CSV", has), (CMD_CLEAR_HISTORY, "Clear history...", has)],
+        );
+        p.text_at("click a word to look it up again", right - 200, self.page_top() + 14, 9.5, 400, true, t.dim, false);
+        let top = self.page_top() + 44;
         p.text_at("WORD", PAD, top, 9.5, 700, false, t.dim, false);
         p.text_at("LAST LOOKED UP", PAD + 300, top, 9.5, 700, false, t.dim, false);
         p.text_at("TIMES", PAD + 440, top, 9.5, 700, false, t.dim, false);
@@ -4441,6 +4454,47 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     return LRESULT(0);
                 }
             }
+            // The in-window shortcuts the .NET build lists: tabs, compact mode, the box.
+            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            if ctrl && !a.show_popup {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let w = rc.right;
+                match vk {
+                    0x54 => {
+                        // Ctrl+T
+                        do_command(a, hwnd, CMD_NEW_TAB, w);
+                        InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                    0x57 => {
+                        // Ctrl+W
+                        do_command(a, hwnd, CMD_CLOSE_TAB, w);
+                        InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                    0x4D => {
+                        // Ctrl+M: the compact window, saved the moment it changes.
+                        a.settings.compact_window = !a.settings.compact_window;
+                        a.save_now();
+                        a.status = if a.settings.compact_window {
+                            "compact window on".to_string()
+                        } else {
+                            "compact window off".to_string()
+                        };
+                        InvalidateRect(hwnd, None, false);
+                        return LRESULT(0);
+                    }
+                    0x46 => {
+                        // Ctrl+F: the search box.
+                        unsafe {
+                            SetFocus(a.edit);
+                        }
+                        return LRESULT(0);
+                    }
+                    _ => {}
+                }
+            }
             if vk == VK_ESCAPE.0 {
                 ShowWindow(a.popup, SW_HIDE);
                 a.show_popup = false;
@@ -4453,6 +4507,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 } else {
                     a.open_history(rc.right);
                 }
+                InvalidateRect(hwnd, None, false);
+            } else if a.view == View::History
+                && (vk == VK_UP.0
+                    || vk == VK_DOWN.0
+                    || vk == VK_PRIOR.0
+                    || vk == VK_NEXT.0
+                    || vk == VK_HOME.0
+                    || vk == VK_END.0)
+            {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let max = a.hist.len().saturating_sub(1) as i32;
+                let step = if vk == VK_UP.0 {
+                    -1
+                } else if vk == VK_DOWN.0 {
+                    1
+                } else if vk == VK_PRIOR.0 {
+                    -20
+                } else if vk == VK_NEXT.0 {
+                    20
+                } else if vk == VK_HOME.0 {
+                    -max
+                } else {
+                    max
+                };
+                a.hist_off = (a.hist_off as i32 + step).clamp(0, max) as usize;
+                a.layout_history(rc.right);
                 InvalidateRect(hwnd, None, false);
             } else if vk == VK_RETURN.0 {
                 let mut rc = RECT::default();
@@ -4471,6 +4552,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
+            if a.view == View::History {
+                let max = a.hist.len().saturating_sub(1) as i32;
+                a.hist_off = (a.hist_off as i32 - d / 120 * 6).clamp(0, max) as usize;
+                a.layout_history(rc.right);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let vis = rc.bottom - a.page_top();
             let max = (a.page_h - vis).max(0);
             a.scroll = (a.scroll - d / 120 * 70).clamp(0, max);
@@ -4602,6 +4690,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             if a.view == View::History {
+                let mut bhit: Option<u16> = None;
+                for (id, r) in a.page_btn.clone() {
+                    if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                        bhit = Some(id);
+                    }
+                }
+                if let Some(id) = bhit {
+                    page_button(a, hwnd, id, w);
+                    InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
                 let mut hit: Option<(usize, bool)> = None;
                 for (i, (_, r, s)) in a.hist_rows.iter().enumerate() {
                     if x >= s.left && x <= s.right && y >= s.top && y <= s.bottom {
@@ -4875,7 +4974,8 @@ unsafe fn make_popup(parent: HWND) -> HWND {
 fn hover_tick() {
     unsafe {
         let a = app();
-        if !a.hover_on { return; }
+        let force = a.force_read;
+        if !a.hover_on && !force { return; }
         let (x, y) = crate::hover::cursor();
         let now = crate::hover::now_ms();
         // Ignore our entire process before starting any read or allocating a worker.
@@ -4885,7 +4985,7 @@ fn hover_tick() {
             if due > 0 && now > due { a.hover_busy = false; }
             return;
         }
-        if a.show_popup && !a.last_hover.is_empty() && (x-a.dwell_pt.0).abs()<=4 && (y-a.dwell_pt.1).abs()<=4 { return; }
+        if !force && a.show_popup && !a.last_hover.is_empty() && (x-a.dwell_pt.0).abs()<=4 && (y-a.dwell_pt.1).abs()<=4 { return; }
         if (x - a.dwell_pt.0).abs() > 4 || (y - a.dwell_pt.1).abs() > 4 {
             a.dwell_pt = (x, y);
             a.dwell_start = now;
@@ -4900,9 +5000,10 @@ fn hover_tick() {
             a.dwell_start = now;
             return;
         }
-        if now - a.dwell_start < a.settings.dwell_ms {
+        if !force && now - a.dwell_start < a.settings.dwell_ms {
             return;
         }
+        a.force_read = false;
         a.hover_busy = true;
         // One budget for the whole hover: the read, the grab and the reader together.
         // Past it, the answer is dropped rather than shown late.
@@ -5692,9 +5793,26 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
             a.welcome_page(w);
         }
         CMD_CLEAR_HISTORY => {
-            let hp = store::history_path(&a.dir);
-            let _ = std::fs::write(&hp, "");
-            a.open_history(w);
+            // Clearing cannot be undone, so it asks first. The file is emptied where it is
+            // rather than deleted, so anything watching that path keeps watching it.
+            let n = a.hist.len();
+            let body = format!("Clear all {} words from the lookup history? This cannot be undone.", n);
+            let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+            let title: Vec<u16> = "Clear history".encode_utf16().chain(std::iter::once(0)).collect();
+            let yes = unsafe {
+                MessageBoxW(
+                    hwnd,
+                    PCWSTR(text.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    MB_YESNO | MB_ICONQUESTION,
+                ) == IDYES
+            };
+            if yes {
+                let hp = store::history_path(&a.dir);
+                let _ = std::fs::write(&hp, "");
+                a.open_history(w);
+                a.status = format!("history cleared, {} words gone", n);
+            }
         }
         CMD_PAGE_SEARCH => {
             a.view = View::Search;
@@ -5856,7 +5974,7 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
             }
         }
         CMD_SHORTCUTS => {
-            let body = "F9            history\nEnter         search the box\nEsc           close the popup\n+  -  0       popup zoom while the popup shows\nCtrl+wheel    zoom the page\n";
+            let body = "Ctrl+Alt+D    read the word under the pointer now\nCtrl+T        new tab\nCtrl+W        close tab\nCtrl+M        compact window\nCtrl+F        the search box\nF9            the lookup history\nEnter         search the box\nEsc           close the hover card\n+  -  0       popup zoom while the card shows\nCtrl+wheel    bigger or smaller text\n";
             let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
             let title: Vec<u16> = "Keyboard shortcuts".encode_utf16().chain(std::iter::once(0)).collect();
             unsafe {
@@ -5866,10 +5984,11 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
         CMD_ABOUT => {
             let n = a.idx.as_ref().map(|i| i.n).unwrap_or(0);
             let body = format!(
-                "HoverDict for Windows, Rust build {}\n\n{} entries indexed\n{} dictionary files\n\nWiktionary (Arabic and English) via kaikki.org, CC BY-SA 4.0; WordNet 3.0, Princeton licence; Tatoeba EN-AR, CC BY 2.0 FR; Arabic WordNet, CC BY-SA 3.0; CMUdict, BSD.",
+                "HoverDict for Windows, Rust build {}\n\n{} entries indexed from {} dictionary files\n\nOne portable exe: no installer, no .NET runtime, no dependencies.\nSettings, the index and the history live beside the exe in {}\n\nWiktionary (Arabic and English) via kaikki.org, CC BY-SA 4.0; WordNet 3.0, Princeton licence; Tatoeba EN-AR, CC BY 2.0 FR; Arabic WordNet, CC BY-SA 3.0; CMUdict, BSD.",
                 crate::VERSION,
                 n,
-                a.all_files().len()
+                a.all_files().len(),
+                a.dir.to_string_lossy()
             );
             let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
             let title: Vec<u16> = "About HoverDict".encode_utf16().chain(std::iter::once(0)).collect();
@@ -5878,10 +5997,21 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
             }
         }
         CMD_DIAG => {
+            let ip = a.index_path();
+            let isize = std::fs::metadata(&ip).map(|m| m.len()).unwrap_or(0);
+            let dirs = a.dict_dirs().len();
+            let hist = store::load_history(&a.dir).len();
+            let mem = store::memorised().len();
             let body = format!(
-                "index entries: {}\ndictionary files: {}\nindex open: {:.2} ms\nsearch + layout: {:.2} ms\npaint: {:.2} ms\nlaunch to ready: {:.0} ms",
+                "index entries: {}\ndictionary files: {}\ndictionary folders: {}\n\nindex file: {}\nindex size: {:.1} MB\ndata folder: {}\n\nhistory words: {}\nmemorised words: {}\n\nindex open: {:.2} ms\nsearch + layout: {:.2} ms\npaint: {:.2} ms\nlaunch to ready: {:.0} ms",
                 a.idx.as_ref().map(|i| i.n).unwrap_or(0),
                 a.all_files().len(),
+                dirs,
+                ip.to_string_lossy(),
+                isize as f64 / (1024.0 * 1024.0),
+                a.dir.to_string_lossy(),
+                hist,
+                mem,
                 a.t_open,
                 a.t_search,
                 a.t_paint,
@@ -6532,6 +6662,8 @@ fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
 
 // The tray icon: right-click for show, hover on or off, and exit.
 const WM_TRAY: u32 = WM_APP + 9;
+// The one system-wide shortcut: read the word under the pointer.
+const HOTKEY_READ: i32 = 1;
 
 fn tray_add(hwnd: HWND) {
     use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD};
@@ -7316,15 +7448,17 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     {
         let packdir = a.dir.join("packs");
         let _ = std::fs::create_dir_all(&packdir);
-        let body = "packword\tthe word that came in a pack\n";
-        let zip = stored_zip("pack.txt", body.as_bytes());
+        // The reader only indexes real dictionary files, so the pack carries a copy of the
+        // fixture dictionary the run folder already holds.
+        let body = std::fs::read(a.dir.join("dicts").join("fixture-a.mdx")).unwrap_or_default();
+        let zip = stored_zip("pack.mdx", &body);
         let zpath = packdir.join("selftest-pack.zip");
         let _ = std::fs::write(&zpath, zip);
         let before = a.all_files().len();
         do_command(a, hwnd, CMD_PACKS, w);
         std::thread::sleep(std::time::Duration::from_millis(200));
         let after = a.all_files().len();
-        let unpacked = packdir.join("dicts").join("selftest-pack").join("pack.txt").exists();
+        let unpacked = packdir.join("dicts").join("selftest-pack").join("pack.mdx").exists();
         lines.push(format!("10c packs: unpacked {}, files {} -> {}", unpacked, before, after));
         if !unpacked || after <= before {
             fails += 1;
@@ -7464,6 +7598,15 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             PostQuitMessage(0);
             LRESULT(0)
         }
+        WM_HOTKEY => {
+            let a = app();
+            let (x, y) = crate::hover::cursor();
+            a.dwell_pt = (x, y);
+            a.dwell_start = crate::hover::now_ms() - a.settings.dwell_ms - 1;
+            a.force_read = true;
+            hover_tick();
+            LRESULT(0)
+        }
         WM_TRAY => {
             let a = app();
             let ev = lp.0 as u32;
@@ -7577,6 +7720,14 @@ pub fn run(args: Vec<String>) {
         }
         ShowWindow(hwnd, SW_SHOW);
         tray_add(hwnd);
+        // Ctrl+Alt+D reads the word under the pointer from any program, the same read the
+        // hover does. If another program already owns the combination the window says so
+        // rather than staying quiet about it.
+        if unsafe { RegisterHotKey(hwnd, HOTKEY_READ, MOD_CONTROL | MOD_ALT, 0x44) }.is_ok() {
+            app.status = "ready - Ctrl+Alt+D reads the word under the pointer".into();
+        } else {
+            app.status = "ready - Ctrl+Alt+D is taken by another program".into();
+        }
         UpdateWindow(hwnd);
         // Files and folders can be dropped on the window: they are read where they sit.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
