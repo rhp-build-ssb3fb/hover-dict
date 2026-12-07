@@ -2870,6 +2870,9 @@ const WM_SCAN: u32 = WM_APP + 3;
 // A ping the self test sends to prove the window still answers while the pointer rests.
 const WM_PING: u32 = WM_APP + 7;
 static PINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// Every time a hover actually touches the screen: the accessibility read, and the OCR
+// capture. This is the number that has to stay at zero while hover translation is off.
+static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 // What the first-run search of the user's own folders found.
 static SCAN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 // What the first-run index build found, handed back to the window thread.
@@ -5482,7 +5485,46 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_CLOSE => {
+            // Closing the window puts it away, it does not end the program: the tray icon
+            // stays next to the clock and brings it back. Exit lives in that menu. Without
+            // a tray icon there is no way back, so then it really closes.
+            if TRAY_OK.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
+        WM_HOTKEY => {
+            let a = app();
+            if wp.0 as i32 == HOTKEY_HOVER {
+                let on = !a.hover_on;
+                a.set_hover(on, hwnd);
+                build_menu_state(hwnd, on);
+                DrawMenuBar(hwnd);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let (x, y) = crate::hover::cursor();
+            a.dwell_pt = (x, y);
+            a.dwell_start = crate::hover::now_ms() - a.settings.dwell_ms - 1;
+            a.force_read = true;
+            hover_tick();
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            let a = app();
+            let ev = lp.0 as u32;
+            // Either button opens the whole menu: a left click that only restored the
+            // window left him with no way to find the options.
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK || ev == WM_RBUTTONUP {
+                tray_menu(hwnd, a);
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            tray_remove(hwnd);
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -5613,6 +5655,7 @@ fn hover_tick() {
                 }
                 return;
             }
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let word = crate::hover::read_word_bounded(x, y, 150).unwrap_or_default();
             if let Ok(mut l) = crate::hover::OCRLOG.lock() {
                 l.push(format!("tick: word {:?} ocr {}", word, ocr_on));
@@ -5633,6 +5676,7 @@ fn hover_tick() {
                 if let Ok(mut l) = crate::hover::OCRLOG.lock() {
                     l.push("tick: reader asked".to_string());
                 }
+                READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 crate::ocr::request(hwnd_raw, x, y, avoid, &[tag.to_string(), "en-US".to_string(), "ar".to_string()]);
                 return;
             }
@@ -7926,7 +7970,9 @@ fn tray_menu(hwnd: HWND, a: &mut App) {
                 InvalidateRect(hwnd, None, false);
             }
             3 => {
-                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                // Exit really exits: closing the window only puts it away now.
+                tray_remove(hwnd);
+                PostQuitMessage(0);
             }
             _ => {}
         }
@@ -9535,7 +9581,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         // the cache is cleared first: this check is about the read, not the cache.
         a.last_hover.clear();
         a.show_popup = false;
-        let p0 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let p0 = READS.load(std::sync::atomic::Ordering::SeqCst);
         let on_case = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
         let mut read_ticks = 0;
         for _ in 0..20 {
@@ -9543,7 +9589,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(60));
             read_ticks += 1;
         }
-        let p_on = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p0;
+        let p_on = READS.load(std::sync::atomic::Ordering::SeqCst) - p0;
         let shot_on = out.join("selftest-hover-on.png");
         let _ = shot_window(hwnd, &shot_on);
         lines.push(format!(
@@ -9583,7 +9629,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         }
 
         // Off: the same pointer, the same other program, and nothing read at all.
-        let p1 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let p1 = READS.load(std::sync::atomic::Ordering::SeqCst);
         let off_case = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 3000);
         let mut off_ticks = 0;
         for _ in 0..40 {
@@ -9591,7 +9637,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(60));
             off_ticks += 1;
         }
-        let p_off = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p1;
+        let p_off = READS.load(std::sync::atomic::Ordering::SeqCst) - p1;
         lines.push(format!(
             "19b hover off: popup {}, word {:?}, screen reads in {} ticks {} (must be 0)",
             off_case.0, off_case.2, off_ticks, p_off
@@ -9661,9 +9707,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         pump();
         let back_on = a.hover_on;
         a.last_hover.clear();
-        let p2 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let p2 = READS.load(std::sync::atomic::Ordering::SeqCst);
         let again = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
-        let p_on2 = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p2;
+        let p_on2 = READS.load(std::sync::atomic::Ordering::SeqCst) - p2;
         let back_status = a.status.clone();
         lines.push(format!(
             "19e Ctrl+Alt+H: hover now {}, status {:?}, popup {}, word {:?}, screen reads {}",
@@ -9828,49 +9874,6 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             SelectObject(dc, old);
             let _ = DeleteObject(f);
             let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            // Closing the window puts it away, it does not end the program: the tray icon
-            // stays next to the clock and brings it back. Exit lives in that menu. Without
-            // a tray icon there is no way back, so then it really closes.
-            if TRAY_OK.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                LRESULT(0)
-            } else {
-                DefWindowProcW(hwnd, msg, wp, lp)
-            }
-        }
-        WM_DESTROY => {
-            tray_remove(hwnd);
-            PostQuitMessage(0);
-            LRESULT(0)
-        }
-        WM_HOTKEY => {
-            let a = app();
-            if wp.0 as i32 == HOTKEY_HOVER {
-                let on = !a.hover_on;
-                a.set_hover(on, hwnd);
-                build_menu_state(hwnd, on);
-                DrawMenuBar(hwnd);
-                InvalidateRect(hwnd, None, false);
-                return LRESULT(0);
-            }
-            let (x, y) = crate::hover::cursor();
-            a.dwell_pt = (x, y);
-            a.dwell_start = crate::hover::now_ms() - a.settings.dwell_ms - 1;
-            a.force_read = true;
-            hover_tick();
-            LRESULT(0)
-        }
-        WM_TRAY => {
-            let a = app();
-            let ev = lp.0 as u32;
-            // Either button opens the whole menu: a left click that only restored the
-            // window left him with no way to find the options.
-            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK || ev == WM_RBUTTONUP {
-                tray_menu(hwnd, a);
-            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
