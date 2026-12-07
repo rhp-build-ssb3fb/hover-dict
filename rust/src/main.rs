@@ -8039,8 +8039,15 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let (w, h) = (rc.right, rc.bottom);
     // The exe has no console, so a panic has to be written down somewhere.
     let pan = out.join("selftest-panic.txt");
+    // A panic has to land in the log that gets published, not only in a file the run
+    // keeps to itself: if this program dies part way through, the reason has to travel.
+    let rep = out.join("selftest.txt");
     std::panic::set_hook(Box::new(move |info| {
-        let _ = std::fs::write(&pan, format!("{}\n", info));
+        let msg = format!("PANIC {}\n", info);
+        let _ = std::fs::write(&pan, &msg);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&rep) {
+            let _ = std::io::Write::write_all(&mut f, msg.as_bytes());
+        }
     }));
 
     // 1: it launched
@@ -9562,7 +9569,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(1), LPARAM(((by as isize) << 16) | (bx as isize & 0xFFFF)));
         }
         pump();
-        let off_state = unsafe { (app() as *mut App).read() }.hover_on;
+        let off_state = a.hover_on;
         let off_status = a.status.clone();
         let shot_off = out.join("selftest-hover-off.png");
         let _ = shot_window(hwnd, &shot_off);
@@ -9652,12 +9659,12 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             SendMessageW(hwnd, WM_HOTKEY, WPARAM(HOTKEY_HOVER as usize), LPARAM(0));
         }
         pump();
-        let back_on = unsafe { (app() as *mut App).read() }.hover_on;
+        let back_on = a.hover_on;
         a.last_hover.clear();
         let p2 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
         let again = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
         let p_on2 = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p2;
-        let back_status = unsafe { (app() as *mut App).read() }.status.clone();
+        let back_status = a.status.clone();
         lines.push(format!(
             "19e Ctrl+Alt+H: hover now {}, status {:?}, popup {}, word {:?}, screen reads {}",
             back_on, back_status, again.0, again.2, p_on2
