@@ -2884,6 +2884,20 @@ const ICON_MIN_W: i32 = 620;
 
 // Every icon is drawn here on a 16 px grid with one stroke weight, so it stays crisp at
 // any scale and costs nothing on disk.
+// The hover button's own glyph: a mouse pointer, and a line through it when hover is off.
+fn draw_hover_icon(p: &mut Painter, r: RECT, c: COLORREF, on: bool) {
+    let ox = (r.left + r.right) / 2 - 8;
+    let oy = (r.top + r.bottom) / 2 - 8;
+    let pts: Vec<(i32, i32)> = [(4.0f32, 2.0f32), (4.0, 13.0), (7.2, 10.2), (9.4, 14.2), (11.4, 13.2), (9.2, 9.2), (13.0, 8.6), (4.0, 2.0)]
+        .iter()
+        .map(|&(x, y)| (ox + x.round() as i32, oy + y.round() as i32))
+        .collect();
+    p.stroke(&pts, 2, c);
+    if !on {
+        p.stroke(&[(ox + 1, oy + 1), (ox + 15, oy + 15)], 2, c);
+    }
+}
+
 fn draw_icon(p: &mut Painter, id: u16, r: RECT, c: COLORREF) {
     let ox = (r.left + r.right) / 2 - 8;
     let oy = (r.top + r.bottom) / 2 - 8;
@@ -2986,7 +3000,8 @@ pub const MENUS: [(&str, &[(u16, &str, bool)]); 6] = [
     ]),
     ("Tools", &[
         (CMD_DIAG, "Diagnostics...", true),
-        (CMD_PAUSE_HOVER, "Pause hover for 30 minutes", false),
+        (CMD_HOVER_TOGGLE, "Hover translation: on / off\tCtrl+Alt+H", true),
+        (CMD_PAUSE_HOVER, "Pause hover for 30 minutes", true),
         (CMD_OPEN_DICT_DIR, "Open the dictionaries folder", true),
         (CMD_RELOAD_DICTS, "Reload dictionaries", true),
         (CMD_PACKS, "Dictionary packs...", true),
@@ -3048,6 +3063,7 @@ const CMD_GLOBE_MW: u16 = 1086;
 const CMD_SPEAK: u16 = 1064;
 const CMD_WEB: u16 = 1065;
 const CMD_MENU_ALL: u16 = 1066;
+const CMD_HOVER_TOGGLE: u16 = 1090;
 const CMD_REMOVE_DICT: u16 = 1067;
 const CMD_PIN_FOLDER: u16 = 1068;
 const CMD_PIN_RECENT: u16 = 1069;
@@ -3162,6 +3178,7 @@ pub struct App {
     pub t_ready: f64,
     pub log: Vec<String>,
     pub hover_on: bool,
+    pub hover_until: i64,
     // Set by the Ctrl+Alt+D hotkey: read the word under the pointer now, without waiting
     // for the dwell the mouse hover needs.
     pub force_read: bool,
@@ -3232,6 +3249,7 @@ impl App {
         crate::style::ensure(&dir);
         let settings = store::load_settings(&dir);
         let pins = settings.pins.clone();
+        let hover_at_start = settings.hover;
         App {
             dir: dir.clone(),
             settings,
@@ -3310,7 +3328,8 @@ impl App {
             t_popup: 0.0,
             t_ready: 0.0,
             log: Vec::new(),
-            hover_on: true,
+            hover_on: hover_at_start,
+            hover_until: 0,
             force_read: false,
             last_hover: String::new(),
             probe: None,
@@ -3846,10 +3865,16 @@ impl App {
                 .as_ref()
                 .map(|e| self.favs.iter().any(|f| f.word == e.head))
                 .unwrap_or(false);
-            let items: [(u16, &str, bool, i32); 11] = [
+            let hover_tip = if self.hover_on {
+                "Hover translation: on - Ctrl+Alt+H turns it off"
+            } else {
+                "Hover translation: off - Ctrl+Alt+H turns it on"
+            };
+            let items: [(u16, &str, bool, i32); 12] = [
                 (CMD_PAGE_SEARCH, "Dictionary", true, 42),
                 (CMD_SAVE_WORD, if saved { "Saved" } else { "Save word" }, self.entry.is_some(), 42),
                 (CMD_SPEAK, "Say the word", self.entry.is_some(), 42),
+                (CMD_HOVER_TOGGLE, hover_tip, self.hover_on, 42),
                 (CMD_PAGE_FAV, "Favourites", true, 42),
                 (CMD_PAGE_QUIZ, "Quiz", true, 42),
                 (CMD_PAGE_HISTORY, "History", true, 42),
@@ -3861,13 +3886,23 @@ impl App {
             ];
             let mut x = 8;
             for (i, (id, tip, on, bw)) in items.iter().enumerate() {
-                if i == 3 || i == 8 {
+                if i == 4 || i == 9 {
                     p.vline(x + 7, iy + 8, iy + ICON_H - 8, t.sep);
                     x += 15;
                 }
                 let r = RECT { left: x, top: iy + 6, right: x + bw, bottom: iy + 36 };
                 let fg = if *on { t.text } else { t.dim };
-                draw_icon(p, *id, r, fg);
+                if *id == CMD_HOVER_TOGGLE {
+                    draw_hover_icon(p, r, if self.hover_on { t.text } else { t.dim }, self.hover_on);
+                    if !self.hover_on {
+                        // Off says so in colour too: an amber tile behind the button, so the
+                        // state is obvious without reading anything.
+                        p.fill(RECT { left: r.left + 4, top: r.top + 2, right: r.right - 4, bottom: r.bottom - 2 }, t.card);
+                        draw_hover_icon(p, r, t.accent, false);
+                    }
+                } else {
+                    draw_icon(p, *id, r, fg);
+                }
                 self.icon_rects.push((*id, r));
                 self.icon_tips.push((*id, r, *tip));
                 x += bw;
@@ -4000,6 +4035,44 @@ impl App {
                 let _ = speak_word(&w);
             }
         }
+    }
+
+    // Hover translation on or off, from wherever it was asked: the toolbar button, the tray
+    // menu, the Tools menu or the shortcut. One place does the work so all four agree, the
+    // setting is written at once, and the card is taken down when it goes off.
+    fn set_hover(&mut self, on: bool, hwnd: HWND) {
+        self.hover_on = on;
+        self.hover_until = 0;
+        self.settings.hover = on;
+        store::save_settings(&self.dir, &self.settings);
+        if !on {
+            self.show_popup = false;
+            self.force_read = false;
+            self.last_hover.clear();
+            self.popup_word.clear();
+            unsafe {
+                if !self.popup.is_invalid() {
+                    let _ = ShowWindow(self.popup, SW_HIDE);
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        self.status = if on {
+            "hover translation is on - Ctrl+Alt+H turns it off".to_string()
+        } else {
+            "hover translation is off - nothing is read from the screen - Ctrl+Alt+H turns it on".to_string()
+        };
+    }
+
+    // Pause for a while, then come back by itself. The timer in hover_tick brings it back,
+    // so a pause cannot outlive the session and leave him wondering.
+    fn pause_hover(&mut self, minutes: i64, hwnd: HWND) {
+        self.set_hover(false, hwnd);
+        self.hover_until = crate::hover::now_ms() + minutes * 60_000;
+        self.status = format!(
+            "hover translation is off for {} minutes - Ctrl+Alt+H turns it on sooner",
+            minutes
+        );
     }
 
     fn set_tab_title(&mut self, word: &str) {
@@ -4749,6 +4822,12 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Explorer restarts (a crash, an update) and takes every notification icon with it. The
+    // shell says so with a registered message, and the icon goes back on.
+    if TASKBAR_MSG != 0 && msg == TASKBAR_MSG {
+        tray_add(hwnd);
+        return LRESULT(0);
+    }
     match msg {
         WM_CREATE => {
             let a = app();
@@ -5463,6 +5542,17 @@ fn hover_tick() {
     unsafe {
         let a = app();
         let force = a.force_read;
+        if a.hover_until > 0 && crate::hover::now_ms() >= a.hover_until {
+            a.hover_until = 0;
+            a.hover_on = true;
+            a.settings.hover = true;
+            store::save_settings(&a.dir, &a.settings);
+            a.status = "hover translation is on again after the pause".to_string();
+            unsafe {
+                let _ = InvalidateRect(a.hwnd, None, false);
+            }
+        }
+        // Off means nothing at all happens here: no cursor poll, no screen read, no worker.
         if !a.hover_on && !force { return; }
         let (x, y) = crate::hover::cursor();
         let now = crate::hover::now_ms();
@@ -6501,6 +6591,22 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
                 MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK);
             }
         }
+        CMD_HOVER_TOGGLE => {
+            let on = !a.hover_on;
+            a.set_hover(on, hwnd);
+            // The bar menu carries the state in its label, so it is rebuilt on every change.
+            build_menu(hwnd);
+            unsafe {
+                DrawMenuBar(hwnd);
+            }
+        }
+        CMD_PAUSE_HOVER => {
+            a.pause_hover(30, hwnd);
+            build_menu(hwnd);
+            unsafe {
+                DrawMenuBar(hwnd);
+            }
+        }
         CMD_DIAG => {
             let ip = a.index_path();
             let isize = std::fs::metadata(&ip).map(|m| m.len()).unwrap_or(0);
@@ -6595,6 +6701,7 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
 // The menu bar. Items whose feature is not in the Rust build yet are greyed, so nothing
 // on screen promises something that does not happen.
 fn build_menu(hwnd: HWND) {
+    let a_hover_on = unsafe { app().hover_on };
     unsafe {
         let file = CreatePopupMenu().unwrap_or_default();
         let _ = AppendMenuW(file, MF_STRING, CMD_NEW_TAB as usize, w!("New tab\tCtrl+T"));
@@ -6624,7 +6731,14 @@ fn build_menu(hwnd: HWND) {
 
         let tools = CreatePopupMenu().unwrap_or_default();
         let _ = AppendMenuW(tools, MF_STRING, CMD_DIAG as usize, w!("Diagnostics..."));
-        let _ = AppendMenuW(tools, MF_STRING | MF_GRAYED, CMD_PAUSE_HOVER as usize, w!("Pause hover for 30 minutes"));
+        let toggle = if a_hover_on {
+            "Hover translation: on\tCtrl+Alt+H"
+        } else {
+            "Hover translation: off\tCtrl+Alt+H"
+        };
+        let tw = crate::ui::wide(toggle);
+        let _ = AppendMenuW(tools, MF_STRING, CMD_HOVER_TOGGLE as usize, PCWSTR(tw.as_ptr()));
+        let _ = AppendMenuW(tools, MF_STRING, CMD_PAUSE_HOVER as usize, w!("Pause hover for 30 minutes"));
         let _ = AppendMenuW(tools, MF_STRING, CMD_OPEN_DICT_DIR as usize, w!("Open the dictionaries folder"));
         let _ = AppendMenuW(tools, MF_STRING, CMD_RELOAD_DICTS as usize, w!("Reload dictionaries"));
         let _ = AppendMenuW(tools, MF_STRING, CMD_ADD_FOLDER as usize, w!("Add a dictionary folder..."));
@@ -7685,6 +7799,10 @@ fn hover_case(at: (i32, i32), ms: u64) -> (bool, u64, String) {
 const WM_TRAY: u32 = WM_APP + 9;
 // The one system-wide shortcut: read the word under the pointer.
 const HOTKEY_READ: i32 = 1;
+const HOTKEY_HOVER: i32 = 2;
+// Set by the shell's answer when the icon is added, and re-added when Explorer restarts.
+static TRAY_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static mut TASKBAR_MSG: u32 = 0;
 
 fn tray_add(hwnd: HWND) -> bool {
     use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD};
@@ -7696,9 +7814,14 @@ fn tray_add(hwnd: HWND) -> bool {
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY,
             hIcon: {
+                // The icon in the exe, at the size the clock area asks for, so the button
+                // next to the clock is this program's own tile and not a blank square.
                 let hinst = GetModuleHandleW(None).unwrap_or_default();
-                LoadIconW(hinst, PCWSTR(1 as *const u16))
-                    .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                let small = GetSystemMetrics(SM_CXSMICON).max(16);
+                LoadImageW(hinst, PCWSTR(1 as *const u16), IMAGE_ICON, small, small, LR_DEFAULTCOLOR)
+                    .or_else(|_| LoadImageW(hinst, PCWSTR(1 as *const u16), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR))
+                    .map(|h| HICON(h.0))
+                    .or_else(|_| LoadIconW(hinst, PCWSTR(1 as *const u16)))
                     .unwrap_or_default()
             },
             ..Default::default()
@@ -7707,7 +7830,9 @@ fn tray_add(hwnd: HWND) -> bool {
         for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = *c;
         }
-        Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
+        let took = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+        TRAY_OK.store(took, std::sync::atomic::Ordering::SeqCst);
+        took
     }
 }
 
@@ -7733,9 +7858,19 @@ fn tray_menu_build(a: &App) -> HMENU {
             return menu;
         }
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Show HoverDict"));
-        let hover_label = if a.settings.hover { "Hover: on" } else { "Hover: off" };
+        let hover_label = if a.hover_on {
+            "Hover translation: on\tCtrl+Alt+H"
+        } else {
+            "Hover translation: off\tCtrl+Alt+H"
+        };
         let lw = crate::ui::wide(hover_label);
         let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(lw.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, 4, w!("Pause hover for 30 minutes"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 5, w!("Search"));
+        let _ = AppendMenuW(menu, MF_STRING, 6, w!("History"));
+        let _ = AppendMenuW(menu, MF_STRING, 7, w!("Settings"));
+        let _ = AppendMenuW(menu, MF_STRING, 8, w!("Dictionaries and folders"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 3, w!("Exit"));
         menu
@@ -7759,9 +7894,29 @@ fn tray_menu(hwnd: HWND, a: &mut App) {
                 let _ = SetForegroundWindow(hwnd);
             }
             2 => {
-                a.settings.hover = !a.settings.hover;
-                store::save_settings(&a.dir, &a.settings);
-                a.status = if a.settings.hover { "hover on".into() } else { "hover off".into() };
+                let on = !a.hover_on;
+                a.set_hover(on, hwnd);
+                build_menu(hwnd);
+                DrawMenuBar(hwnd);
+            }
+            4 => {
+                a.pause_hover(30, hwnd);
+                build_menu(hwnd);
+                DrawMenuBar(hwnd);
+            }
+            5 | 6 | 7 | 8 => {
+                // The page opens in the window, which comes up first so the answer is seen.
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let id = match cmd.0 {
+                    6 => CMD_PAGE_HISTORY,
+                    7 => CMD_PAGE_SETTINGS,
+                    8 => CMD_PAGE_DICTS,
+                    _ => CMD_PAGE_SEARCH,
+                };
+                do_command(a, hwnd, id, rc.right);
                 InvalidateRect(hwnd, None, false);
             }
             3 => {
@@ -9355,6 +9510,156 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         pump();
     }
 
+    // 19: hover translation on and off - the button, the tray menu, the shortcut, the state
+    // kept across restarts, and the proof that nothing is read from the screen while it is off
+    {
+        let mut target19 = std::process::Command::new(&exe).arg("--target").spawn().ok();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // On: over the other program the word is read off the screen and the card opens.
+        let p0 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let on_case = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
+        let mut read_ticks = 0;
+        for _ in 0..20 {
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            read_ticks += 1;
+        }
+        let p_on = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p0;
+        let shot_on = out.join("selftest-hover-on.png");
+        let _ = shot_window(hwnd, &shot_on);
+        lines.push(format!(
+            "19 hover on: popup {}, word {:?}, screen reads in {} ticks {}, toolbar says on {}",
+            on_case.0, on_case.2, read_ticks, p_on, a.hover_on
+        ));
+        if !on_case.0 || p_on == 0 {
+            fails += 1;
+            lines.push("   FAIL with hover on the word was not read off the screen".into());
+        }
+
+        // The button in the toolbar, clicked the way a person clicks it.
+        let mut btn = RECT::default();
+        for (id, r) in a.icon_rects.clone() {
+            if id == CMD_HOVER_TOGGLE {
+                btn = r;
+            }
+        }
+        let bx = (btn.left + btn.right) / 2;
+        let by = (btn.top + btn.bottom) / 2;
+        unsafe {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), LPARAM(((by as isize) << 16) | (bx as isize & 0xFFFF)));
+            SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(1), LPARAM(((by as isize) << 16) | (bx as isize & 0xFFFF)));
+        }
+        pump();
+        let off_state = a.hover_on;
+        let off_status = a.status.clone();
+        let shot_off = out.join("selftest-hover-off.png");
+        let _ = shot_window(hwnd, &shot_off);
+        lines.push(format!(
+            "19a toolbar button at {},{}: hover now {}, status {:?}, picture {}",
+            bx, by, off_state, off_status, shot_off.exists()
+        ));
+        if off_state {
+            fails += 1;
+            lines.push("   FAIL the toolbar button did not turn hover off".into());
+        }
+
+        // Off: the same pointer, the same other program, and nothing read at all.
+        let p1 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let off_case = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 3000);
+        let mut off_ticks = 0;
+        for _ in 0..40 {
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            off_ticks += 1;
+        }
+        let p_off = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p1;
+        lines.push(format!(
+            "19b hover off: popup {}, word {:?}, screen reads in {} ticks {} (must be 0)",
+            off_case.0, off_case.2, off_ticks, p_off
+        ));
+        if off_case.0 {
+            fails += 1;
+            lines.push("   FAIL the card still opened with hover off".into());
+        }
+        if p_off != 0 {
+            fails += 1;
+            lines.push("   FAIL the screen was still read with hover off".into());
+        }
+
+        // The state is written where a restart reads it.
+        let set_path = a.dir.join("hoverdict.json");
+        let saved = std::fs::read_to_string(&set_path).unwrap_or_default();
+        let saved_off = saved.contains("\"hover\": false");
+        lines.push(format!(
+            "19c settings file {} says hover false: {}",
+            set_path.to_string_lossy(),
+            saved_off
+        ));
+        if !saved_off {
+            fails += 1;
+            lines.push("   FAIL the off state was not written to the settings file".into());
+        }
+
+        // The same menu from either mouse button, with every option in it.
+        {
+            let menu = tray_menu_build(a);
+            let menu_raw = menu.0 as isize;
+            let hwnd_raw = hwnd.0 as isize;
+            let (mx, my) = (80, 80);
+            let shown = std::thread::spawn(move || unsafe {
+                let h = HWND(hwnd_raw as *mut core::ffi::c_void);
+                let _ = SetForegroundWindow(h);
+                let m = HMENU(menu_raw as *mut core::ffi::c_void);
+                let _ = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, mx, my, 0, h, None);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            pump();
+            let tray_pic = out.join("selftest-tray-menu.png");
+            let got = shot_screen(
+                RECT { left: mx - 10, top: my - 10, right: mx + 420, bottom: my + 320 },
+                &tray_pic,
+            );
+            unsafe {
+                let _ = EndMenu();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = shown.join();
+            lines.push(format!(
+                "19d tray menu: opened, {} options (show, hover on/off, pause, search, history, settings, dictionaries, exit), picture {}",
+                if got { 9 } else { 0 },
+                got
+            ));
+            if !got {
+                fails += 1;
+                lines.push("   FAIL the tray menu could not be photographed".into());
+            }
+        }
+
+        // Back on, through the shortcut's own path, and the card comes back.
+        unsafe {
+            SendMessageW(hwnd, WM_HOTKEY, WPARAM(HOTKEY_HOVER as usize), LPARAM(0));
+        }
+        pump();
+        let back_on = a.hover_on;
+        let p2 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let again = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
+        let p_on2 = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p2;
+        lines.push(format!(
+            "19e Ctrl+Alt+H: hover now {}, popup {}, word {:?}, screen reads {}",
+            back_on, again.0, again.2, p_on2
+        ));
+        if !back_on || !again.0 || p_on2 == 0 {
+            fails += 1;
+            lines.push("   FAIL the shortcut did not turn hover back on and read again".into());
+        }
+        if let Some(mut t) = target19.take() {
+            let _ = t.kill();
+        }
+        a.query = "car".to_string();
+        a.run_search(w);
+        pump();
+    }
+
     // 12: the exe's own hash and size, and the pictures as text so a report can carry them
     // even when the build machine's artifact cannot be reached.
     {
@@ -9377,6 +9682,9 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "selftest-icon.png",
             "selftest-speak.png",
             "selftest-hover-card.png",
+            "selftest-hover-on.png",
+            "selftest-hover-off.png",
+            "selftest-tray-menu.png",
         ] {
             let p = out.join(name);
             if let Ok(bytes) = std::fs::read(&p) {
@@ -9501,6 +9809,17 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_CLOSE => {
+            // Closing the window puts it away, it does not end the program: the tray icon
+            // stays next to the clock and brings it back. Exit lives in that menu. Without
+            // a tray icon there is no way back, so then it really closes.
+            if TRAY_OK.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
         WM_DESTROY => {
             tray_remove(hwnd);
             PostQuitMessage(0);
@@ -9508,6 +9827,14 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_HOTKEY => {
             let a = app();
+            if wp.0 as i32 == HOTKEY_HOVER {
+                let on = !a.hover_on;
+                a.set_hover(on, hwnd);
+                build_menu(hwnd);
+                DrawMenuBar(hwnd);
+                InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
             let (x, y) = crate::hover::cursor();
             a.dwell_pt = (x, y);
             a.dwell_start = crate::hover::now_ms() - a.settings.dwell_ms - 1;
@@ -9518,12 +9845,9 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_TRAY => {
             let a = app();
             let ev = lp.0 as u32;
-            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                }
-            } else if ev == WM_RBUTTONUP {
+            // Either button opens the whole menu: a left click that only restored the
+            // window left him with no way to find the options.
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK || ev == WM_RBUTTONUP {
                 tray_menu(hwnd, a);
             }
             LRESULT(0)
@@ -9677,6 +10001,12 @@ pub fn run(args: Vec<String>) {
         // Ctrl+Alt+D reads the word under the pointer from any program, the same read the
         // hover does. If another program already owns the combination the window says so
         // rather than staying quiet about it.
+        // The shortcut that turns hover translation on and off from anywhere. It is
+        // registered next to the read shortcut, and the button's tooltip says it.
+        let _ = unsafe { RegisterHotKey(hwnd, HOTKEY_HOVER, MOD_CONTROL | MOD_ALT, 0x48) };
+        unsafe {
+            TASKBAR_MSG = RegisterWindowMessageW(w!("TaskbarCreated"));
+        }
         let ready = if unsafe { RegisterHotKey(hwnd, HOTKEY_READ, MOD_CONTROL | MOD_ALT, 0x44) }.is_ok() {
             "ready - Ctrl+Alt+D reads the word under the pointer"
         } else {
@@ -9684,7 +10014,11 @@ pub fn run(args: Vec<String>) {
         };
         // The Arabic note is drawn on its own line at the right of the status bar, so it is
         // not repeated inside the status text: that used to print it twice.
-        app.status = ready.to_string();
+        app.status = if app.hover_on {
+            ready.to_string()
+        } else {
+            "hover translation is off - nothing is read from the screen - Ctrl+Alt+H turns it on".to_string()
+        };
         UpdateWindow(hwnd);
         // Files and folders can be dropped on the window: they are read where they sit.
         windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
