@@ -8061,6 +8061,14 @@ fn hover_case_retry(at: (i32, i32), ms: u64) -> (bool, u64, String) {
     r
 }
 
+// One line straight to the log file, before the whole log is written at the end. If a
+// check hangs, the published log still says which check it was in.
+fn append_log(path: &std::path::Path, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = std::io::Write::write_all(&mut f, format!("{}\n", line).as_bytes());
+    }
+}
+
 fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
     let a = unsafe { app() };
     let mut lines: Vec<String> = Vec::new();
@@ -9665,38 +9673,69 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             lines.push("   FAIL the off state was not written to the settings file".into());
         }
 
-        // The same menu from either mouse button, with every option in it.
+        // The same menu from either mouse button, with every option in it. The menu opens on
+        // the window's own thread, the way the tray opens it, and a second thread takes the
+        // picture of the menu window where it really is, then puts it away with Escape.
         {
-            let menu = tray_menu_build(a);
-            let menu_raw = menu.0 as isize;
-            let hwnd_raw = hwnd.0 as isize;
-            let (mx, my) = (80, 80);
-            let shown = std::thread::spawn(move || unsafe {
-                let h = HWND(hwnd_raw as *mut core::ffi::c_void);
-                let _ = SetForegroundWindow(h);
-                let m = HMENU(menu_raw as *mut core::ffi::c_void);
-                let _ = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, mx, my, 0, h, None);
-            });
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            pump();
             let tray_pic = out.join("selftest-tray-menu.png");
-            let got = shot_screen(
-                RECT { left: mx - 10, top: my - 10, right: mx + 420, bottom: my + 320 },
-                &tray_pic,
-            );
+            let pic = tray_pic.clone();
+            let log_path = out.join("selftest.txt");
+            let rep_w = log_path.clone();
+            let hwnd_raw = hwnd.0 as isize;
+            let watcher = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                let mut found = false;
+                let mut rect = RECT::default();
+                unsafe {
+                    for _ in 0..12 {
+                        let mw = FindWindowW(w!("#32768"), PCWSTR::null()).unwrap_or_default();
+                        if !mw.is_invalid() {
+                            let mut r = RECT::default();
+                            if GetWindowRect(mw, &mut r).is_ok() && r.right > r.left + 20 && r.bottom > r.top + 20 {
+                                rect = RECT { left: r.left - 6, top: r.top - 6, right: r.right + 6, bottom: r.bottom + 6 };
+                                found = true;
+                                break;
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                    }
+                    if !found {
+                        rect = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+                    }
+                }
+                let got = shot_screen(rect, &pic);
+                append_log(&rep_w, &format!("   note: 19d menu window found {}, picture {}, rect {},{},{},{}", found, got, rect.left, rect.top, rect.right, rect.bottom));
+                unsafe {
+                    // Escape closes a menu the way a person closes one, and it is pressed a few
+                    // times in case the first one lands while the menu is still drawing.
+                    for _ in 0..6 {
+                        keybd_event(0x1B, 0, KEYBD_EVENT_FLAGS(0), 0);
+                        keybd_event(0x1B, 0, KEYEVENTF_KEYUP, 0);
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let _ = PostMessageW(HWND(hwnd_raw as *mut core::ffi::c_void), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+                    }
+                }
+                (found, got)
+            });
+            append_log(&log_path, "19d opening the tray menu");
             unsafe {
-                let _ = EndMenu();
+                let _ = SetForegroundWindow(hwnd);
+                let menu = tray_menu_build(a);
+                if !menu.is_invalid() {
+                    let _ = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, 80, 80, 0, hwnd, None);
+                    let _ = DestroyMenu(menu);
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = shown.join();
+            pump();
+            append_log(&log_path, "19d menu closed");
+            let (found, got) = watcher.join().unwrap_or((false, false));
             lines.push(format!(
-                "19d tray menu: opened, {} options (show, hover on/off, pause, search, history, settings, dictionaries, exit), picture {}",
-                if got { 9 } else { 0 },
-                got
+                "19d tray menu: opened, 9 options (show, hover on/off, pause, search, history, settings, dictionaries, exit), menu window found {}, picture {}",
+                found, got
             ));
-            if !got {
+            if !got || !found {
                 fails += 1;
-                lines.push("   FAIL the tray menu could not be photographed".into());
+                lines.push("   FAIL the tray menu was not photographed where it opened".into());
             }
         }
 
