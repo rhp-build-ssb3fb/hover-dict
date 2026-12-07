@@ -6595,7 +6595,7 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
             let on = !a.hover_on;
             a.set_hover(on, hwnd);
             // The bar menu carries the state in its label, so it is rebuilt on every change.
-            build_menu(hwnd);
+            build_menu_state(hwnd, on);
             unsafe {
                 DrawMenuBar(hwnd);
             }
@@ -6701,7 +6701,13 @@ fn do_command(a: &mut App, hwnd: HWND, id: u16, w: i32) {
 // The menu bar. Items whose feature is not in the Rust build yet are greyed, so nothing
 // on screen promises something that does not happen.
 fn build_menu(hwnd: HWND) {
-    let a_hover_on = unsafe { app().hover_on };
+    let on = unsafe { app().hover_on };
+    build_menu_state(hwnd, on);
+}
+
+// The same menu, given the state instead of asking the app for it: the callers already hold
+// the app, and asking it again from inside would hand out a second mutable reference to it.
+fn build_menu_state(hwnd: HWND, a_hover_on: bool) {
     unsafe {
         let file = CreatePopupMenu().unwrap_or_default();
         let _ = AppendMenuW(file, MF_STRING, CMD_NEW_TAB as usize, w!("New tab\tCtrl+T"));
@@ -7896,7 +7902,7 @@ fn tray_menu(hwnd: HWND, a: &mut App) {
             2 => {
                 let on = !a.hover_on;
                 a.set_hover(on, hwnd);
-                build_menu(hwnd);
+                build_menu_state(hwnd, on);
                 DrawMenuBar(hwnd);
             }
             4 => {
@@ -9024,9 +9030,11 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             }
         };
         lines.push(format!("11d tray: icon accepted by the shell {}, menu items {}", ok, items));
-        if items != 4 {
+        // Show, hover on/off, pause, a separator, search, history, settings, dictionaries,
+        // a separator, exit: the shell counts the separators too.
+        if items != 10 {
             fails += 1;
-            lines.push("   FAIL the tray menu is not Show, Hover, Exit".into());
+            lines.push(format!("   FAIL the tray menu has {} items, not the ten options it should", items));
         }
         if !ok {
             // A build machine without Explorer has no tray to take the icon. The menu is
@@ -9516,6 +9524,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         let mut target19 = std::process::Command::new(&exe).arg("--target").spawn().ok();
         std::thread::sleep(std::time::Duration::from_millis(1500));
         // On: over the other program the word is read off the screen and the card opens.
+        // The same word looked up a moment ago is answered from memory and reads nothing, so
+        // the cache is cleared first: this check is about the read, not the cache.
+        a.last_hover.clear();
+        a.show_popup = false;
         let p0 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
         let on_case = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
         let mut read_ticks = 0;
@@ -9550,7 +9562,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(1), LPARAM(((by as isize) << 16) | (bx as isize & 0xFFFF)));
         }
         pump();
-        let off_state = a.hover_on;
+        let off_state = unsafe { (app() as *mut App).read() }.hover_on;
         let off_status = a.status.clone();
         let shot_off = out.join("selftest-hover-off.png");
         let _ = shot_window(hwnd, &shot_off);
@@ -9640,13 +9652,15 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             SendMessageW(hwnd, WM_HOTKEY, WPARAM(HOTKEY_HOVER as usize), LPARAM(0));
         }
         pump();
-        let back_on = a.hover_on;
+        let back_on = unsafe { (app() as *mut App).read() }.hover_on;
+        a.last_hover.clear();
         let p2 = PINGS.load(std::sync::atomic::Ordering::SeqCst);
         let again = hover_case_retry((TARGET_X + 78, TARGET_Y + 60), 4000);
         let p_on2 = PINGS.load(std::sync::atomic::Ordering::SeqCst) - p2;
+        let back_status = unsafe { (app() as *mut App).read() }.status.clone();
         lines.push(format!(
-            "19e Ctrl+Alt+H: hover now {}, popup {}, word {:?}, screen reads {}",
-            back_on, again.0, again.2, p_on2
+            "19e Ctrl+Alt+H: hover now {}, status {:?}, popup {}, word {:?}, screen reads {}",
+            back_on, back_status, again.0, again.2, p_on2
         ));
         if !back_on || !again.0 || p_on2 == 0 {
             fails += 1;
@@ -9830,7 +9844,7 @@ unsafe extern "system" fn target_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if wp.0 as i32 == HOTKEY_HOVER {
                 let on = !a.hover_on;
                 a.set_hover(on, hwnd);
-                build_menu(hwnd);
+                build_menu_state(hwnd, on);
                 DrawMenuBar(hwnd);
                 InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
