@@ -9838,10 +9838,20 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         {
             let mut took = TRAY_OK.load(std::sync::atomic::Ordering::SeqCst);
             let mut started = false;
+            // Whether this machine has a notification area at all. Without Explorer there is
+            // no taskbar, and the shell has nowhere to put an icon; saying which it is beats
+            // saying "the shell said no".
+            let tray_window = || -> bool {
+                let tw = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() };
+                !tw.is_invalid()
+            };
+            let had_tray = tray_window();
             if !took {
                 let _ = std::process::Command::new("explorer.exe").spawn();
                 started = true;
-                for _ in 0..20 {
+                // Explorer takes a while to build the taskbar, so it is given a long turn
+                // rather than the few seconds a running shell would need.
+                for _ in 0..80 {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     if tray_add(hwnd) {
                         took = true;
@@ -9850,6 +9860,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                     pump();
                 }
             }
+            let has_tray = tray_window();
             if took {
                 let mut rect = RECT::default();
                 let mut have = false;
@@ -9875,8 +9886,8 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 let pic = out.join("selftest-tray-icon.png");
                 let got = have && shot_screen(area, &pic);
                 lines.push(format!(
-                    "19g icon next to the clock: the shell took it true (explorer started {}), icon at {},{},{},{} , picture {}",
-                    started, rect.left, rect.top, rect.right, rect.bottom, got
+                    "19g icon next to the clock: the shell took it true (taskbar before {}, after {}, explorer started {}), icon at {},{},{},{} , picture {}",
+                    had_tray, has_tray, started, rect.left, rect.top, rect.right, rect.bottom, got
                 ));
                 if !got {
                     fails += 1;
@@ -9939,7 +9950,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                     menu_up, click_got
                 ));
             } else {
-                lines.push("   note: SKIP the icon next to the clock - this machine's shell has no notification area to hold it, so the icon and the click on it cannot be shown here".into());
+                lines.push(format!(
+                    "   note: SKIP the icon next to the clock - this machine has no notification area to hold it (taskbar window before {}, after {}, explorer started {}), so the icon and the click on it cannot be shown here",
+                    had_tray, has_tray, started
+                ));
             }
         }
 
