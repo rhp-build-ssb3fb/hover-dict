@@ -9988,6 +9988,51 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             }
         }
 
+        // 19h: the text that crosses into Windows comes back exactly. Two places he reads:
+        // the search box, which a tab switch writes from the tab's own query, and the label
+        // on the Tools menu. A wide string handed over without its terminating zero comes
+        // back with a tail of other memory, so both are read back and compared whole.
+        {
+            let want_query = "car engine".to_string();
+            a.query = want_query.clone();
+            do_command(a, hwnd, CMD_NEW_TAB, w);
+            pump();
+            let empty_box = unsafe { edit_text(a.edit) };
+            do_command(a, hwnd, CMD_CLOSE_TAB, w);
+            pump();
+            let back_box = unsafe { edit_text(a.edit) };
+            let mut tools_label = String::new();
+            unsafe {
+                let bar = GetMenu(hwnd);
+                if !bar.is_invalid() {
+                    let tools_menu = GetSubMenu(bar, 3);
+                    if !tools_menu.is_invalid() {
+                        let mut lb = [0u16; 128];
+                        let lb_slice: &mut [u16] = &mut lb;
+                        let n = GetMenuStringW(tools_menu, CMD_HOVER_TOGGLE as u32, Some(lb_slice), MF_BYCOMMAND);
+                        if n > 0 {
+                            tools_label = String::from_utf16_lossy(&lb[..n as usize]);
+                        }
+                    }
+                }
+            }
+            let on = "Hover translation: on\tCtrl+Alt+H";
+            let off = "Hover translation: off\tCtrl+Alt+H";
+            let label_whole = tools_label == on || tools_label == off;
+            let box_whole = back_box == want_query;
+            lines.push(format!(
+                "19h text into Windows comes back whole: the box after a tab switch read {:?} (new tab {:?}, wanted {:?}), the Tools menu label read {:?}",
+                back_box, empty_box, want_query, tools_label
+            ));
+            if !box_whole || !label_whole {
+                fails += 1;
+                lines.push(format!(
+                    "   FAIL a string came back with something after it: the box wanted {:?} and read {:?}; the menu label has to be one of the two hover labels",
+                    want_query, back_box
+                ));
+            }
+        }
+
         if let Some(mut t) = target19.take() {
             let _ = t.kill();
         }
