@@ -7852,6 +7852,11 @@ const HOTKEY_READ: i32 = 1;
 const HOTKEY_HOVER: i32 = 2;
 // Set by the shell's answer when the icon is added, and re-added when Explorer restarts.
 static TRAY_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// What the shell answered when the icon was offered, and whether the icon itself was real:
+// a refused icon on a build machine is an environment fact, a refused icon with a null
+// handle would be our bug, and the log has to tell those apart.
+static TRAY_ERR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static TRAY_ICON_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static mut TASKBAR_MSG: u32 = 0;
 
 fn tray_add(hwnd: HWND) -> bool {
@@ -7880,7 +7885,10 @@ fn tray_add(hwnd: HWND) -> bool {
         for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = *c;
         }
+        TRAY_ICON_OK.store(!nid.hIcon.is_invalid(), std::sync::atomic::Ordering::SeqCst);
         let took = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+        let err = if took { 0 } else { GetLastError().0 as i32 };
+        TRAY_ERR.store(err, std::sync::atomic::Ordering::SeqCst);
         TRAY_OK.store(took, std::sync::atomic::Ordering::SeqCst);
         took
     }
@@ -9130,7 +9138,13 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 n
             }
         };
-        lines.push(format!("11d tray: icon accepted by the shell {}, menu items {}", ok, items));
+        lines.push(format!(
+            "11d tray: icon accepted by the shell {}, menu items {}, icon handle {}, shell error {}",
+            ok,
+            items,
+            TRAY_ICON_OK.load(std::sync::atomic::Ordering::SeqCst),
+            TRAY_ERR.load(std::sync::atomic::Ordering::SeqCst)
+        ));
         // Show, hover on/off, pause, a separator, search, history, settings, dictionaries,
         // a separator, exit: the shell counts the separators too.
         if items != 10 {
@@ -9951,8 +9965,12 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 ));
             } else {
                 lines.push(format!(
-                    "   note: SKIP the icon next to the clock - this machine has no notification area to hold it (taskbar window before {}, after {}, explorer started {}), so the icon and the click on it cannot be shown here",
-                    had_tray, has_tray, started
+                    "   note: SKIP the icon next to the clock - the shell would not take it (taskbar window before {}, after {}, explorer started {}, icon handle {}, shell error {}), so the icon and the click on it cannot be shown here",
+                    had_tray,
+                    has_tray,
+                    started,
+                    TRAY_ICON_OK.load(std::sync::atomic::Ordering::SeqCst),
+                    TRAY_ERR.load(std::sync::atomic::Ordering::SeqCst)
                 ));
             }
         }
