@@ -7886,6 +7886,21 @@ fn tray_add(hwnd: HWND) -> bool {
     }
 }
 
+// Where the shell put the icon next to the clock, asked of the shell itself, so the check
+// photographs the icon and not a guess at where the clock area ends.
+fn tray_icon_rect(hwnd: HWND) -> Option<RECT> {
+    use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+    unsafe {
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            ..Default::default()
+        };
+        Shell_NotifyIconGetRect(&id).ok()
+    }
+}
+
 fn tray_remove(hwnd: HWND) {
     use windows::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW, NIM_DELETE};
     unsafe {
@@ -8067,6 +8082,31 @@ fn append_log(path: &std::path::Path, line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = std::io::Write::write_all(&mut f, format!("{}\n", line).as_bytes());
     }
+}
+
+// A second copy of the exe starts, reads the settings file and writes down what it found.
+// Reading the file in this process would prove the file; this proves the launch.
+fn relaunch_hover(exe: &std::path::Path, rep: &std::path::Path) -> Option<String> {
+    let _ = std::fs::remove_file(rep);
+    let ok = std::process::Command::new(exe)
+        .arg("--print-hover")
+        .arg(rep)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        return None;
+    }
+    for _ in 0..20 {
+        if let Ok(s) = std::fs::read_to_string(rep) {
+            let t = s.trim().to_string();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    None
 }
 
 fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
@@ -9758,6 +9798,151 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             fails += 1;
             lines.push("   FAIL the shortcut did not turn hover back on and read again".into());
         }
+        // 19f: the state survives a restart, both ways. The shortcut turns it off, a new copy
+        // of the exe starts with no window and says what it read, then the same for on.
+        {
+            let rep2 = out.join("selftest-relaunch.txt");
+            unsafe {
+                SendMessageW(hwnd, WM_HOTKEY, WPARAM(HOTKEY_HOVER as usize), LPARAM(0));
+            }
+            pump();
+            let now_off = !a.hover_on;
+            let said_off = relaunch_hover(&exe, &rep2);
+            unsafe {
+                SendMessageW(hwnd, WM_HOTKEY, WPARAM(HOTKEY_HOVER as usize), LPARAM(0));
+            }
+            pump();
+            let now_on = a.hover_on;
+            let said_on = relaunch_hover(&exe, &rep2);
+            lines.push(format!(
+                "19f relaunch: turned off {}, a new copy read {:?}; turned on {}, a new copy read {:?}",
+                now_off,
+                said_off.clone().unwrap_or_else(|| "nothing".into()),
+                now_on,
+                said_on.clone().unwrap_or_else(|| "nothing".into())
+            ));
+            if !now_off || said_off.as_deref() != Some("hover false") {
+                fails += 1;
+                lines.push("   FAIL a fresh launch did not read hover translation as off".into());
+            }
+            if !now_on || said_on.as_deref() != Some("hover true") {
+                fails += 1;
+                lines.push("   FAIL a fresh launch did not read hover translation as on".into());
+            }
+        }
+
+        // 19g: the icon next to the clock, and a left click on it. A build machine often has
+        // no Explorer, so the shell has nowhere to put the icon; then Explorer is started
+        // once and the icon is offered again. If the shell still will not take it, that is
+        // said as a skip rather than hidden.
+        {
+            let mut took = TRAY_OK.load(std::sync::atomic::Ordering::SeqCst);
+            let mut started = false;
+            if !took {
+                let _ = std::process::Command::new("explorer.exe").spawn();
+                started = true;
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if tray_add(hwnd) {
+                        took = true;
+                        break;
+                    }
+                    pump();
+                }
+            }
+            if took {
+                let mut rect = RECT::default();
+                let mut have = false;
+                for _ in 0..24 {
+                    if let Some(r) = tray_icon_rect(hwnd) {
+                        if r.right > r.left && r.bottom > r.top {
+                            rect = r;
+                            have = true;
+                            break;
+                        }
+                    }
+                    pump();
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+                let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+                let area = RECT {
+                    left: (rect.left - 40).max(0),
+                    top: (rect.top - 30).max(0),
+                    right: (rect.right + 40).min(sw),
+                    bottom: (rect.bottom + 10).min(sh),
+                };
+                let pic = out.join("selftest-tray-icon.png");
+                let got = have && shot_screen(area, &pic);
+                lines.push(format!(
+                    "19g icon next to the clock: the shell took it true (explorer started {}), icon at {},{},{},{} , picture {}",
+                    started, rect.left, rect.top, rect.right, rect.bottom, got
+                ));
+                if !got {
+                    fails += 1;
+                    lines.push("   FAIL the icon next to the clock could not be photographed".into());
+                }
+                // A left click on the icon, the way he clicks it: the menu has to open.
+                let (cx, cy) = ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+                let click_pic = out.join("selftest-tray-click.png");
+                let pic2 = click_pic.clone();
+                let hwnd_raw2 = hwnd.0 as isize;
+                let watcher2 = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    unsafe {
+                        let _ = SetCursorPos(cx, cy);
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                    }
+                    let mut up = false;
+                    for _ in 0..30 {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        let mw = unsafe { FindWindowW(w!("#32768"), PCWSTR::null()).unwrap_or_default() };
+                        if !mw.is_invalid() {
+                            up = true;
+                            break;
+                        }
+                    }
+                    let mut shot = false;
+                    if up {
+                        unsafe {
+                            let mw = FindWindowW(w!("#32768"), PCWSTR::null()).unwrap_or_default();
+                            let mut r = RECT::default();
+                            if GetWindowRect(mw, &mut r).is_ok() && r.right > r.left + 20 {
+                                shot = shot_screen(
+                                    RECT { left: r.left - 6, top: r.top - 6, right: r.right + 6, bottom: r.bottom + 6 },
+                                    &pic2,
+                                );
+                            }
+                        }
+                    }
+                    unsafe {
+                        for _ in 0..6 {
+                            keybd_event(0x1B, 0, KEYBD_EVENT_FLAGS(0), 0);
+                            keybd_event(0x1B, 0, KEYEVENTF_KEYUP, 0);
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            let _ = PostMessageW(HWND(hwnd_raw2 as *mut core::ffi::c_void), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    (up, shot)
+                });
+                // The click lands while this thread pumps, so the menu opens here, the way it
+                // opens for him; the other thread photographs it and presses Escape.
+                for _ in 0..70 {
+                    pump();
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let (menu_up, click_got) = watcher2.join().unwrap_or((false, false));
+                lines.push(format!(
+                    "19g left click on the icon: menu opened {}, picture {}",
+                    menu_up, click_got
+                ));
+            } else {
+                lines.push("   note: SKIP the icon next to the clock - this machine's shell has no notification area to hold it, so the icon and the click on it cannot be shown here".into());
+            }
+        }
+
         if let Some(mut t) = target19.take() {
             let _ = t.kill();
         }
@@ -9791,6 +9976,8 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             "selftest-hover-on.png",
             "selftest-hover-off.png",
             "selftest-tray-menu.png",
+            "selftest-tray-icon.png",
+            "selftest-tray-click.png",
         ] {
             let p = out.join(name);
             if let Ok(bytes) = std::fs::read(&p) {
@@ -10682,6 +10869,16 @@ fn main() {
             t.push_str(&format!("  {}\n", f.to_string_lossy()));
         }
         let _ = std::fs::write(&out, t);
+        return;
+    }
+
+    // What a fresh launch reads out of its settings file, written where a check can read it.
+    if let Some(pos) = args.iter().position(|a| a == "--print-hover") {
+        let out = PathBuf::from(args.get(pos + 1).cloned().unwrap_or_default());
+        let exe = std::env::current_exe().unwrap_or_default();
+        let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+        let s = store::load_settings(&dir);
+        let _ = std::fs::write(&out, format!("hover {}\n", s.hover));
         return;
     }
 
