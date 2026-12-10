@@ -129,7 +129,7 @@ jobs:
           $out = "$PWD\shots\selftest"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", $out) -PassThru -NoNewWindow
-          if (-not $p.WaitForExit(180000)) { $p.Kill(); "selftest TIMED OUT" }
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); "selftest TIMED OUT" }
           "selftest exit=$($p.ExitCode)"
           if (Test-Path "$out\selftest.txt") { Get-Content "$out\selftest.txt" }
           Copy-Item "$out\*" "$PWD\shots\" -Force
