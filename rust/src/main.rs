@@ -5328,7 +5328,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if let Some(label) = picked {
                     a.query = label;
-                    SetWindowTextW(a.edit, PCWSTR(crate::ui::wide(&a.query).as_ptr()));
+                    SetWindowTextW(a.edit, PCWSTR(crate::ui::wz(&a.query).as_ptr()));
                     a.run_search(w);
                 }
                 // A click on the body is a click on the box: the caret goes there and the
@@ -6786,7 +6786,7 @@ fn build_menu_state(hwnd: HWND, a_hover_on: bool) {
         } else {
             "Hover translation: off\tCtrl+Alt+H"
         };
-        let tw = crate::ui::wide(toggle);
+        let tw = crate::ui::wz(toggle);
         let _ = AppendMenuW(tools, MF_STRING, CMD_HOVER_TOGGLE as usize, PCWSTR(tw.as_ptr()));
         let _ = AppendMenuW(tools, MF_STRING, CMD_PAUSE_HOVER as usize, w!("Pause hover for 30 minutes"));
         let _ = AppendMenuW(tools, MF_STRING, CMD_OPEN_DICT_DIR as usize, w!("Open the dictionaries folder"));
@@ -7936,7 +7936,7 @@ fn tray_menu_build(a: &App) -> HMENU {
         } else {
             "Hover translation: off\tCtrl+Alt+H"
         };
-        let lw = crate::ui::wide(hover_label);
+        let lw = crate::ui::wz(hover_label);
         let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(lw.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Pause hover for 30 minutes"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -8208,7 +8208,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
         // Put the search back, so the steps after this one start where they expect.
         a.query = "car".into();
         unsafe {
-            let qq = crate::ui::wide(&a.query);
+            let qq = crate::ui::wz(&a.query);
             SetWindowTextW(a.edit, PCWSTR(qq.as_ptr()));
         }
         a.run_search(w);
@@ -8655,7 +8655,7 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             typed = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
             if typed.trim().is_empty() {
                 // The text never landed: set it the other way and read it back again.
-                let ww = crate::ui::wide("car");
+                let ww = crate::ui::wz("car");
                 unsafe {
                     SendMessageW(ed, WM_SETTEXT, WPARAM(0), LPARAM(ww.as_ptr() as isize));
                 }
@@ -9772,10 +9772,19 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
                 (found, got)
             });
             append_log(&log_path, "19d opening the tray menu");
+            let mut label_ok = false;
             unsafe {
                 let _ = SetForegroundWindow(hwnd);
                 let menu = tray_menu_build(a);
                 if !menu.is_invalid() {
+                    // The label has to be the label and nothing after it: a wide string
+                    // without its terminating zero comes back with a tail of other memory.
+                    let mut lb = [0u16; 128];
+                    let lb_slice: &mut [u16] = &mut lb;
+                    let n = GetMenuStringW(menu, 2, Some(lb_slice), MF_BYCOMMAND);
+                    let label = String::from_utf16_lossy(&lb[..n.max(0) as usize]);
+                    lines.push(format!("19d tray menu label: {:?}", label));
+                    label_ok = label == "Hover translation: off\tCtrl+Alt+H";
                     let _ = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN, 80, 80, 0, hwnd, None);
                     let _ = DestroyMenu(menu);
                 }
@@ -9790,6 +9799,10 @@ fn selftest(hwnd: HWND, out: &std::path::Path) -> i32 {
             if !got || !found {
                 fails += 1;
                 lines.push("   FAIL the tray menu was not photographed where it opened".into());
+            }
+            if !label_ok {
+                fails += 1;
+                lines.push("   FAIL the tray menu's hover label is not exactly the label".into());
             }
         }
 
